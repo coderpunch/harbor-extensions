@@ -93,6 +93,8 @@ Core and Jobservice are rebuilt from the same patched source tree. The [minimal 
 Harbor executable paths and a static launcher for certificate mounts and
 health checks. These two images and the event bridge contain no shell.
 The Portal serves the official assets through a slim nginx runtime.
+Both server binaries use [Distribution v3](features/upstream-distribution/README.md).
+The build checks the linked modules on both architectures.
 
 ## Add a feature
 

@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	beego "github.com/beego/beego/v2/server/web/context"
-	"github.com/docker/distribution/reference"
+	"github.com/distribution/reference"
 	"github.com/opencontainers/go-digest"
 
 	"github.com/goharbor/harbor/src/common/rbac"

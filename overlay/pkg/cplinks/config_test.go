@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/distribution/registry/auth/token"
+	"github.com/distribution/distribution/v3/registry/auth/token"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 

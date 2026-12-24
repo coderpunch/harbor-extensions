@@ -16,7 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/docker/distribution/registry/auth/token"
+	"github.com/distribution/distribution/v3/registry/auth/token"
 	strict "sigs.k8s.io/json"
 
 	"github.com/goharbor/harbor/src/common/rbac"

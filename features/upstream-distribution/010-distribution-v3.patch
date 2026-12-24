@@ -1,0 +1,1723 @@
+diff --git a/src/common/security/v2token/context.go b/src/common/security/v2token/context.go
+index b0744f8..1454152 100644
+--- a/src/common/security/v2token/context.go
++++ b/src/common/security/v2token/context.go
+@@ -18,7 +18,7 @@ import (
+ 	"context"
+ 	"strings"
+ 
+-	registry_token "github.com/docker/distribution/registry/auth/token"
++	registry_token "github.com/distribution/distribution/v3/registry/auth/token"
+ 
+ 	"github.com/goharbor/harbor/src/common/rbac"
+ 	rbac_project "github.com/goharbor/harbor/src/common/rbac/project"
+diff --git a/src/common/security/v2token/context_test.go b/src/common/security/v2token/context_test.go
+index 3f1e046..acd38c3 100644
+--- a/src/common/security/v2token/context_test.go
++++ b/src/common/security/v2token/context_test.go
+@@ -18,7 +18,7 @@ import (
+ 	"context"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/registry/auth/token"
++	"github.com/distribution/distribution/v3/registry/auth/token"
+ 	"github.com/stretchr/testify/assert"
+ 
+ 	"github.com/goharbor/harbor/src/common/rbac"
+diff --git a/src/controller/artifact/abstractor_test.go b/src/controller/artifact/abstractor_test.go
+index 2d4a28b..229a7aa 100644
+--- a/src/controller/artifact/abstractor_test.go
++++ b/src/controller/artifact/abstractor_test.go
+@@ -18,10 +18,10 @@ import (
+ 	"context"
+ 	"testing"
+ 
+-	"github.com/docker/distribution"
+-	"github.com/docker/distribution/manifest/manifestlist"
+-	"github.com/docker/distribution/manifest/schema1"
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/schema2"
++	schema1 "github.com/goharbor/harbor/src/pkg/cpschema1"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/stretchr/testify/suite"
+ 
+diff --git a/src/controller/artifact/annotation/v1alpha1.go b/src/controller/artifact/annotation/v1alpha1.go
+index f6abfdd..fe3dbdf 100644
+--- a/src/controller/artifact/annotation/v1alpha1.go
++++ b/src/controller/artifact/annotation/v1alpha1.go
+@@ -22,7 +22,7 @@ import (
+ 	"net/http"
+ 	"strings"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	"github.com/goharbor/harbor/src/lib/errors"
+diff --git a/src/controller/artifact/manifest/abstractor_test.go b/src/controller/artifact/manifest/abstractor_test.go
+index 123e29a..a3def68 100644
+--- a/src/controller/artifact/manifest/abstractor_test.go
++++ b/src/controller/artifact/manifest/abstractor_test.go
+@@ -18,7 +18,7 @@ import (
+ 	"context"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/manifest/schema1"
++	schema1 "github.com/goharbor/harbor/src/pkg/cpschema1"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
+diff --git a/src/controller/artifact/manifest/index.go b/src/controller/artifact/manifest/index.go
+index 9f95161..d241dc4 100644
+--- a/src/controller/artifact/manifest/index.go
++++ b/src/controller/artifact/manifest/index.go
+@@ -18,7 +18,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 
+-	"github.com/docker/distribution/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	"github.com/goharbor/harbor/src/pkg"
+diff --git a/src/controller/artifact/manifest/manifest_test.go b/src/controller/artifact/manifest/manifest_test.go
+index 8735b2e..14213d2 100644
+--- a/src/controller/artifact/manifest/manifest_test.go
++++ b/src/controller/artifact/manifest/manifest_test.go
+@@ -18,9 +18,9 @@ import (
+ 	"context"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/manifest/manifestlist"
+-	"github.com/docker/distribution/manifest/schema1"
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/schema2"
++	schema1 "github.com/goharbor/harbor/src/pkg/cpschema1"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
+diff --git a/src/controller/artifact/manifest/v1.go b/src/controller/artifact/manifest/v1.go
+index 4070fe1..48db6d6 100644
+--- a/src/controller/artifact/manifest/v1.go
++++ b/src/controller/artifact/manifest/v1.go
+@@ -18,7 +18,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 
+-	"github.com/docker/distribution/manifest/schema1"
++	schema1 "github.com/goharbor/harbor/src/pkg/cpschema1"
+ 
+ 	"github.com/goharbor/harbor/src/lib/log"
+ 	"github.com/goharbor/harbor/src/lib/q"
+diff --git a/src/controller/artifact/manifest/v2.go b/src/controller/artifact/manifest/v2.go
+index d81ecfa..c0a6dcb 100644
+--- a/src/controller/artifact/manifest/v2.go
++++ b/src/controller/artifact/manifest/v2.go
+@@ -18,7 +18,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact/processor/wasm"
+diff --git a/src/controller/artifact/processor/chart/chart_test.go b/src/controller/artifact/processor/chart/chart_test.go
+index e1ae67d..ff3e5cb 100644
+--- a/src/controller/artifact/processor/chart/chart_test.go
++++ b/src/controller/artifact/processor/chart/chart_test.go
+@@ -19,7 +19,7 @@ import (
+ 	"strings"
+ 	"testing"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/stretchr/testify/suite"
+ 	helm_chart "helm.sh/helm/v3/pkg/chart"
+diff --git a/src/controller/artifact/processor/cnab/cnab_test.go b/src/controller/artifact/processor/cnab/cnab_test.go
+index e314da0..bbff618 100644
+--- a/src/controller/artifact/processor/cnab/cnab_test.go
++++ b/src/controller/artifact/processor/cnab/cnab_test.go
+@@ -19,7 +19,7 @@ import (
+ 	"strings"
+ 	"testing"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/stretchr/testify/suite"
+ 
+diff --git a/src/controller/artifact/processor/default.go b/src/controller/artifact/processor/default.go
+index 394b3de..e4f88b9 100644
+--- a/src/controller/artifact/processor/default.go
++++ b/src/controller/artifact/processor/default.go
+@@ -20,7 +20,7 @@ import (
+ 	"regexp"
+ 	"strings"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	// annotation parsers will be registered
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+diff --git a/src/controller/artifact/processor/image/index.go b/src/controller/artifact/processor/image/index.go
+index 65a18b1..8cc8e76 100644
+--- a/src/controller/artifact/processor/image/index.go
++++ b/src/controller/artifact/processor/image/index.go
+@@ -17,7 +17,7 @@ package image // nolint:revive
+ import (
+ 	"context"
+ 
+-	"github.com/docker/distribution/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact/processor"
+diff --git a/src/controller/artifact/processor/image/manifest_v1.go b/src/controller/artifact/processor/image/manifest_v1.go
+index 2e076b5..3f0c199 100644
+--- a/src/controller/artifact/processor/image/manifest_v1.go
++++ b/src/controller/artifact/processor/image/manifest_v1.go
+@@ -18,7 +18,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 
+-	"github.com/docker/distribution/manifest/schema1"
++	schema1 "github.com/goharbor/harbor/src/pkg/cpschema1"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact/processor"
+ 	"github.com/goharbor/harbor/src/lib/errors"
+diff --git a/src/controller/artifact/processor/image/manifest_v2.go b/src/controller/artifact/processor/image/manifest_v2.go
+index 4369a0e..6245c1e 100644
+--- a/src/controller/artifact/processor/image/manifest_v2.go
++++ b/src/controller/artifact/processor/image/manifest_v2.go
+@@ -18,7 +18,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact/processor"
+diff --git a/src/controller/artifact/processor/image/manifest_v2_test.go b/src/controller/artifact/processor/image/manifest_v2_test.go
+index d9e5636..b6bd7fd 100644
+--- a/src/controller/artifact/processor/image/manifest_v2_test.go
++++ b/src/controller/artifact/processor/image/manifest_v2_test.go
+@@ -20,8 +20,8 @@ import (
+ 	"strings"
+ 	"testing"
+ 
+-	"github.com/docker/distribution"
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/stretchr/testify/suite"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact/processor/base"
+diff --git a/src/controller/artifact/processor/sbom/sbom_test.go b/src/controller/artifact/processor/sbom/sbom_test.go
+index 3388959..d2cf87b 100644
+--- a/src/controller/artifact/processor/sbom/sbom_test.go
++++ b/src/controller/artifact/processor/sbom/sbom_test.go
+@@ -21,7 +21,7 @@ import (
+ 	"strings"
+ 	"testing"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/stretchr/testify/mock"
+ 	"github.com/stretchr/testify/suite"
+diff --git a/src/controller/artifact/processor/wasm/wasm_test.go b/src/controller/artifact/processor/wasm/wasm_test.go
+index f7f5918..7d08394 100644
+--- a/src/controller/artifact/processor/wasm/wasm_test.go
++++ b/src/controller/artifact/processor/wasm/wasm_test.go
+@@ -21,7 +21,7 @@ import (
+ 	"strings"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/stretchr/testify/suite"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact/processor/base"
+diff --git a/src/controller/blob/controller.go b/src/controller/blob/controller.go
+index b012c5f..ab87e8d 100644
+--- a/src/controller/blob/controller.go
++++ b/src/controller/blob/controller.go
+@@ -19,7 +19,7 @@ import (
+ 	"fmt"
+ 	"time"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	"github.com/redis/go-redis/v9"
+ 
+ 	"github.com/goharbor/harbor/src/lib/errors"
+diff --git a/src/controller/blob/controller_test.go b/src/controller/blob/controller_test.go
+index 4f7bdf6..8e69a90 100644
+--- a/src/controller/blob/controller_test.go
++++ b/src/controller/blob/controller_test.go
+@@ -20,7 +20,7 @@ import (
+ 	"testing"
+ 	"time"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/google/uuid"
+ 	"github.com/stretchr/testify/suite"
+ 
+diff --git a/src/controller/health/checker.go b/src/controller/health/checker.go
+index 1ec65eb..3266a25 100644
+--- a/src/controller/health/checker.go
++++ b/src/controller/health/checker.go
+@@ -24,7 +24,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/beego/beego/v2/client/orm"
+-	"github.com/docker/distribution/health"
++	"github.com/distribution/distribution/v3/health"
+ 
+ 	httputil "github.com/goharbor/harbor/src/common/http"
+ 	"github.com/goharbor/harbor/src/common/utils"
+@@ -38,8 +38,8 @@ import (
+ // returned matches the expected one
+ func HTTPStatusCodeHealthChecker(method string, url string, header http.Header,
+ 	timeout time.Duration, statusCode int) health.Checker {
+-	return health.CheckFunc(func() error {
+-		req, err := http.NewRequest(method, url, nil)
++	return health.CheckFunc(func(ctx context.Context) error {
++		req, err := http.NewRequestWithContext(ctx, method, url, nil)
+ 		if err != nil {
+ 			return fmt.Errorf("failed to create request: %v", err)
+ 		}
+@@ -55,7 +55,7 @@ func HTTPStatusCodeHealthChecker(method string, url string, header http.Header,
+ 		})
+ 		resp, err := client.Do(req)
+ 		if err != nil {
+-			return fmt.Errorf("failed to check health: %v", err)
++			return fmt.Errorf("failed to check health: %w", err)
+ 		}
+ 		defer resp.Body.Close()
+ 		if resp.StatusCode != statusCode {
+@@ -75,7 +75,7 @@ type updater struct {
+ 	status error
+ }
+ 
+-func (u *updater) Check() error {
++func (u *updater) Check(context.Context) error {
+ 	u.Lock()
+ 	defer u.Unlock()
+ 
+@@ -100,7 +100,7 @@ func PeriodicHealthChecker(checker health.Checker, period time.Duration) health.
+ 	go func() {
+ 		ticker := time.NewTicker(period)
+ 		for {
+-			u.update(checker.Check())
++			u.update(checker.Check(context.Background()))
+ 			<-ticker.C
+ 		}
+ 	}()
+@@ -109,7 +109,7 @@ func PeriodicHealthChecker(checker health.Checker, period time.Duration) health.
+ }
+ 
+ func coreHealthChecker() health.Checker {
+-	return health.CheckFunc(func() error {
++	return health.CheckFunc(func(context.Context) error {
+ 		return nil
+ 	})
+ }
+@@ -148,8 +148,8 @@ func registryCtlHealthChecker() health.Checker {
+ 
+ func databaseHealthChecker() health.Checker {
+ 	period := 10 * time.Second
+-	checker := health.CheckFunc(func() error {
+-		_, err := orm.NewOrm().Raw("SELECT 1").Exec()
++	checker := health.CheckFunc(func(ctx context.Context) error {
++		_, err := orm.NewOrm().RawWithCtx(ctx, "SELECT 1").Exec()
+ 		if err != nil {
+ 			return fmt.Errorf("failed to run SQL \"SELECT 1\": %v", err)
+ 		}
+@@ -160,8 +160,8 @@ func databaseHealthChecker() health.Checker {
+ 
+ func redisHealthChecker() health.Checker {
+ 	period := 10 * time.Second
+-	checker := health.CheckFunc(func() error {
+-		return cache.Default().Ping(context.TODO())
++	checker := health.CheckFunc(func(ctx context.Context) error {
++		return cache.Default().Ping(ctx)
+ 	})
+ 	return PeriodicHealthChecker(checker, period)
+ }
+diff --git a/src/controller/health/checker_test.go b/src/controller/health/checker_test.go
+index f03e49f..bb80fd6 100644
+--- a/src/controller/health/checker_test.go
++++ b/src/controller/health/checker_test.go
+@@ -15,12 +15,13 @@
+ package health
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"net/http"
+ 	"testing"
+ 	"time"
+ 
+-	"github.com/docker/distribution/health"
++	"github.com/distribution/distribution/v3/health"
+ 	"github.com/stretchr/testify/assert"
+ 
+ 	"github.com/goharbor/harbor/src/common/utils/test"
+@@ -35,9 +36,9 @@ func TestStringOfHealthy(t *testing.T) {
+ 
+ func TestUpdater(t *testing.T) {
+ 	updater := &updater{}
+-	assert.Equal(t, nil, updater.Check())
++	assert.Equal(t, nil, updater.Check(t.Context()))
+ 	updater.status = errors.New("unhealthy")
+-	assert.Equal(t, "unhealthy", updater.Check().Error())
++	assert.Equal(t, "unhealthy", updater.Check(t.Context()).Error())
+ }
+ 
+ func TestHTTPStatusCodeHealthChecker(t *testing.T) {
+@@ -56,16 +57,20 @@ func TestHTTPStatusCodeHealthChecker(t *testing.T) {
+ 		http.MethodGet, url, map[string][]string{
+ 			"key": {"value"},
+ 		}, 5*time.Second, http.StatusOK)
+-	assert.Equal(t, nil, checker.Check())
++	assert.Equal(t, nil, checker.Check(t.Context()))
++
++	ctx, cancel := context.WithCancel(t.Context())
++	cancel()
++	assert.ErrorIs(t, checker.Check(ctx), context.Canceled)
+ 
+ 	checker = HTTPStatusCodeHealthChecker(
+ 		http.MethodGet, url, nil, 5*time.Second, http.StatusUnauthorized)
+-	assert.NotEqual(t, nil, checker.Check())
++	assert.NotEqual(t, nil, checker.Check(t.Context()))
+ }
+ 
+ func TestPeriodicHealthChecker(t *testing.T) {
+ 	firstCheck := true
+-	checkFunc := func() error {
++	checkFunc := func(context.Context) error {
+ 		time.Sleep(2 * time.Second)
+ 		if firstCheck {
+ 			firstCheck = false
+@@ -75,14 +80,14 @@ func TestPeriodicHealthChecker(t *testing.T) {
+ 	}
+ 
+ 	checker := PeriodicHealthChecker(health.CheckFunc(checkFunc), 1*time.Second)
+-	assert.Equal(t, "unknown status", checker.Check().Error())
++	assert.Equal(t, "unknown status", checker.Check(t.Context()).Error())
+ 	time.Sleep(3 * time.Second)
+-	assert.Equal(t, nil, checker.Check())
++	assert.Equal(t, nil, checker.Check(t.Context()))
+ 	time.Sleep(3 * time.Second)
+-	assert.Equal(t, "unhealthy", checker.Check().Error())
++	assert.Equal(t, "unhealthy", checker.Check(t.Context()).Error())
+ }
+ 
+ func TestCoreHealthChecker(t *testing.T) {
+ 	checker := coreHealthChecker()
+-	assert.Equal(t, nil, checker.Check())
++	assert.Equal(t, nil, checker.Check(t.Context()))
+ }
+diff --git a/src/controller/health/controller.go b/src/controller/health/controller.go
+index 4c56a65..ea07a1b 100644
+--- a/src/controller/health/controller.go
++++ b/src/controller/health/controller.go
+@@ -19,7 +19,7 @@ import (
+ 	"sort"
+ 	"time"
+ 
+-	"github.com/docker/distribution/health"
++	"github.com/distribution/distribution/v3/health"
+ )
+ 
+ var (
+@@ -41,12 +41,12 @@ type Controller interface {
+ 
+ type controller struct{}
+ 
+-func (c *controller) GetHealth(_ context.Context) *OverallHealthStatus {
++func (c *controller) GetHealth(ctx context.Context) *OverallHealthStatus {
+ 	var isHealthy healthy = true
+ 	components := []*ComponentHealthStatus{}
+ 	ch := make(chan *ComponentHealthStatus, len(registry))
+ 	for name, checker := range registry {
+-		go check(name, checker, timeout, ch)
++		go check(ctx, name, checker, timeout, ch)
+ 	}
+ 	for range len(registry) {
+ 		componentStatus := <-ch
+@@ -64,11 +64,13 @@ func (c *controller) GetHealth(_ context.Context) *OverallHealthStatus {
+ 	}
+ }
+ 
+-func check(name string, checker health.Checker,
++func check(ctx context.Context, name string, checker health.Checker,
+ 	timeout time.Duration, c chan *ComponentHealthStatus) {
+-	statusChan := make(chan *ComponentHealthStatus)
++	ctx, cancel := context.WithTimeout(ctx, timeout)
++	defer cancel()
++	statusChan := make(chan *ComponentHealthStatus, 1)
+ 	go func() {
+-		err := checker.Check()
++		err := checker.Check(ctx)
+ 		var healthy healthy = err == nil
+ 		status := &ComponentHealthStatus{
+ 			Name:   name,
+@@ -83,12 +85,16 @@ func check(name string, checker health.Checker,
+ 	select {
+ 	case status := <-statusChan:
+ 		c <- status
+-	case <-time.After(timeout):
++	case <-ctx.Done():
++		message := "failed to check the health status: timeout"
++		if ctx.Err() == context.Canceled {
++			message = ctx.Err().Error()
++		}
+ 		var healthy healthy = false
+ 		c <- &ComponentHealthStatus{
+ 			Name:   name,
+ 			Status: healthy.String(),
+-			Error:  "failed to check the health status: timeout",
++			Error:  message,
+ 		}
+ 	}
+ }
+diff --git a/src/controller/health/controller_test.go b/src/controller/health/controller_test.go
+index 20fb8d5..80b73cf 100644
+--- a/src/controller/health/controller_test.go
++++ b/src/controller/health/controller_test.go
+@@ -15,16 +15,17 @@
+ package health
+ 
+ import (
++	"context"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/health"
++	"github.com/distribution/distribution/v3/health"
+ 	"github.com/stretchr/testify/assert"
+ 
+ 	"github.com/goharbor/harbor/src/lib/errors"
+ )
+ 
+ func fakeHealthChecker(healthy bool) health.Checker {
+-	return health.CheckFunc(func() error {
++	return health.CheckFunc(func(context.Context) error {
+ 		if healthy {
+ 			return nil
+ 		}
+@@ -39,13 +40,13 @@ func TestCheckHealth(t *testing.T) {
+ 	registry = map[string]health.Checker{}
+ 	registry["component01"] = fakeHealthChecker(true)
+ 	registry["component02"] = fakeHealthChecker(true)
+-	status := ctl.GetHealth(nil)
++	status := ctl.GetHealth(t.Context())
+ 	assert.Equal(t, "healthy", status.Status)
+ 
+ 	// component01: healthy, component02: unhealthy => status: unhealthy
+ 	registry = map[string]health.Checker{}
+ 	registry["component01"] = fakeHealthChecker(true)
+ 	registry["component02"] = fakeHealthChecker(false)
+-	status = ctl.GetHealth(nil)
++	status = ctl.GetHealth(t.Context())
+ 	assert.Equal(t, "unhealthy", status.Status)
+ }
+diff --git a/src/controller/p2p/preheat/enforcer.go b/src/controller/p2p/preheat/enforcer.go
+index f2e79c9..c38b24e 100644
+--- a/src/controller/p2p/preheat/enforcer.go
++++ b/src/controller/p2p/preheat/enforcer.go
+@@ -19,7 +19,7 @@ import (
+ 	"fmt"
+ 	"strings"
+ 
+-	tk "github.com/docker/distribution/registry/auth/token"
++	tk "github.com/distribution/distribution/v3/registry/auth/token"
+ 	"golang.org/x/text/cases"
+ 	"golang.org/x/text/language"
+ 
+diff --git a/src/controller/proxy/controller.go b/src/controller/proxy/controller.go
+index efff91a..4d8a238 100644
+--- a/src/controller/proxy/controller.go
++++ b/src/controller/proxy/controller.go
+@@ -22,7 +22,7 @@ import (
+ 	"sync"
+ 	"time"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	"github.com/opencontainers/go-digest"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact"
+diff --git a/src/controller/proxy/controller_test.go b/src/controller/proxy/controller_test.go
+index 9a3fe7f..22ff01f 100644
+--- a/src/controller/proxy/controller_test.go
++++ b/src/controller/proxy/controller_test.go
+@@ -19,7 +19,7 @@ import (
+ 	"io"
+ 	"testing"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	"github.com/opencontainers/go-digest"
+ 	"github.com/stretchr/testify/mock"
+ 	"github.com/stretchr/testify/suite"
+diff --git a/src/controller/proxy/local.go b/src/controller/proxy/local.go
+index 36ad980..d150a56 100644
+--- a/src/controller/proxy/local.go
++++ b/src/controller/proxy/local.go
+@@ -19,7 +19,7 @@ import (
+ 	"io"
+ 	"time"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact"
+ 	"github.com/goharbor/harbor/src/controller/event/metadata"
+diff --git a/src/controller/proxy/local_test.go b/src/controller/proxy/local_test.go
+index 1baae92..93df485 100644
+--- a/src/controller/proxy/local_test.go
++++ b/src/controller/proxy/local_test.go
+@@ -19,8 +19,8 @@ import (
+ 	"testing"
+ 	"time"
+ 
+-	distribution2 "github.com/docker/distribution"
+-	"github.com/docker/distribution/manifest/schema2"
++	distribution2 "github.com/distribution/distribution/v3"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/stretchr/testify/mock"
+ 	"github.com/stretchr/testify/suite"
+ 
+diff --git a/src/controller/proxy/manifestcache.go b/src/controller/proxy/manifestcache.go
+index f3a40ad..48d0fcf 100644
+--- a/src/controller/proxy/manifestcache.go
++++ b/src/controller/proxy/manifestcache.go
+@@ -16,14 +16,16 @@ package proxy
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"strings"
+ 	"time"
+ 
+-	"github.com/docker/distribution"
+-	"github.com/docker/distribution/manifest/manifestlist"
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/ocischema"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/opencontainers/go-digest"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+@@ -107,22 +109,55 @@ func (m *ManifestListCache) cacheTrimmedDigest(ctx context.Context, newDig strin
+ }
+ 
+ func (m *ManifestListCache) updateManifestList(ctx context.Context, repo string, manifest distribution.Manifest) (distribution.Manifest, error) {
+-	switch v := manifest.(type) {
+-	case *manifestlist.DeserializedManifestList:
+-		existMans := make([]manifestlist.ManifestDescriptor, 0)
+-		for _, ma := range v.Manifests {
+-			art := lib.ArtifactInfo{Repository: repo, Digest: string(ma.Digest)}
+-			a, err := m.local.GetManifest(ctx, art)
+-			if err != nil {
+-				return nil, err
+-			}
+-			if a != nil {
+-				existMans = append(existMans, ma)
+-			}
++	switch manifest.(type) {
++	case *manifestlist.DeserializedManifestList, *ocischema.DeserializedImageIndex:
++	default:
++		return nil, fmt.Errorf("unknown manifest list type %T", manifest)
++	}
++
++	refs := manifest.References()
++	keep := make([]int, 0, len(refs))
++	for i, ref := range refs {
++		a, err := m.local.GetManifest(ctx, lib.ArtifactInfo{Repository: repo, Digest: ref.Digest.String()})
++		if err != nil {
++			return nil, err
++		}
++		if a != nil {
++			keep = append(keep, i)
+ 		}
+-		return manifestlist.FromDescriptors(existMans)
+ 	}
+-	return nil, fmt.Errorf("current manifest list type is unknown, manifest type[%T], content [%+v]", manifest, manifest)
++	// Re-encoding a complete index invalidates its digest and signatures.
++	if len(keep) == len(refs) {
++		return manifest, nil
++	}
++	if list, ok := manifest.(*manifestlist.DeserializedManifestList); ok {
++		items := make([]manifestlist.ManifestDescriptor, 0, len(keep))
++		for _, i := range keep {
++			items = append(items, list.Manifests[i])
++		}
++		return manifestlist.FromDescriptors(items)
++	}
++
++	// Distribution's OCI index builder omits the OCI 1.1 subject and artifact type.
++	// Retain them and the original annotations when trimming the child list.
++	_, payload, err := manifest.Payload()
++	if err != nil {
++		return nil, err
++	}
++	var index v1.Index
++	if err := json.Unmarshal(payload, &index); err != nil {
++		return nil, err
++	}
++	index.Manifests = make([]v1.Descriptor, 0, len(keep))
++	for _, i := range keep {
++		index.Manifests = append(index.Manifests, refs[i])
++	}
++	payload, err = json.Marshal(index)
++	if err != nil {
++		return nil, err
++	}
++	trimmed, _, err := distribution.UnmarshalManifest(v1.MediaTypeImageIndex, payload)
++	return trimmed, err
+ }
+ 
+ func (m *ManifestListCache) push(ctx context.Context, repo, reference string, man distribution.Manifest) error {
+diff --git a/src/controller/proxy/manifestcache_test.go b/src/controller/proxy/manifestcache_test.go
+index cf54e04..75e3449 100644
+--- a/src/controller/proxy/manifestcache_test.go
++++ b/src/controller/proxy/manifestcache_test.go
+@@ -19,11 +19,11 @@ import (
+ 	"fmt"
+ 	"testing"
+ 
+-	"github.com/docker/distribution"
+-	"github.com/docker/distribution/manifest"
+-	"github.com/docker/distribution/manifest/manifestlist"
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/opencontainers/go-digest"
++	"github.com/opencontainers/image-spec/specs-go"
+ 	"github.com/stretchr/testify/suite"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact"
+@@ -73,10 +73,8 @@ func (suite *CacheTestSuite) TestUpdateManifestList() {
+ 	amdDig := "sha256:1a9ec845ee94c202b2d5da74a24f0ed2058318bfa9879fa541efaecba272e86b"
+ 	armDig := "sha256:92c7f9c92844bbbb5d0a101b22f7c2a7949e40f8ea90c8b3bc396879d95e899a"
+ 	manifestList := manifestlist.ManifestList{
+-		Versioned: manifest.Versioned{
+-			SchemaVersion: 2,
+-			MediaType:     manifestlist.MediaTypeManifestList,
+-		},
++		Versioned: specs.Versioned{SchemaVersion: 2},
++		MediaType: manifestlist.MediaTypeManifestList,
+ 		Manifests: []manifestlist.ManifestDescriptor{
+ 			{
+ 				Descriptor: distribution.Descriptor{
+@@ -123,10 +121,8 @@ func (suite *CacheTestSuite) TestPushManifestList() {
+ 	amdDig := "sha256:1a9ec845ee94c202b2d5da74a24f0ed2058318bfa9879fa541efaecba272e86b"
+ 	armDig := "sha256:92c7f9c92844bbbb5d0a101b22f7c2a7949e40f8ea90c8b3bc396879d95e899a"
+ 	manifestList := manifestlist.ManifestList{
+-		Versioned: manifest.Versioned{
+-			SchemaVersion: 2,
+-			MediaType:     manifestlist.MediaTypeManifestList,
+-		},
++		Versioned: specs.Versioned{SchemaVersion: 2},
++		MediaType: manifestlist.MediaTypeManifestList,
+ 		Manifests: []manifestlist.ManifestDescriptor{
+ 			{
+ 				Descriptor: distribution.Descriptor{
+diff --git a/src/controller/proxy/remote.go b/src/controller/proxy/remote.go
+index 781f19a..567a866 100644
+--- a/src/controller/proxy/remote.go
++++ b/src/controller/proxy/remote.go
+@@ -19,7 +19,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	"github.com/goharbor/harbor/src/lib"
+diff --git a/src/controller/replication/flow/mock_adapter_test.go b/src/controller/replication/flow/mock_adapter_test.go
+index 93dc7c4..304aa4f 100644
+--- a/src/controller/replication/flow/mock_adapter_test.go
++++ b/src/controller/replication/flow/mock_adapter_test.go
+@@ -3,7 +3,7 @@
+ package flow
+ 
+ import (
+-	distribution "github.com/docker/distribution"
++	distribution "github.com/distribution/distribution/v3"
+ 
+ 	io "io"
+ 
+diff --git a/src/controller/replication/transfer/image/transfer.go b/src/controller/replication/transfer/image/transfer.go
+index 0156562..346afa6 100644
+--- a/src/controller/replication/transfer/image/transfer.go
++++ b/src/controller/replication/transfer/image/transfer.go
+@@ -22,10 +22,10 @@ import (
+ 	"strings"
+ 	"time"
+ 
+-	"github.com/docker/distribution"
+-	"github.com/docker/distribution/manifest/manifestlist"
+-	"github.com/docker/distribution/manifest/schema1"
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/schema2"
++	schema1 "github.com/goharbor/harbor/src/pkg/cpschema1"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	common_http "github.com/goharbor/harbor/src/common/http"
+diff --git a/src/controller/replication/transfer/image/transfer_test.go b/src/controller/replication/transfer/image/transfer_test.go
+index 0911a75..5e4c600 100644
+--- a/src/controller/replication/transfer/image/transfer_test.go
++++ b/src/controller/replication/transfer/image/transfer_test.go
+@@ -19,8 +19,8 @@ import (
+ 	"io"
+ 	"testing"
+ 
+-	"github.com/docker/distribution"
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/opencontainers/go-digest"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/stretchr/testify/assert"
+diff --git a/src/core/main.go b/src/core/main.go
+index 3eea965..ea765b1 100644
+--- a/src/core/main.go
++++ b/src/core/main.go
+@@ -303,7 +303,7 @@ func main() {
+ 				log.Debugf("failed to ping %s, retry after %s : %v", url, sleep, err)
+ 			}),
+ 		}
+-		if err := retry.Retry(checker.Check, options...); err != nil {
++		if err := retry.Retry(func() error { return checker.Check(context.Background()) }, options...); err != nil {
+ 			log.Errorf("failed to check the jobservice health status: timeout, error: %v", err)
+ 			return
+ 		}
+diff --git a/src/core/service/token/authutils.go b/src/core/service/token/authutils.go
+index 3eecd4f..8822ad4 100644
+--- a/src/core/service/token/authutils.go
++++ b/src/core/service/token/authutils.go
+@@ -20,7 +20,7 @@ import (
+ 	"strings"
+ 	"time"
+ 
+-	"github.com/docker/distribution/registry/auth/token"
++	"github.com/distribution/distribution/v3/registry/auth/token"
+ 	"github.com/docker/libtrust"
+ 	"github.com/golang-jwt/jwt/v5"
+ 
+diff --git a/src/core/service/token/creator.go b/src/core/service/token/creator.go
+index edaf69f..e95749b 100644
+--- a/src/core/service/token/creator.go
++++ b/src/core/service/token/creator.go
+@@ -21,7 +21,7 @@ import (
+ 	"net/url"
+ 	"strings"
+ 
+-	"github.com/docker/distribution/registry/auth/token"
++	"github.com/distribution/distribution/v3/registry/auth/token"
+ 
+ 	"github.com/goharbor/harbor/src/common/models"
+ 	"github.com/goharbor/harbor/src/common/rbac"
+diff --git a/src/core/service/token/token_test.go b/src/core/service/token/token_test.go
+index 2930701..159b338 100644
+--- a/src/core/service/token/token_test.go
++++ b/src/core/service/token/token_test.go
+@@ -27,7 +27,7 @@ import (
+ 	"slices"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/registry/auth/token"
++	"github.com/distribution/distribution/v3/registry/auth/token"
+ 	jwt "github.com/golang-jwt/jwt/v5"
+ 	"github.com/stretchr/testify/assert"
+ 
+diff --git a/src/go.mod b/src/go.mod
+index 072691d..bf929c9 100644
+--- a/src/go.mod
++++ b/src/go.mod
+@@ -7,7 +7,12 @@ require (
+ 	github.com/Masterminds/semver/v3 v3.5.0
+ 	github.com/aliyun/alibaba-cloud-sdk-go v1.63.107
+ 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2
+-	github.com/aws/aws-sdk-go v1.55.8 // indirect
++	github.com/aws/aws-sdk-go-v2 v1.46.0
++	github.com/aws/aws-sdk-go-v2/config v1.32.20
++	github.com/aws/aws-sdk-go-v2/credentials v1.20.3
++	github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.2
++	github.com/aws/aws-sdk-go-v2/service/ecr v1.58.0
++	github.com/aws/smithy-go v1.28.1
+ 	github.com/beego/beego/v2 v2.3.10
+ 	github.com/beego/i18n v0.0.0-20140604031826-e87155e8f0c0
+ 	github.com/bmatcuk/doublestar v1.3.4
+@@ -16,9 +21,12 @@ require (
+ 	github.com/cloudevents/sdk-go/v2 v2.16.2
+ 	github.com/coreos/go-oidc/v3 v3.15.0
+ 	github.com/dghubble/sling v1.4.2
++	github.com/distribution/distribution/v3 v3.1.5
++	github.com/distribution/reference v0.6.0
+ 	github.com/docker/distribution v2.8.3+incompatible
+ 	github.com/docker/libtrust v0.0.0-20160708172513-aabc10ec26b7
+ 	github.com/go-asn1-ber/asn1-ber v1.5.8
++	github.com/go-jose/go-jose/v4 v4.1.9
+ 	github.com/go-ldap/ldap/v3 v3.4.14
+ 	github.com/go-openapi/errors v0.22.8
+ 	github.com/go-openapi/loads v0.25.2
+@@ -28,27 +36,28 @@ require (
+ 	github.com/go-openapi/swag v0.23.1
+ 	github.com/go-openapi/validate v1.0.0
+ 	github.com/gocarina/gocsv v0.0.0-20210516172204-ca9e8a8ddea8
++	github.com/goccy/go-yaml v1.19.2
+ 	github.com/gocraft/work v0.5.1
+ 	github.com/golang-jwt/jwt/v5 v5.3.1
+ 	github.com/golang-migrate/migrate/v4 v4.19.1
+ 	github.com/gomodule/redigo v2.0.0+incompatible
+-	github.com/google/go-containerregistry v0.21.3
++	github.com/google/go-containerregistry v0.22.1
+ 	github.com/google/uuid v1.6.0
+ 	github.com/gorilla/handlers v1.5.2
+ 	github.com/gorilla/mux v1.8.1
+ 	github.com/graph-gophers/dataloader v5.0.0+incompatible
++	github.com/jackc/pgx/v5 v5.11.0
+ 	github.com/jpillora/backoff v1.0.0
+ 	github.com/modelpack/model-spec v0.0.7
+-	github.com/ncw/swift v1.0.53 // indirect
+ 	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646
+ 	github.com/olekukonko/tablewriter v0.0.5
+ 	github.com/opencontainers/go-digest v1.0.0
+ 	github.com/opencontainers/image-spec v1.1.1
+-	github.com/pkg/errors v0.9.1 // indirect
++	github.com/pelletier/go-toml/v2 v2.3.1
+ 	github.com/pkg/sftp v1.13.13
+ 	github.com/prometheus/client_golang v1.23.2
+ 	github.com/prometheus/client_model v0.6.2
+-	github.com/redis/go-redis/v9 v9.17.2
++	github.com/redis/go-redis/v9 v9.24.1
+ 	github.com/robfig/cron/v3 v3.0.1
+ 	github.com/spf13/viper v1.21.0
+ 	github.com/stretchr/testify v1.12.1
+@@ -56,39 +65,31 @@ require (
+ 	github.com/vmihailenco/msgpack/v5 v5.4.1
+ 	github.com/volcengine/volcengine-go-sdk v1.1.44
+ 	go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux v0.63.0
+-	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.68.0
+-	go.opentelemetry.io/otel v1.47.0
++	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
++	go.opentelemetry.io/otel v1.48.0
+ 	go.opentelemetry.io/otel/exporters/jaeger v1.17.0
+ 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.45.0
+-	go.opentelemetry.io/otel/sdk v1.47.0
+-	go.opentelemetry.io/otel/trace v1.47.0
++	go.opentelemetry.io/otel/sdk v1.48.0
++	go.opentelemetry.io/otel/trace v1.48.0
++	go.opentelemetry.io/proto/otlp v1.11.0
+ 	go.pinniped.dev v0.37.0
+ 	go.uber.org/ratelimit v0.3.1
+ 	golang.org/x/crypto v0.60.0
+-	golang.org/x/net v0.64.0 // indirect
++	golang.org/x/net v0.64.0
+ 	golang.org/x/oauth2 v0.36.0
+ 	golang.org/x/sync v0.25.0
+ 	golang.org/x/text v0.44.0
+ 	golang.org/x/time v0.15.0
++	google.golang.org/protobuf v1.36.12
+ 	gopkg.in/h2non/gock.v1 v1.1.2
+-	gopkg.in/yaml.v2 v2.4.0 // indirect
+ 	helm.sh/helm/v3 v3.21.4
+ 	k8s.io/api v0.36.3
+ 	k8s.io/apimachinery v0.36.3
+ 	k8s.io/client-go v0.36.3
++	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730
+ 	sigs.k8s.io/yaml v1.6.0
+ )
+ 
+-require (
+-	github.com/aws/aws-sdk-go-v2 v1.46.0
+-	github.com/aws/aws-sdk-go-v2/config v1.32.20
+-	github.com/aws/aws-sdk-go-v2/credentials v1.20.3
+-	github.com/aws/aws-sdk-go-v2/service/ecr v1.58.0
+-	github.com/aws/smithy-go v1.28.1
+-	github.com/goccy/go-yaml v1.19.2
+-	github.com/jackc/pgx/v5 v5.11.0
+-)
+-
+ require (
+ 	cloud.google.com/go/compute/metadata v0.9.0 // indirect
+ 	github.com/Azure/azure-sdk-for-go v37.2.0+incompatible // indirect
+@@ -102,8 +103,8 @@ require (
+ 	github.com/Azure/go-ntlmssp v0.1.1 // indirect
+ 	github.com/Knetic/govaluate v3.0.1-0.20171022003610-9aa49832a739+incompatible // indirect
+ 	github.com/Unknwon/goconfig v0.0.0-20160216183935-5f601ca6ef4d // indirect
++	github.com/aws/aws-sdk-go v1.55.8 // indirect
+ 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.19.2 // indirect
+-	github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.2
+ 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.2 // indirect
+ 	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.2 // indirect
+ 	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.2 // indirect
+@@ -123,13 +124,12 @@ require (
+ 	github.com/denverdino/aliyungo v0.0.0-20191227032621-df38c6fa730c // indirect
+ 	github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f // indirect
+ 	github.com/dnaeon/go-vcr v1.2.0 // indirect
+-	github.com/docker/cli v29.3.0+incompatible // indirect
++	github.com/docker/cli v29.7.2+incompatible // indirect
+ 	github.com/docker/docker-credential-helpers v0.9.5 // indirect
+-	github.com/docker/go-metrics v0.0.1 // indirect
+-	github.com/felixge/httpsnoop v1.0.4 // indirect
++	github.com/docker/go-metrics v0.1.0 // indirect
++	github.com/felixge/httpsnoop v1.1.0 // indirect
+ 	github.com/fsnotify/fsnotify v1.9.0 // indirect
+ 	github.com/fxamacker/cbor/v2 v2.9.3 // indirect
+-	github.com/go-jose/go-jose/v4 v4.1.6 // indirect
+ 	github.com/go-logr/logr v1.4.4 // indirect
+ 	github.com/go-logr/stdr v1.2.2 // indirect
+ 	github.com/go-openapi/analysis v1.0.0 // indirect
+@@ -158,7 +158,7 @@ require (
+ 	github.com/jmespath/go-jmespath v0.4.0 // indirect
+ 	github.com/josharian/intern v1.0.0 // indirect
+ 	github.com/json-iterator/go v1.1.12 // indirect
+-	github.com/klauspost/compress v1.20.2 // indirect
++	github.com/klauspost/compress v1.20.5 // indirect
+ 	github.com/kr/fs v0.1.0 // indirect
+ 	github.com/lib/pq v1.12.3 // indirect
+ 	github.com/mailru/easyjson v0.9.2 // indirect
+@@ -168,16 +168,17 @@ require (
+ 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
+ 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect
+ 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
++	github.com/ncw/swift v1.0.53 // indirect
+ 	github.com/oklog/ulid/v2 v2.1.2 // indirect
+ 	github.com/opentracing/opentracing-go v1.2.1-0.20220228012449-10b1cf09e00b // indirect
+-	github.com/pelletier/go-toml/v2 v2.3.1 // indirect
++	github.com/pkg/errors v0.9.1 // indirect
+ 	github.com/prometheus/common v0.67.5 // indirect
+ 	github.com/prometheus/procfs v0.20.1 // indirect
+ 	github.com/robfig/cron v1.0.0 // indirect
+ 	github.com/sagikazarmark/locafero v0.11.0 // indirect
+ 	github.com/satori/go.uuid v1.2.0 // indirect
+ 	github.com/shiena/ansicolor v0.0.0-20230509054315-a9deabde6e02 // indirect
+-	github.com/sirupsen/logrus v1.9.4 // indirect
++	github.com/sirupsen/logrus v1.10.2 // indirect
+ 	github.com/smartystreets/goconvey v1.8.1 // indirect
+ 	github.com/sourcegraph/conc v0.3.1-0.20240121214520-5f936abd7ae8 // indirect
+ 	github.com/spf13/afero v1.15.0 // indirect
+@@ -190,15 +191,15 @@ require (
+ 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
+ 	github.com/volcengine/volc-sdk-golang v1.0.254 // indirect
+ 	github.com/x448/float16 v0.8.4 // indirect
+-	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
++	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
+ 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.45.0 // indirect
+-	go.opentelemetry.io/otel/log v1.47.0 // indirect
+-	go.opentelemetry.io/otel/metric v1.47.0 // indirect
+-	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
++	go.opentelemetry.io/otel/log v1.48.0 // indirect
++	go.opentelemetry.io/otel/metric v1.48.0 // indirect
++	go.uber.org/atomic v1.12.0 // indirect
+ 	go.uber.org/multierr v1.11.0 // indirect
+ 	go.uber.org/zap v1.27.0 // indirect
+ 	go.yaml.in/yaml/v2 v2.4.4 // indirect
+-	go.yaml.in/yaml/v3 v3.0.5 // indirect
++	go.yaml.in/yaml/v3 v3.0.6 // indirect
+ 	golang.org/x/sys v0.50.0 // indirect
+ 	golang.org/x/term v0.48.0 // indirect
+ 	google.golang.org/api v0.283.0 // indirect
+@@ -206,15 +207,14 @@ require (
+ 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
+ 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
+ 	google.golang.org/grpc v1.83.2 // indirect
+-	google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af // indirect
+ 	gopkg.in/inf.v0 v0.9.1 // indirect
+ 	gopkg.in/ini.v1 v1.67.3 // indirect
++	gopkg.in/yaml.v2 v2.4.0 // indirect
+ 	gopkg.in/yaml.v3 v3.0.1 // indirect
+ 	gotest.tools/v3 v3.5.2 // indirect
+ 	k8s.io/klog/v2 v2.140.0 // indirect
+ 	k8s.io/kube-openapi v0.0.0-20260317180543-43fb72c5454a // indirect
+ 	k8s.io/utils v0.0.0-20260210185600-b8788abfbbc2 // indirect
+-	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
+ 	sigs.k8s.io/randfill v1.0.0 // indirect
+ 	sigs.k8s.io/structured-merge-diff/v6 v6.3.3 // indirect
+ )
+diff --git a/src/go.sum b/src/go.sum
+index be5cafd..12bab1c 100644
+--- a/src/go.sum
++++ b/src/go.sum
+@@ -219,12 +219,16 @@ github.com/dhui/dktest v0.4.6 h1:+DPKyScKSEp3VLtbMDHcUq6V5Lm5zfZZVb0Sk7Ahom4=
+ github.com/dhui/dktest v0.4.6/go.mod h1:JHTSYDtKkvFNFHJKqCzVzqXecyv+tKt8EzceOmQOgbU=
+ github.com/distribution/distribution v2.8.2+incompatible h1:k9+4DKdOG+quPFZXT/mUsiQrGu9vYCp+dXpuPkuqhk8=
+ github.com/distribution/distribution v2.8.2+incompatible/go.mod h1:EgLm2NgWtdKgzF9NpMzUKgzmR7AMmb0VQi2B+ZzDRjc=
++github.com/distribution/distribution/v3 v3.1.5 h1:sxbOy/FzmEYsUHDZXudVHAQhsBAqALXqi9n7id3rxrQ=
++github.com/distribution/distribution/v3 v3.1.5/go.mod h1:NIa7RG1c3wPQNhrgTMjvuS2WNhpbUxof+Gkq/EaQM0k=
+ github.com/distribution/reference v0.6.0 h1:0IXCQ5g4/QMHHkarYzh5l+u8T3t73zM5QvfrDyIgxBk=
+ github.com/distribution/reference v0.6.0/go.mod h1:BbU0aIcezP1/5jX/8MP0YiH4SdvB5Y4f/wlDRiLyi3E=
+ github.com/dnaeon/go-vcr v1.2.0 h1:zHCHvJYTMh1N7xnV7zf1m1GPBF9Ad0Jk/whtQ1663qI=
+ github.com/dnaeon/go-vcr v1.2.0/go.mod h1:R4UdLID7HZT3taECzJs4YgbbH6PIGXB6W/sc5OLb6RQ=
+ github.com/docker/cli v29.3.0+incompatible h1:z3iWveU7h19Pqx7alZES8j+IeFQZ1lhTwb2F+V9SVvk=
+ github.com/docker/cli v29.3.0+incompatible/go.mod h1:JLrzqnKDaYBop7H2jaqPtU4hHvMKP+vjCwu2uszcLI8=
++github.com/docker/cli v29.7.2+incompatible h1:dlkwallR8XqfeVnA2ELEhdwvb4lsSwuB4IgsG8Q9cLY=
++github.com/docker/cli v29.7.2+incompatible/go.mod h1:JLrzqnKDaYBop7H2jaqPtU4hHvMKP+vjCwu2uszcLI8=
+ github.com/docker/docker v28.3.3+incompatible h1:Dypm25kh4rmk49v1eiVbsAtpAsYURjYkaKubwuBdxEI=
+ github.com/docker/docker v28.3.3+incompatible/go.mod h1:eEKB0N0r5NX/I1kEveEz05bcu8tLC/8azJZsviup8Sk=
+ github.com/docker/docker-credential-helpers v0.9.3 h1:gAm/VtF9wgqJMoxzT3Gj5p4AqIjCBS4wrsOh9yRqcz8=
+@@ -235,6 +239,7 @@ github.com/docker/go-connections v0.6.0 h1:LlMG9azAe1TqfR7sO+NJttz1gy6KO7VJBh+pM
+ github.com/docker/go-connections v0.6.0/go.mod h1:AahvXYshr6JgfUJGdDCs2b5EZG/vmaMAntpSFH5BFKE=
+ github.com/docker/go-metrics v0.0.1 h1:AgB/0SvBxihN0X8OR4SjsblXkbMvalQ8cjmtKQ2rQV8=
+ github.com/docker/go-metrics v0.0.1/go.mod h1:cG1hvH2utMXtqgqqYE9plW6lDxS3/5ayHzueweSI3Vw=
++github.com/docker/go-metrics v0.1.0/go.mod h1:PciI3sONtB051kXALN1JoIlpcu54E1FuPh+4DuqEzyw=
+ github.com/docker/go-units v0.5.0 h1:69rxXcBk27SvSaaxTtLh/8llcHD8vYHT7WSdRZ/jvr4=
+ github.com/docker/go-units v0.5.0/go.mod h1:fgPhTUdO+D/Jk86RDLlptpiXQzgHJF7gydDDbaIK4Dk=
+ github.com/docker/libtrust v0.0.0-20160708172513-aabc10ec26b7 h1:UhxFibDNY/bfvqU5CAUmr9zpesgbU6SWc8/B4mflAE4=
+@@ -261,6 +266,8 @@ github.com/fatih/color v1.9.0/go.mod h1:eQcE1qtQxscV5RaZvpXrrb8Drkc3/DdQ+uUYCNjL
+ github.com/fatih/color v1.12.0/go.mod h1:ELkj/draVOlAH/xkhN6mQ50Qd0MPOk5AAr3maGEBuJM=
+ github.com/felixge/httpsnoop v1.0.4 h1:NFTV2Zj1bL4mc9sqWACXbQFVBBg2W3GPvqp8/ESS2Wg=
+ github.com/felixge/httpsnoop v1.0.4/go.mod h1:m8KPJKqk1gH5J9DgRY2ASl2lWCfGKXixSwevea8zH2U=
++github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
++github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
+ github.com/fogleman/gg v1.2.1-0.20190220221249-0403632d5b90/go.mod h1:R/bRT+9gY/C5z7JzPU0zXsXHKM4/ayA+zqcVNZzPa1k=
+ github.com/fortytw2/leaktest v1.3.0/go.mod h1:jDsjWgpAGjm2CA7WthBh/CdZYEPF31XHquHwclZch5g=
+ github.com/franela/goblin v0.0.0-20210519012713-85d372ac71e2/go.mod h1:VzmDKDJVZI3aJmnRI9VjAn9nJ8qPPsN1fqzr9dqInIo=
+@@ -282,6 +289,8 @@ github.com/go-gl/glfw/v3.3/glfw v0.0.0-20191125211704-12ad95a8df72/go.mod h1:tQ2
+ github.com/go-gl/glfw/v3.3/glfw v0.0.0-20200222043503-6f7a984d4dc4/go.mod h1:tQ2UAYgL5IevRw8kRxooKSPJfGvJ9fJQFa0TUsXzTg8=
+ github.com/go-jose/go-jose/v4 v4.1.6 h1:sNRkftxFJxwsILiQukqp5z83QBSmntVwmgRY7AqBDO4=
+ github.com/go-jose/go-jose/v4 v4.1.6/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
++github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
++github.com/go-jose/go-jose/v4 v4.1.9/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
+ github.com/go-kit/kit v0.8.0/go.mod h1:xBxKIO96dXMWWy0MnWVtmwkA9/13aqxPnvrjFYMA2as=
+ github.com/go-kit/kit v0.9.0/go.mod h1:xBxKIO96dXMWWy0MnWVtmwkA9/13aqxPnvrjFYMA2as=
+ github.com/go-kit/kit v0.12.0/go.mod h1:lHd+EkCZPIwYItmGDDRdhinkzX2A1sj+M9biaEaizzs=
+@@ -425,6 +434,8 @@ github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
+ github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
+ github.com/google/go-containerregistry v0.21.3 h1:Xr+yt3VvwOOn/5nJzd7UoOhwPGiPkYW0zWDLLUXqAi4=
+ github.com/google/go-containerregistry v0.21.3/go.mod h1:D5ZrJF1e6dMzvInpBPuMCX0FxURz7GLq2rV3Us9aPkc=
++github.com/google/go-containerregistry v0.22.1 h1:RZuuSYhTvlDvtsK+NkutoCZ//C0X2ebLK8X8l3ULs84=
++github.com/google/go-containerregistry v0.22.1/go.mod h1:bJR35SK8XgisYmhg/FMQ/5RK0S/XrOAqLBV5/LR2XE0=
+ github.com/google/go-querystring v1.1.0 h1:AnCroh3fv4ZBgVIf1Iwtovgjaw/GiKJo8M8yD/fhyJ8=
+ github.com/google/go-querystring v1.1.0/go.mod h1:Kcdr2DB4koayq7X8pmAG4sNG59So17icRSOU623lUBU=
+ github.com/google/gofuzz v1.0.0/go.mod h1:dBl0BpW6vV/+mYPU4Po3pmUjxk6FQPldtuIdl/M65Eg=
+@@ -553,6 +564,8 @@ github.com/klauspost/compress v1.18.7 h1:aUyZsS4kH3QTKurYhAOwAHxllVPnOthb3vPfnF1
+ github.com/klauspost/compress v1.18.7/go.mod h1:cwPg85FWrGar70rWktvGQj8/hthj3wpl0PGDogxkrSQ=
+ github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
+ github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
++github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
++github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+ github.com/konsorten/go-windows-terminal-sequences v1.0.1/go.mod h1:T0+1ngSBFLxvqU3pZ+m/2kptfBszLMUkC4ZK/EgS/cQ=
+ github.com/konsorten/go-windows-terminal-sequences v1.0.3/go.mod h1:T0+1ngSBFLxvqU3pZ+m/2kptfBszLMUkC4ZK/EgS/cQ=
+ github.com/kr/fs v0.1.0 h1:Jskdu9ieNAYnjxsi0LbQp1ulIKZV1LAFgK1tWhpZgl8=
+@@ -722,6 +735,8 @@ github.com/rcrowley/go-metrics v0.0.0-20181016184325-3113b8401b8a/go.mod h1:bCqn
+ github.com/rcrowley/go-metrics v0.0.0-20201227073835-cf1acfcdf475/go.mod h1:bCqnVzQkZxMG4s8nGwiZ5l3QUCyqpo9Y+/ZMZ9VjZe4=
+ github.com/redis/go-redis/v9 v9.17.2 h1:P2EGsA4qVIM3Pp+aPocCJ7DguDHhqrXNhVcEp4ViluI=
+ github.com/redis/go-redis/v9 v9.17.2/go.mod h1:u410H11HMLoB+TP67dz8rL9s6QW2j76l0//kSOd3370=
++github.com/redis/go-redis/v9 v9.24.1 h1:WZ9a1QO2mkLFLYyQ1IPFvS4xBuCuZy9eXtIxppdj/Z0=
++github.com/redis/go-redis/v9 v9.24.1/go.mod h1:ted97kpLnB4S2KJkTkw+7GzRjgkFnU909IIrksu+ut4=
+ github.com/robfig/cron v1.0.0 h1:slmQxIUH6U9ruw4XoJ7C2pyyx4yYeiHx8S9pNootHsM=
+ github.com/robfig/cron v1.0.0/go.mod h1:JGuDeoQd7Z6yL4zQhZ3OPEVHB7fL6Ka6skscFHfmt2k=
+ github.com/robfig/cron/v3 v3.0.1 h1:WdRxkvbJztn8LMz/QEvLN5sBU+xKpSqwwUO1Pjr4qDs=
+@@ -746,6 +761,8 @@ github.com/sirupsen/logrus v1.6.0/go.mod h1:7uNnSEd1DgxDLC74fIahvMZmmYsHGZGEOFrf
+ github.com/sirupsen/logrus v1.8.1/go.mod h1:yWOB1SBYBC5VeMP7gHvWumXLIWorT60ONWic61uBYv0=
+ github.com/sirupsen/logrus v1.9.4 h1:TsZE7l11zFCLZnZ+teH4Umoq5BhEIfIzfRDZ1Uzql2w=
+ github.com/sirupsen/logrus v1.9.4/go.mod h1:ftWc9WdOfJ0a92nsE2jF5u5ZwH8Bv2zdeOC42RjbV2g=
++github.com/sirupsen/logrus v1.10.2 h1:G2SED73/qrAu6YwbdxOD6peLkCBI3z7L+ykJFTXJBBo=
++github.com/sirupsen/logrus v1.10.2/go.mod h1:SLEg8TqYulVKKfIGHldVp2K2aYz2DKSVBq4g/H5bR7Q=
+ github.com/smarty/assertions v1.15.0 h1:cR//PqUBUiQRakZWqBiFFQ9wb8emQGDb0HeGdqGByCY=
+ github.com/smarty/assertions v1.15.0/go.mod h1:yABtdzeQs6l1brC900WlRNwj6ZR55d7B+E8C6HtKdec=
+ github.com/smartystreets/assertions v0.0.0-20180927180507-b2de0cb4f26d/go.mod h1:OnSkiWE9lh6wB0YB77sQom3nweQdgAjqCqsofrRNTgc=
+@@ -831,16 +848,22 @@ go.opencensus.io v0.22.4/go.mod h1:yxeiOL68Rb0Xd1ddK5vPZ/oVn4vY4Ynel7k9FzqtOIw=
+ go.opencensus.io v0.23.0/go.mod h1:XItmlyltB5F7CS4xOC1DcqMoFqwtC6OG2xF7mCv7P7E=
+ go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
+ go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
++go.opentelemetry.io/auto/sdk v1.2.2 h1:ErNn7NW2t1F9CFBLb9iyPMyLRbcEd07l5m/StCe9AEE=
++go.opentelemetry.io/auto/sdk v1.2.2/go.mod h1:Ca3X8ec6gdTYjAirla//dnp05ECtQPfN4Ut74OJLVsQ=
+ go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux v0.63.0 h1:rATLgFjv0P9qyXQR/aChJ6JVbMtXOQjt49GgT36cBbk=
+ go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux v0.63.0/go.mod h1:34csimR1lUhdT5HH4Rii9aKPrvBcnFRwxLwcevsU+Kk=
+ go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.67.0 h1:OyrsyzuttWTSur2qN/Lm0m2a8yqyIjUVBZcxFPuXq2o=
+ go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.67.0/go.mod h1:C2NGBr+kAB4bk3xtMXfZ94gqFDtg/GkI7e9zqGh5Beg=
+ go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.68.0 h1:CqXxU8VOmDefoh0+ztfGaymYbhdB/tT3zs79QaZTNGY=
+ go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.68.0/go.mod h1:BuhAPThV8PBHBvg8ZzZ/Ok3idOdhWIodywz2xEcRbJo=
++go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0 h1:WE8m2HQ/GJ4YrD6Czhz2SD8mk+pw3MDW6auqxuWZKb0=
++go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0/go.mod h1:2YNorYTbKlfeMUPprpE1dtb9A2xcxD52UebsYJRVY1w=
+ go.opentelemetry.io/otel v1.46.0 h1:FHt5/CDyVxi/8IM1CH7VE/rRgq3kLHa2mSTVMO8AWyc=
+ go.opentelemetry.io/otel v1.46.0/go.mod h1:Gj3SEScelsNC45tp4nSxRYlS+f5iez7W8XPMCt905kE=
+ go.opentelemetry.io/otel v1.47.0 h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=
+ go.opentelemetry.io/otel v1.47.0/go.mod h1:8wS9O2qfXrYrzp6hIF/HOYJJf/wIhFPhR2xLuP+iXQU=
++go.opentelemetry.io/otel v1.48.0 h1:+B+p9J2Mt8jNFzbQddQzBt5dcwIzjYZVeRE1pPaTI6Y=
++go.opentelemetry.io/otel v1.48.0/go.mod h1:eZOWPvdtyhR+5xJ4z53+JXD94Kb6ulSVbRYF5s3Ez9s=
+ go.opentelemetry.io/otel/exporters/jaeger v1.17.0 h1:D7UpUy2Xc2wsi1Ras6V40q806WM07rqoCWzXu7Sqy+4=
+ go.opentelemetry.io/otel/exporters/jaeger v1.17.0/go.mod h1:nPCqOnEH9rNLKqH/+rrUjiMzHJdV1BlpKcTwRTyKkKI=
+ go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.34.0 h1:OeNbIYk/2C15ckl7glBlOBp5+WlYsOElzTNmiPW/x60=
+@@ -856,14 +879,20 @@ go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.38.0/go.mod h1:mgIOzS7i
+ go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.43.0 h1:mS47AX77OtFfKG4vtp+84kuGSFZHTyxtXIN269vChY0=
+ go.opentelemetry.io/otel/log v1.47.0 h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=
+ go.opentelemetry.io/otel/log v1.47.0/go.mod h1:9byitSQ5pLC6PpqwGXjqdMKya6ZTswHRZh2vvXT33nw=
++go.opentelemetry.io/otel/log v1.48.0 h1:End7kfHjTOT7m2aQxasIeXyk03VkGja8OLy/z11DzOw=
++go.opentelemetry.io/otel/log v1.48.0/go.mod h1:J2AqJn5ckRJ/7/gAyI1tvhuy/kjMuKrbnDZ7mkkHPE8=
+ go.opentelemetry.io/otel/metric v1.46.0 h1:yBnkXvgV7AXFILZc5K6IZe/CBFF3OS7BJ8ov6/lj0K8=
+ go.opentelemetry.io/otel/metric v1.46.0/go.mod h1:iPmdWqifKUdzziPkvvzIJXITl56fQx2mGM/DHLB3/2o=
+ go.opentelemetry.io/otel/metric v1.47.0 h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=
+ go.opentelemetry.io/otel/metric v1.47.0/go.mod h1:ADGSXxRrXM6bjbvLo535EstVFlPpPYZm4LBKixjDHwU=
++go.opentelemetry.io/otel/metric v1.48.0 h1:cnE2xH39/AzZLwuCs5Z8f0y92kdskuAz25cSU+tCXiA=
++go.opentelemetry.io/otel/metric v1.48.0/go.mod h1:sgzQ/mqhJzbrA2xUtO3Bh7bqoDwZxtuE1tXBJfS9Lhw=
+ go.opentelemetry.io/otel/sdk v1.46.0 h1:h5CNQQjEbuQXY/JfZtgt3i7HVFV3aHPO2OAwO2eTYPI=
+ go.opentelemetry.io/otel/sdk v1.46.0/go.mod h1:GAERFXFt5SYCEB+YiKUbMBeza6UaDH7GmGOZEfh2gSM=
+ go.opentelemetry.io/otel/sdk v1.47.0 h1:zWXEr4j2lFefG87TU6Yg8a7ngfohIKFZHKp0Hf5hC6I=
+ go.opentelemetry.io/otel/sdk v1.47.0/go.mod h1:VUc24kiOeoGsxG8G9ULx3fWKvB7jMhnGE8Oi607lgR0=
++go.opentelemetry.io/otel/sdk v1.48.0 h1:qlsDCB0xHG2Fp0MRlPAIoK/I7aMKKJJJCbLfY7U7uQI=
++go.opentelemetry.io/otel/sdk v1.48.0/go.mod h1:FrKDqW0po4chr9XJ48sR8borRbMZ/ym10xrMWQETzFM=
+ go.opentelemetry.io/otel/sdk/metric v1.46.0 h1:0piZ26EG4RBfebb2jhDH6ERCYHoVWduc3kLgPCwSnSE=
+ go.opentelemetry.io/otel/sdk/metric v1.46.0/go.mod h1:I1PbKrdVc8Qu8HYVDNtqVIwLwjNrhsV/uFuxfwg8mO4=
+ go.opentelemetry.io/otel/sdk/metric v1.47.0 h1:lfISg2j93VT6yqdk9OfUaZmw/GfcZqCCV3jdXtsPnKw=
+@@ -871,6 +900,8 @@ go.opentelemetry.io/otel/trace v1.46.0 h1:OULy7ccdJnZtJ0UDYFOIGaCmiWzJ8Vi2G/Rsu6
+ go.opentelemetry.io/otel/trace v1.46.0/go.mod h1:J7GAXweO77XSFkB/rmAqk9D6ihszhFjLU+d9WuUxDLI=
+ go.opentelemetry.io/otel/trace v1.47.0 h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=
+ go.opentelemetry.io/otel/trace v1.47.0/go.mod h1:jNaSLa2PZEYFG6fRjJABAu+bw4FS08uDmPg28lTghu0=
++go.opentelemetry.io/otel/trace v1.48.0 h1:iHfNaHEbGEuR+KbEI9A53POz65oqZN4Et+QcRma2iGk=
++go.opentelemetry.io/otel/trace v1.48.0/go.mod h1:bwi5DwkYvU0t4AhGnAkfZ4YJDQosiB0zKnba7+bxvTU=
+ go.opentelemetry.io/proto/otlp v0.7.0/go.mod h1:PqfVotwruBrMGOCsRd/89rSnXhoiJIqeYNgFYFoEGnI=
+ go.opentelemetry.io/proto/otlp v1.5.0 h1:xJvq7gMzB31/d406fB8U5CBdyQGw4P399D1aQWU/3i4=
+ go.opentelemetry.io/proto/otlp v1.5.0/go.mod h1:keN8WnHxOy8PG0rQZjJJ5A2ebUoafqWp0eVQ4yIXvJ4=
+@@ -881,6 +912,8 @@ go.pinniped.dev v0.37.0/go.mod h1:a/8sMX6oRzbrYS7Sq1jQtzvYvrc5sDFT6t6jdcYuJaQ=
+ go.uber.org/atomic v1.7.0/go.mod h1:fEN4uk6kAWBTFdckzkM89CLk9XfWZrxpCo0nPH17wJc=
+ go.uber.org/atomic v1.9.0 h1:ECmE8Bn/WFTYwEW/bpKD3M8VtR/zQVbavAoalC1PYyE=
+ go.uber.org/atomic v1.9.0/go.mod h1:fEN4uk6kAWBTFdckzkM89CLk9XfWZrxpCo0nPH17wJc=
++go.uber.org/atomic v1.12.0 h1:BvcXdFKuviU4fTL/f+SxdQ5qJX/Jix8pAkgdUcb3XOE=
++go.uber.org/atomic v1.12.0/go.mod h1:I6c4cg+6HCxRjfjSsYtApoFILnpc0CGUdGkXVqbYVNk=
+ go.uber.org/goleak v1.1.11-0.20210813005559-691160354723/go.mod h1:cwTWslyiVhfpKIDGSZEM2HlOvcqm+tG4zioyIeLoqMQ=
+ go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
+ go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
+@@ -898,6 +931,8 @@ go.yaml.in/yaml/v2 v2.4.4 h1:tuyd0P+2Ont/d6e2rl3be67goVK4R6deVxCUX5vyPaQ=
+ go.yaml.in/yaml/v2 v2.4.4/go.mod h1:gMZqIpDtDqOfM0uNfy0SkpRhvUryYH0Z6wdMYcacYXQ=
+ go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
+ go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
++go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
++go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+ golang.org/x/crypto v0.0.0-20180904163835-0709b304e793/go.mod h1:6SG95UA2DQfeDnfUPMdvaQW0Q7yPrPDi9nlGo2tz2b4=
+ golang.org/x/crypto v0.0.0-20181029021203-45a5f77698d3/go.mod h1:6SG95UA2DQfeDnfUPMdvaQW0Q7yPrPDi9nlGo2tz2b4=
+ golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
+@@ -1268,6 +1303,8 @@ google.golang.org/protobuf v1.28.0/go.mod h1:HV8QOd/L58Z+nl8r43ehVNZIU/HEI6OcFqw
+ google.golang.org/protobuf v1.31.0/go.mod h1:HV8QOd/L58Z+nl8r43ehVNZIU/HEI6OcFqwMG9pJV4I=
+ google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af h1:+5/Sw3GsDNlEmu7TfklWKPdQ0Ykja5VEmq2i817+jbI=
+ google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af/go.mod h1:HTf+CrKn2C3g5S8VImy6tdcUvCska2kB7j23XfzDpco=
++google.golang.org/protobuf v1.36.12 h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fwxc=
++google.golang.org/protobuf v1.36.12/go.mod h1:HTf+CrKn2C3g5S8VImy6tdcUvCska2kB7j23XfzDpco=
+ gopkg.in/alecthomas/kingpin.v2 v2.2.6/go.mod h1:FMv+mEhP44yOT+4EoQTLFTRgOQ1FBLkstjWtayDeSgw=
+ gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
+ gopkg.in/check.v1 v1.0.0-20180628173108-788fd7840127/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
+diff --git a/src/jobservice/job/impl/gc/garbage_collection_test.go b/src/jobservice/job/impl/gc/garbage_collection_test.go
+index c60bb8b..8fd9cbd 100644
+--- a/src/jobservice/job/impl/gc/garbage_collection_test.go
++++ b/src/jobservice/job/impl/gc/garbage_collection_test.go
+@@ -19,7 +19,7 @@ import (
+ 	"context"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/suite"
+ 
+diff --git a/src/lib/patterns.go b/src/lib/patterns.go
+index cac94a9..f819d8d 100644
+--- a/src/lib/patterns.go
++++ b/src/lib/patterns.go
+@@ -18,7 +18,7 @@ import (
+ 	"fmt"
+ 	"regexp"
+ 
+-	"github.com/docker/distribution/reference"
++	"github.com/distribution/reference"
+ 	"github.com/opencontainers/go-digest"
+ )
+ 
+diff --git a/src/pkg/artifact/model.go b/src/pkg/artifact/model.go
+index 7a2d84f..caab92d 100644
+--- a/src/pkg/artifact/model.go
++++ b/src/pkg/artifact/model.go
+@@ -19,7 +19,7 @@ import (
+ 	"fmt"
+ 	"time"
+ 
+-	"github.com/docker/distribution/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	"github.com/goharbor/harbor/src/lib/log"
+diff --git a/src/pkg/artifact/model_test.go b/src/pkg/artifact/model_test.go
+index 02aecda..b6453ed 100644
+--- a/src/pkg/artifact/model_test.go
++++ b/src/pkg/artifact/model_test.go
+@@ -18,7 +18,7 @@ import (
+ 	"testing"
+ 	"time"
+ 
+-	"github.com/docker/distribution/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/suite"
+diff --git a/src/pkg/blob/dao/dao.go b/src/pkg/blob/dao/dao.go
+index 162dc3b..ea63764 100644
+--- a/src/pkg/blob/dao/dao.go
++++ b/src/pkg/blob/dao/dao.go
+@@ -20,7 +20,7 @@ import (
+ 	"strings"
+ 	"time"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 
+ 	"github.com/goharbor/harbor/src/lib/errors"
+ 	"github.com/goharbor/harbor/src/lib/log"
+diff --git a/src/pkg/blob/manager_test.go b/src/pkg/blob/manager_test.go
+index 59a0360..c3c15f2 100644
+--- a/src/pkg/blob/manager_test.go
++++ b/src/pkg/blob/manager_test.go
+@@ -19,7 +19,7 @@ import (
+ 	"testing"
+ 	"time"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/stretchr/testify/suite"
+ 
+ 	"github.com/goharbor/harbor/src/lib/q"
+diff --git a/src/pkg/blob/models/blob.go b/src/pkg/blob/models/blob.go
+index b1061e7..7591df9 100644
+--- a/src/pkg/blob/models/blob.go
++++ b/src/pkg/blob/models/blob.go
+@@ -20,9 +20,9 @@ import (
+ 	"strings"
+ 	"time"
+ 
+-	"github.com/docker/distribution/manifest/manifestlist"
+-	"github.com/docker/distribution/manifest/schema1"
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/schema2"
++	schema1 "github.com/goharbor/harbor/src/pkg/cpschema1"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	"github.com/goharbor/harbor/src/lib/orm"
+diff --git a/src/pkg/distribution/distribution.go b/src/pkg/distribution/distribution.go
+index 4e010d0..8e72d2a 100644
+--- a/src/pkg/distribution/distribution.go
++++ b/src/pkg/distribution/distribution.go
+@@ -18,29 +18,29 @@ import (
+ 	"fmt"
+ 	"regexp"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	// manifestlist
+-	_ "github.com/docker/distribution/manifest/manifestlist"
++	_ "github.com/distribution/distribution/v3/manifest/manifestlist"
+ 	// oci schema
+-	_ "github.com/docker/distribution/manifest/ocischema"
++	_ "github.com/distribution/distribution/v3/manifest/ocischema"
+ 	// docker schema1 manifest
+-	_ "github.com/docker/distribution/manifest/schema1"
++	_ "github.com/goharbor/harbor/src/pkg/cpschema1"
+ 	// docker schema2 manifest
+-	_ "github.com/docker/distribution/manifest/schema2"
+-	ref "github.com/docker/distribution/reference"
++	_ "github.com/distribution/distribution/v3/manifest/schema2"
++	ref "github.com/distribution/reference"
+ 	"github.com/opencontainers/go-digest"
+ 
+ 	"github.com/goharbor/harbor/src/common/utils"
+ )
+ 
+-// Descriptor alias type of github.com/docker/distribution.Descriptor
++// Descriptor alias type of github.com/distribution/distribution/v3.Descriptor
+ type Descriptor = distribution.Descriptor
+ 
+-// Manifest alias type of github.com/docker/distribution.Manifest
++// Manifest alias type of github.com/distribution/distribution/v3.Manifest
+ type Manifest = distribution.Manifest
+ 
+ var (
+-	// UnmarshalManifest alias func from `github.com/docker/distribution`
++	// UnmarshalManifest alias func from `github.com/distribution/distribution/v3`
+ 	UnmarshalManifest = distribution.UnmarshalManifest
+ )
+ 
+diff --git a/src/pkg/distribution/distribution_test.go b/src/pkg/distribution/distribution_test.go
+index 7a1b41e..53459de 100644
+--- a/src/pkg/distribution/distribution_test.go
++++ b/src/pkg/distribution/distribution_test.go
+@@ -17,10 +17,10 @@ package distribution
+ import (
+ 	"testing"
+ 
+-	_ "github.com/docker/distribution/manifest/manifestlist"
+-	_ "github.com/docker/distribution/manifest/ocischema"
+-	_ "github.com/docker/distribution/manifest/schema1"
+-	_ "github.com/docker/distribution/manifest/schema2"
++	_ "github.com/distribution/distribution/v3/manifest/manifestlist"
++	_ "github.com/distribution/distribution/v3/manifest/ocischema"
++	_ "github.com/distribution/distribution/v3/manifest/schema2"
++	_ "github.com/goharbor/harbor/src/pkg/cpschema1"
+ )
+ 
+ func TestParseSessionID(t *testing.T) {
+diff --git a/src/pkg/p2p/preheat/provider/kraken.go b/src/pkg/p2p/preheat/provider/kraken.go
+index 1c9b37c..ae7ae1e 100644
+--- a/src/pkg/p2p/preheat/provider/kraken.go
++++ b/src/pkg/p2p/preheat/provider/kraken.go
+@@ -20,7 +20,7 @@ import (
+ 	"strings"
+ 	"time"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 
+ 	"github.com/goharbor/harbor/src/common/utils"
+ 	"github.com/goharbor/harbor/src/lib"
+diff --git a/src/pkg/reg/adapter/adapter.go b/src/pkg/reg/adapter/adapter.go
+index 44baad7..a06625c 100644
+--- a/src/pkg/reg/adapter/adapter.go
++++ b/src/pkg/reg/adapter/adapter.go
+@@ -20,7 +20,7 @@ import (
+ 	"io"
+ 	"sort"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+ 	"github.com/goharbor/harbor/src/pkg/reg/model"
+diff --git a/src/pkg/reg/adapter/azurecr/auth.go b/src/pkg/reg/adapter/azurecr/auth.go
+index 68bb616..63a63a9 100644
+--- a/src/pkg/reg/adapter/azurecr/auth.go
++++ b/src/pkg/reg/adapter/azurecr/auth.go
+@@ -21,7 +21,7 @@ import (
+ 	"net/http"
+ 	"net/url"
+ 
+-	"github.com/docker/distribution/registry/client/auth/challenge"
++	challenge "github.com/goharbor/harbor/src/pkg/cpchallenge"
+ 
+ 	commonhttp "github.com/goharbor/harbor/src/common/http"
+ 	"github.com/goharbor/harbor/src/lib"
+diff --git a/src/pkg/reg/adapter/huawei/image_registry.go b/src/pkg/reg/adapter/huawei/image_registry.go
+index b5fe081..d15fc8c 100644
+--- a/src/pkg/reg/adapter/huawei/image_registry.go
++++ b/src/pkg/reg/adapter/huawei/image_registry.go
+@@ -22,7 +22,7 @@ import (
+ 	"strconv"
+ 	"time"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 
+ 	"github.com/goharbor/harbor/src/pkg/reg/model"
+ )
+diff --git a/src/pkg/reg/adapter/huawei/image_registry_test.go b/src/pkg/reg/adapter/huawei/image_registry_test.go
+index ed3d724..e5f4749 100644
+--- a/src/pkg/reg/adapter/huawei/image_registry_test.go
++++ b/src/pkg/reg/adapter/huawei/image_registry_test.go
+@@ -18,7 +18,7 @@ import (
+ 	"fmt"
+ 	"testing"
+ 
+-	"github.com/docker/distribution"
++	"github.com/distribution/distribution/v3"
+ 	"github.com/stretchr/testify/assert"
+ 	gock "gopkg.in/h2non/gock.v1"
+ 
+diff --git a/src/pkg/reg/adapter/volcenginecr/helper.go b/src/pkg/reg/adapter/volcenginecr/helper.go
+index 3286cf7..201a532 100644
+--- a/src/pkg/reg/adapter/volcenginecr/helper.go
++++ b/src/pkg/reg/adapter/volcenginecr/helper.go
+@@ -21,7 +21,7 @@ import (
+ 	"regexp"
+ 	"strings"
+ 
+-	"github.com/docker/distribution/registry/client/auth/challenge"
++	challenge "github.com/goharbor/harbor/src/pkg/cpchallenge"
+ 
+ 	"github.com/goharbor/harbor/src/lib/config"
+ 	"github.com/goharbor/harbor/src/lib/log"
+diff --git a/src/pkg/reg/util/util.go b/src/pkg/reg/util/util.go
+index 8cb7ac7..44fe40a 100644
+--- a/src/pkg/reg/util/util.go
++++ b/src/pkg/reg/util/util.go
+@@ -18,7 +18,7 @@ import (
+ 	"net/http"
+ 	"strings"
+ 
+-	"github.com/docker/distribution/registry/client/auth/challenge"
++	challenge "github.com/goharbor/harbor/src/pkg/cpchallenge"
+ 
+ 	commonhttp "github.com/goharbor/harbor/src/common/http"
+ 	"github.com/goharbor/harbor/src/lib/errors"
+diff --git a/src/pkg/registry/auth/authorizer.go b/src/pkg/registry/auth/authorizer.go
+index c26cc45..dd5cb4e 100644
+--- a/src/pkg/registry/auth/authorizer.go
++++ b/src/pkg/registry/auth/authorizer.go
+@@ -21,7 +21,7 @@ import (
+ 	"strings"
+ 	"sync"
+ 
+-	"github.com/docker/distribution/registry/client/auth/challenge"
++	challenge "github.com/goharbor/harbor/src/pkg/cpchallenge"
+ 
+ 	commonhttp "github.com/goharbor/harbor/src/common/http"
+ 	"github.com/goharbor/harbor/src/common/http/modifier"
+diff --git a/src/pkg/registry/auth/bearer/scope.go b/src/pkg/registry/auth/bearer/scope.go
+index ac55977..8825a7c 100644
+--- a/src/pkg/registry/auth/bearer/scope.go
++++ b/src/pkg/registry/auth/bearer/scope.go
+@@ -20,7 +20,7 @@ import (
+ 	"regexp"
+ 	"strings"
+ 
+-	"github.com/docker/distribution/reference"
++	"github.com/distribution/reference"
+ )
+ 
+ const (
+diff --git a/src/pkg/registry/client.go b/src/pkg/registry/client.go
+index 66e5260..46e73db 100644
+--- a/src/pkg/registry/client.go
++++ b/src/pkg/registry/client.go
+@@ -24,11 +24,11 @@ import (
+ 	"strconv"
+ 	"strings"
+ 
+-	"github.com/docker/distribution"
+-	"github.com/docker/distribution/manifest/manifestlist"
+-	_ "github.com/docker/distribution/manifest/ocischema" // register oci manifest unmarshal function
+-	"github.com/docker/distribution/manifest/schema1"
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
++	_ "github.com/distribution/distribution/v3/manifest/ocischema" // register oci manifest unmarshal function
++	"github.com/distribution/distribution/v3/manifest/schema2"
++	schema1 "github.com/goharbor/harbor/src/pkg/cpschema1"
+ 	"github.com/opencontainers/go-digest"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+diff --git a/src/pkg/registry/client_test.go b/src/pkg/registry/client_test.go
+index 5bde232..a53ec8a 100644
+--- a/src/pkg/registry/client_test.go
++++ b/src/pkg/registry/client_test.go
+@@ -21,7 +21,7 @@ import (
+ 	"strconv"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/stretchr/testify/suite"
+ 
+ 	"github.com/goharbor/harbor/src/common/utils/test"
+diff --git a/src/pkg/token/claims/v2/claims.go b/src/pkg/token/claims/v2/claims.go
+index 09cccbc..80c8d48 100644
+--- a/src/pkg/token/claims/v2/claims.go
++++ b/src/pkg/token/claims/v2/claims.go
+@@ -17,7 +17,7 @@ package v2
+ import (
+ 	"github.com/goharbor/harbor/src/common"
+ 
+-	"github.com/docker/distribution/registry/auth/token"
++	"github.com/distribution/distribution/v3/registry/auth/token"
+ 	"github.com/golang-jwt/jwt/v5"
+ )
+ 
+diff --git a/src/pkg/token/claims/v2/claims_test.go b/src/pkg/token/claims/v2/claims_test.go
+index 6d107b3..390eb2a 100644
+--- a/src/pkg/token/claims/v2/claims_test.go
++++ b/src/pkg/token/claims/v2/claims_test.go
+@@ -3,7 +3,7 @@ package v2
+ import (
+ 	"testing"
+ 
+-	"github.com/docker/distribution/registry/auth/token"
++	"github.com/distribution/distribution/v3/registry/auth/token"
+ 	"github.com/golang-jwt/jwt/v5"
+ 	"github.com/stretchr/testify/assert"
+ )
+diff --git a/src/server/middleware/artifactinfo/artifact_info.go b/src/server/middleware/artifactinfo/artifact_info.go
+index 36658d9..16610a4 100644
+--- a/src/server/middleware/artifactinfo/artifact_info.go
++++ b/src/server/middleware/artifactinfo/artifact_info.go
+@@ -21,7 +21,7 @@ import (
+ 	"regexp"
+ 	"strings"
+ 
+-	"github.com/docker/distribution/reference"
++	"github.com/distribution/reference"
+ 	"github.com/opencontainers/go-digest"
+ 
+ 	"github.com/goharbor/harbor/src/lib"
+diff --git a/src/server/middleware/cosign/cosign.go b/src/server/middleware/cosign/cosign.go
+index 3dd4aa9..136697b 100644
+--- a/src/server/middleware/cosign/cosign.go
++++ b/src/server/middleware/cosign/cosign.go
+@@ -21,7 +21,7 @@ import (
+ 	"net/http"
+ 	"regexp"
+ 
+-	"github.com/docker/distribution/reference"
++	"github.com/distribution/reference"
+ 	digest "github.com/opencontainers/go-digest"
+ 
+ 	"github.com/goharbor/harbor/src/controller/artifact"
+diff --git a/src/server/middleware/quota/put_manifest_test.go b/src/server/middleware/quota/put_manifest_test.go
+index 3e695a6..872b656 100644
+--- a/src/server/middleware/quota/put_manifest_test.go
++++ b/src/server/middleware/quota/put_manifest_test.go
+@@ -22,7 +22,7 @@ import (
+ 	"strings"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/stretchr/testify/suite"
+ 
+ 	"github.com/goharbor/harbor/src/lib/errors"
+diff --git a/src/server/middleware/security/v2_token.go b/src/server/middleware/security/v2_token.go
+index 831db6f..479c8e9 100644
+--- a/src/server/middleware/security/v2_token.go
++++ b/src/server/middleware/security/v2_token.go
+@@ -21,7 +21,7 @@ import (
+ 
+ 	"github.com/golang-jwt/jwt/v5"
+ 
+-	registry_token "github.com/docker/distribution/registry/auth/token"
++	registry_token "github.com/distribution/distribution/v3/registry/auth/token"
+ 
+ 	"github.com/goharbor/harbor/src/common"
+ 	"github.com/goharbor/harbor/src/common/security"
+diff --git a/src/server/middleware/security/v2_token_test.go b/src/server/middleware/security/v2_token_test.go
+index bed28e2..cdeb66a 100644
+--- a/src/server/middleware/security/v2_token_test.go
++++ b/src/server/middleware/security/v2_token_test.go
+@@ -7,7 +7,7 @@ import (
+ 	"testing"
+ 	"time"
+ 
+-	registry_token "github.com/docker/distribution/registry/auth/token"
++	registry_token "github.com/distribution/distribution/v3/registry/auth/token"
+ 	"github.com/golang-jwt/jwt/v5"
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
+diff --git a/src/server/middleware/subject/subject.go b/src/server/middleware/subject/subject.go
+index 404bb80..9eea2ef 100644
+--- a/src/server/middleware/subject/subject.go
++++ b/src/server/middleware/subject/subject.go
+@@ -20,7 +20,7 @@ import (
+ 	"io"
+ 	"net/http"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	"github.com/opencontainers/go-digest"
+ 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+ 
+diff --git a/src/server/middleware/subject/subject_test.go b/src/server/middleware/subject/subject_test.go
+index a0c0211..17c9a1f 100644
+--- a/src/server/middleware/subject/subject_test.go
++++ b/src/server/middleware/subject/subject_test.go
+@@ -9,7 +9,7 @@ import (
+ 	"testing"
+ 	"time"
+ 
+-	"github.com/docker/distribution/manifest/schema2"
++	"github.com/distribution/distribution/v3/manifest/schema2"
+ 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/stretchr/testify/suite"
+ 
+diff --git a/src/server/middleware/vulnerable/vulnerable_test.go b/src/server/middleware/vulnerable/vulnerable_test.go
+index fb5244e..ca1290b 100644
+--- a/src/server/middleware/vulnerable/vulnerable_test.go
++++ b/src/server/middleware/vulnerable/vulnerable_test.go
+@@ -20,7 +20,7 @@ import (
+ 	"net/http/httptest"
+ 	"testing"
+ 
+-	"github.com/docker/distribution/manifest/manifestlist"
++	"github.com/distribution/distribution/v3/manifest/manifestlist"
+ 	"github.com/stretchr/testify/suite"
+ 
+ 	"github.com/goharbor/harbor/src/common/rbac"
+diff --git a/src/server/v2.0/handler/artifact.go b/src/server/v2.0/handler/artifact.go
+index a1e7a1c..00a677e 100644
+--- a/src/server/v2.0/handler/artifact.go
++++ b/src/server/v2.0/handler/artifact.go
+@@ -22,7 +22,7 @@ import (
+ 	"strings"
+ 	"time"
+ 
+-	"github.com/docker/distribution/reference"
++	"github.com/distribution/reference"
+ 	"github.com/go-openapi/runtime"
+ 	"github.com/go-openapi/runtime/middleware"
+ 	"github.com/opencontainers/go-digest"
+diff --git a/src/testing/controller/blob/controller.go b/src/testing/controller/blob/controller.go
+index f1940e7..0b42385 100644
+--- a/src/testing/controller/blob/controller.go
++++ b/src/testing/controller/blob/controller.go
+@@ -7,7 +7,7 @@ import (
+ 
+ 	blob "github.com/goharbor/harbor/src/controller/blob"
+ 
+-	distribution "github.com/docker/distribution"
++	distribution "github.com/distribution/distribution/v3"
+ 
+ 	mock "github.com/stretchr/testify/mock"
+ 
+diff --git a/src/testing/controller/proxy/remote_interface.go b/src/testing/controller/proxy/remote_interface.go
+index 3f790bb..31539e4 100644
+--- a/src/testing/controller/proxy/remote_interface.go
++++ b/src/testing/controller/proxy/remote_interface.go
+@@ -5,7 +5,7 @@ package proxy
+ import (
+ 	io "io"
+ 
+-	distribution "github.com/docker/distribution"
++	distribution "github.com/distribution/distribution/v3"
+ 
+ 	mock "github.com/stretchr/testify/mock"
+ 
+diff --git a/src/testing/pkg/distribution/manifest.go b/src/testing/pkg/distribution/manifest.go
+index 24246f2..327fae1 100644
+--- a/src/testing/pkg/distribution/manifest.go
++++ b/src/testing/pkg/distribution/manifest.go
+@@ -3,7 +3,7 @@
+ package distribution
+ 
+ import (
+-	distribution "github.com/docker/distribution"
++	distribution "github.com/distribution/distribution/v3"
+ 	mock "github.com/stretchr/testify/mock"
+ )
+ 
+diff --git a/src/testing/pkg/registry/fake_registry_client.go b/src/testing/pkg/registry/fake_registry_client.go
+index a579179..be160b4 100644
+--- a/src/testing/pkg/registry/fake_registry_client.go
++++ b/src/testing/pkg/registry/fake_registry_client.go
+@@ -5,7 +5,7 @@ package registry
+ import (
+ 	http "net/http"
+ 
+-	distribution "github.com/docker/distribution"
++	distribution "github.com/distribution/distribution/v3"
+ 
+ 	io "io"
+ 
