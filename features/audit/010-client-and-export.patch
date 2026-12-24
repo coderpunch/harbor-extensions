@@ -1,5 +1,5 @@
 diff --git a/src/pkg/auditext/manager.go b/src/pkg/auditext/manager.go
-index 31d6b5a..e0f8960 100644
+index 93cb70c..e0f8960 100644
 --- a/src/pkg/auditext/manager.go
 +++ b/src/pkg/auditext/manager.go
 @@ -22,6 +22,7 @@ import (
@@ -10,10 +10,13 @@ index 31d6b5a..e0f8960 100644
  )
  
  // Mgr is the global audit log manager instance
-@@ -80,6 +81,8 @@ func (m *manager) Create(ctx context.Context, audit *model.AuditLogExt) (int64,
- 	if audit == nil {
- 		return 0, nil
- 	}
+@@ -77,6 +78,11 @@ func (m *manager) Get(ctx context.Context, id int64) (*model.AuditLogExt, error)
+ 
+ // Create ...
+ func (m *manager) Create(ctx context.Context, audit *model.AuditLogExt) (int64, error) {
++	if audit == nil {
++		return 0, nil
++	}
 +	// Coderpunch: enrich native audit entries and enqueue optional exports.
 +	audit = cpaudit.Observe(ctx, audit)
  	if len(config.AuditLogForwardEndpoint(ctx)) > 0 {

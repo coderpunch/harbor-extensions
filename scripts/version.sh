@@ -6,7 +6,7 @@ version=$(sed -nE 's/^source_version=(v[0-9]+\.[0-9]+\.[0-9]+)$/\1/p' scripts/pr
 for component in core jobservice portal; do
   file=Dockerfile
   if [[ $component == portal ]]; then file=portal/Dockerfile; fi
-  actual=$(sed -nE "s|^FROM goharbor/harbor-$component:([^@]+)@sha256:[0-9a-f]{64} AS [a-z-]+$|\\1|p" "$file")
+  actual=$(sed -nE "s|^FROM --platform=linux/amd64 goharbor/harbor-$component:([^@]+)@sha256:[0-9a-f]{64} AS [a-z-]+$|\\1|p" "$file")
   if [[ $actual != "$version" ]]; then
     echo "Harbor $component pin '$actual' does not match source $version" >&2
     exit 1

@@ -27,7 +27,8 @@ if [[ $scenario == portal ]]; then
     node portal/test/browser.mjs "$1"
   ' -- "$dest/portal")
 elif [[ $scenario == schema ]]; then
-  exercise=(/usr/bin/python3 -I -B -u integrations/upgrades/drill_schema.py --target "$dest/migrations")
+  exercise=(/usr/bin/python3 -I -B -u integrations/upgrades/drill_schema.py
+            --source "$dest/migrations" --target "$dest/target-migrations")
 else
   exercise=(/usr/bin/python3 -I -B -u "$test_file" --core "$dest/core" --migrations "$dest/migrations" "${extra[@]}")
 fi

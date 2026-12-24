@@ -3,8 +3,8 @@
 set -euo pipefail
 version=$(scripts/version.sh)
 # Renovate updates the source ref and the runtime image together.
-source_version=v2.16.0
-commit=e69b1bfab9c945cdbddf74d04d19200011108af0
+source_version=v2.15.5
+commit=8c17ef6ede52bf95c8b98c530d5d50cb315a134d
 [[ $version == "$source_version" ]] || {
   echo "Harbor runtime $version does not match source $source_version" >&2
   exit 1

@@ -1,4 +1,4 @@
-FROM goharbor/harbor-portal:v2.16.0@sha256:58f6b3f0e2a1ba17c1305e76a817421647fba10671030b8b5aa1cf7819d5eecd AS portal
+FROM --platform=linux/amd64 goharbor/harbor-portal:v2.15.5@sha256:2c05137a69a8f1cd51ce238b81f70d774396ff3a92494351857ced142d03253d AS portal
 
 # Run the transformation on the build host even for a foreign target.
 FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS assets

@@ -17,16 +17,19 @@ import verify
 
 HERE = Path(__file__).resolve().parent
 SITE = json.loads((HERE / "site.example.json").read_text())
-RELEASE = "v2.16.0-cp.35.2"
 NAMES = ("core", "portal", "jobservice", "registry", "registryctl", "exporter")
 DIGESTS = {name: "sha256:" + str(n) * 64 for n, name in enumerate(NAMES, 1)}
 
 
 class Chart(unittest.TestCase):
+    upstream = "v2.16.0"
+    archive_var = "HARBOR_TEST_CHART"
+
     @classmethod
     def setUpClass(cls):
-        overlay = values.generate(SITE, RELEASE, DIGESTS)
-        cls.chart = os.environ["HARBOR_TEST_CHART"]
+        cls.release = cls.upstream + "-cp.35.2"
+        overlay = values.generate(SITE, cls.release, DIGESTS)
+        cls.chart = os.environ[cls.archive_var]
         command = ["helm", "template", "harbor", cls.chart, "--namespace", "harbor", "-f", "-"]
         text = subprocess.check_output(command, input=json.dumps(overlay), text=True)
         cls.manifests = {(m["kind"], m["metadata"]["name"]): m
@@ -38,6 +41,8 @@ class Chart(unittest.TestCase):
     def test_ha_scheduling(self):
         self.assertEqual(set(self.apps), {"harbor-" + c for c in NAMES if c != "registryctl"})
         for name, spec in self.apps.items():
+            labels = self.manifests["Deployment", name]["metadata"]["labels"]
+            self.assertEqual(labels["app.kubernetes.io/version"], self.upstream[1:])
             self.assertEqual(spec["replicas"], 3)
             budget = self.manifests["PodDisruptionBudget", name]["spec"]
             self.assertEqual(budget["minAvailable"], 2)
@@ -54,10 +59,10 @@ class Chart(unittest.TestCase):
     def test_exact_images(self):
         self.assertEqual(set(self.containers), set(NAMES))
         for name, container in self.containers.items():
-            expected = {"registry": "docker.io/goharbor/registry-photon:v2.16.0",
-                        "registryctl": "docker.io/goharbor/harbor-registryctl:v2.16.0",
-                        "exporter": "docker.io/goharbor/harbor-exporter:v2.16.0"}
-            tag = expected.get(name, "ghcr.io/coderpunch/harbor-" + name + ":" + RELEASE)
+            expected = {"registry": "docker.io/goharbor/registry-photon:" + self.upstream,
+                        "registryctl": "docker.io/goharbor/harbor-registryctl:" + self.upstream,
+                        "exporter": "docker.io/goharbor/harbor-exporter:" + self.upstream}
+            tag = expected.get(name, "ghcr.io/coderpunch/harbor-" + name + ":" + self.release)
             self.assertEqual(container["image"], tag + "@" + DIGESTS[name])
             self.assertTrue(container["readinessProbe"])
             self.assertTrue(container["resources"]["requests"])
@@ -93,15 +98,21 @@ class Chart(unittest.TestCase):
     def test_no_partial_lock_or_unreviewed_site_input(self):
         for lock in ({}, DIGESTS | {"core": "latest"}, DIGESTS | {"wrong": DIGESTS["core"]}):
             with self.assertRaises(ValueError):
-                values.generate(SITE, RELEASE, lock)
+                values.generate(SITE, self.release, lock)
         for site in (SITE | {"redis": "x@y"}, SITE | {"password": "not-supported"}):
             with self.assertRaises(ValueError):
-                values.generate(site, RELEASE, DIGESTS)
-        with self.assertRaises(ValueError):
-            values.generate(SITE, "v2.17.0-cp.1", DIGESTS)
+                values.generate(site, self.release, DIGESTS)
+        for unreviewed in ("v2.15.4-cp.1", "v2.15.5-cp.0", "v2.16.1-cp.1", "v2.17.0-cp.1"):
+            with self.assertRaises(ValueError):
+                values.generate(SITE, unreviewed, DIGESTS)
         with self.assertRaises(subprocess.CalledProcessError):
             subprocess.run([sys.executable, HERE / "values.py", "--site", HERE / "site.example.json",
-                            "--release", RELEASE], check=True, capture_output=True)
+                            "--release", self.release], check=True, capture_output=True)
+
+
+class MaintenanceChart(Chart):
+    upstream = "v2.15.5"
+    archive_var = "HARBOR_TEST_MAINTENANCE_CHART"
 
 
 class Mirror(unittest.TestCase):

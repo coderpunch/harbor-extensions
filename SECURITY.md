@@ -1,9 +1,15 @@
 # Security support
 
-The [support list](maintenance/lines.json) tracks upstream Harbor minor
-versions. The current line is **2.16**. Use its newest signed Coderpunch
-release. No older security lines are active. Older builds remain available
-for rollback and investigation. Support applies to this repository's four
+This is `maintenance/2.15` for Harbor **2.15.5** and chart **1.19.5**.
+The current minor on main is **2.16**. The [support list on main](https://github.com/coderpunch/harbor-extensions/blob/main/maintenance/lines.json)
+is authoritative. Check that 2.15 remains listed under `security` and
+choose its newest signed release. This branch's [local build line](maintenance/lines.json)
+tracks 2.15 so its tests enforce the expected upstream pins.
+There is no promised support duration, delivery schedule or SLA.
+Earlier builds remain available for investigation and rollback within the
+same compatible schema. Never downgrade an existing 2.16 database.
+
+Support applies to this repository's four
 images. It does not cover a deployment's database, Redis, registry, ingress,
 other upstream components or separately installed scanners.
 
@@ -44,7 +50,7 @@ Report upstream Harbor issues through the
 
 ## Maintaining older lines
 
-Before moving to a new minor, explicitly review which older versions can
+On main, before moving to a new minor, explicitly review which older versions can
 still receive fixes. For each retained line, create
 `maintenance/<major.minor>` at its last verified commit, require pull request
 review and passing CI, and protect it against direct changes, force pushes
@@ -63,7 +69,7 @@ to a listed security line and `revision` to that 40-character commit SHA.
 gh workflow run image.yml --ref main -f line="$line" -f revision="$revision"
 ```
 
-The [image workflow](.github/workflows/image.yml) checks the support list,
+The [image workflow on main](https://github.com/coderpunch/harbor-extensions/blob/main/.github/workflows/image.yml) checks the support list,
 main revision and protected branch tip before building and again before
 signing. It tests the chosen commit, uses main's signing tools and publishes
 the release at that commit without replacing the default latest release.

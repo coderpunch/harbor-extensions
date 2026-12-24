@@ -1,19 +1,19 @@
 diff --git a/src/server/middleware/repoproxy/proxy.go b/src/server/middleware/repoproxy/proxy.go
-index 062c06a..489387d 100644
+index 83669ad..db3c856 100644
 --- a/src/server/middleware/repoproxy/proxy.go
 +++ b/src/server/middleware/repoproxy/proxy.go
-@@ -51,6 +51,7 @@ import (
- 	"github.com/goharbor/harbor/src/pkg"
- 	"github.com/goharbor/harbor/src/pkg/accessory"
- 	accModel "github.com/goharbor/harbor/src/pkg/accessory/model"
+@@ -37,6 +37,7 @@ import (
+ 	"github.com/goharbor/harbor/src/lib/orm"
+ 	"github.com/goharbor/harbor/src/lib/q"
+ 	"github.com/goharbor/harbor/src/lib/redis"
 +	"github.com/goharbor/harbor/src/pkg/cppolicy"
  	proModels "github.com/goharbor/harbor/src/pkg/project/models"
  	"github.com/goharbor/harbor/src/pkg/proxy/connection"
  	"github.com/goharbor/harbor/src/pkg/reg/model"
-@@ -320,7 +321,8 @@ func handleManifest(w http.ResponseWriter, r *http.Request, next http.Handler) e
- 	if p.IsProxy() && config.Metric().Enabled {
- 		metric.TotalProxyReq.WithLabelValues(p.Name, r.Method).Inc()
+@@ -221,7 +222,8 @@ func handleManifest(w http.ResponseWriter, r *http.Request, next http.Handler) e
+ 		return nil
  	}
+ 
 -	if !canProxy(r.Context(), p) {
 +	// Coderpunch: direct remote responses have no verified local scan.
 +	if cppolicy.Restricted(p.Name) || !canProxy(r.Context(), p) {

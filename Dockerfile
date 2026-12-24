@@ -24,8 +24,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     GOOS=linux GOARCH="$TARGETARCH" go build -trimpath -ldflags="-s -w" -o launch runtime/launch.go
 
 # Copy only runtime data from the matching upstream release.
-FROM goharbor/harbor-jobservice:v2.16.0@sha256:72f2ea2daf9f4279be54775090d2dcb6834e111ac635df8f6a88d13536785f60 AS job-files
-FROM goharbor/harbor-core:v2.16.0@sha256:0cf4b2269955cb88b0617518573426383705cc9ed54af2801a0a26afc95a3a71 AS core-files
+FROM --platform=linux/amd64 goharbor/harbor-jobservice:v2.15.5@sha256:aafa49237fef5ce8be2990caf7dcd4c9ff8d921d77c129bd36e4a5c510868a7c AS job-files
+FROM --platform=linux/amd64 goharbor/harbor-core:v2.15.5@sha256:f7c0ad9b8bae40d4a6460e80be88b6c7d624eebdfbb5690b5b7ae13b4c1bd862 AS core-files
 FROM scratch AS server
 COPY --from=builder /build/rootfs/ /
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

@@ -65,5 +65,17 @@ for component in "${components[@]}"; do
   docker rm -fv "$id" >/dev/null
   trap - EXIT
 done
+# This maintenance archive supplies the original 2.15.5 migrations. Build
+# the successor tree separately for the upgrade rehearsal. The SQL runner
+# checks both complete release manifests before starting PostgreSQL.
+if [[ $mode == all ]]; then
+  mkdir "$dest/target-migrations"
+  cp "$dest/migrations/"*.up.sql "$dest/target-migrations/"
+  sql="$dest/target-migrations/0190_2.16.0_schema.up.sql"
+  curl -qfsSL --retry 3 --connect-timeout 15 --max-time 90 --proto '=https' --proto-redir '=https' \
+    https://raw.githubusercontent.com/goharbor/harbor/e69b1bfab9c945cdbddf74d04d19200011108af0/make/migrations/postgresql/0190_2.16.0_schema.up.sql \
+    -o "$sql"
+  echo "0ccc3259774c99435b0184f60c5ef04494972d95f10ed4d52fbd5fcbcabc6d1e  $sql" | sha256sum -c -
+fi
 sha256sum "$dest/core"
 if [[ $mode == all ]]; then sha256sum "$dest/jobservice" "$dest/portal/index.html"; fi

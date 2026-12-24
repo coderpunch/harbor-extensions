@@ -33,8 +33,10 @@ def redis_env(name, key):
 
 
 def generate(site, release, digests):
-    if not re.fullmatch(r"v2\.16\.0-cp\.[1-9][0-9]*(?:\.[1-9][0-9]*)?", release):
-        raise ValueError("expected a published v2.16.0-cp.N release")
+    version = re.fullmatch(r"(v2\.(?:15\.5|16\.0))-cp\.[1-9][0-9]*(?:\.[1-9][0-9]*)?", release)
+    if not version:
+        raise ValueError("expected a published v2.15.5-cp.N or v2.16.0-cp.N release")
+    upstream = version.group(1)
     if digests is not None:
         if (not isinstance(digests, dict) or set(digests) != set(CUSTOM + OFFICIAL)
                 or not all(isinstance(d, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", d)
@@ -42,7 +44,7 @@ def generate(site, release, digests):
             raise ValueError("provide one SHA-256 index digest for each of " + ", ".join(CUSTOM + OFFICIAL))
 
     def tag(component):
-        value = release if component in CUSTOM else "v2.16.0"
+        value = release if component in CUSTOM else upstream
         return value if digests is None else value + "@" + digests[component]
 
     keys = {"host", "ingressClass", "postgres", "redis", "bucket", "region"}

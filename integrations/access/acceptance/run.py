@@ -209,7 +209,7 @@ def services(work, args, env, ca, key, *, core_overrides=None, core_started=None
                     core_started(core_env)
                 yield origin, admin, public
     finally:
-        run("pg_ctl", "-D", db, "-m", "fast", "-w", "-t", "10", "stop", env=env)
+        run("pg_ctl", "-D", db, "-m", "fast", "-w", "-t", "30", "stop", env=env)
 
 
 @contextlib.contextmanager

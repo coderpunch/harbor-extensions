@@ -1,4 +1,34 @@
-# Coderpunch Harbor extensions
+# Coderpunch Harbor extensions · 2.15 security maintenance
+
+This branch, `maintenance/2.15`, is for existing Harbor **2.15.5** sites
+using chart **1.19.5**. It carries a security-maintained port of the cp.10
+extension set. The [current 2.16 line](https://github.com/coderpunch/harbor-extensions/tree/main)
+is developed separately. Check [main’s support list](https://github.com/coderpunch/harbor-extensions/blob/main/maintenance/lines.json)
+and verify a signed `v2.15.5-cp.*` inventory before deploying. The default
+latest release belongs to main. Never attach these images to a database
+already migrated to 2.16. There is no fixed support term or SLA.
+
+### Compatibility
+
+* Use [matching HA values and chart pins](integrations/availability/README.md)
+  with the same 2.15.5 release for Core, Portal and Jobservice. Only
+  approved upstream static files come from the amd64 images. Core and
+  Jobservice are built from source for both amd64 and arm64. Portal uses
+  a platform-specific Nginx runtime.
+* The branch keeps the 2.15.5 migration history at schema 181. Its CI
+  exercises a later schema and cold restore in isolated PostgreSQL.
+  The automated 2.16 rollout helper and the migration recipe for stock
+  Harbor do not cover an existing customized 2.15 deployment. Rehearse
+  with a restored copy before changing its chart or schema.
+* The [authentication backport](features/runtime/050-auth-compatibility.patch)
+  brings in upstream 2.16.0's robot permission guards and browser origin
+  checks. Forward the original Host including port, Origin and Sec-Fetch-Site
+  headers. Test sign-in, browser writes and robot access behind your ingress.
+* The [runtime backports](features/runtime/060-backports.patch) add cron
+  validation and linked-read filter metadata. Repository pattern matching,
+  scheduling and the [Distribution v3 port](features/upstream-distribution/README.md)
+  are tested against the pinned 2.15.5 source. Existing references to
+  historical 2.16 test results describe that line only.
 
 This project builds opt-in extensions against a pinned [upstream Harbor](https://github.com/goharbor/harbor)
 release. A single [release](https://github.com/coderpunch/harbor-extensions/releases)
@@ -33,7 +63,7 @@ registry and other unmodified services keep their matching upstream images.
 | [SFTP replication](features/sftp/README.md) | Export or restore OCI archives using native Jobservice profiles with pinned SSH host keys and digest verification. A [standalone exporter](integrations/sftp/README.md) is also available. |
 | [Model sync](features/model-sync/README.md) | Queue or schedule licensed, commit-pinned Hugging Face imports through Jobservice. A [standalone importer](integrations/model-sync/README.md) is also available. |
 | [Regional availability](integrations/availability/README.md) | Render HA Helm values, replicate content, restore encrypted backups and switch an RFC 2136 DNS alias after fencing and checking both regions. |
-| [Guarded upgrades](integrations/upgrades/README.md) | Plan a signed image update for the HA Helm configuration. Require a recovery receipt and explicit approval. Use same-version rollback or the [2.15.5 → 2.16.0 migration](integrations/upgrades/migration.md) with cold recovery. |
+| [Upgrade references](integrations/upgrades/README.md) | Review the 2.16 rollout and stock migration guardrails. Both paths exclude this customized 2.15 source. |
 
 These are independent implementations. Some functions run as companion
 services, client tools or deployment policies. No managed service or support
@@ -50,9 +80,8 @@ agreement is included.
    Review the organization rollback procedure before assigning any projects.
 3. **Rehearse recovery before updates.** Use a separate restore target and
    isolated DNS. The HA tools require operator-provided infrastructure. A
-   regional switch needs both administrative endpoints available. Automatic
-   rollback covers compatible image-only updates on the same upstream version
-   and chart. It cannot undo data migrations.
+   regional switch needs both administrative endpoints available. Prepare a
+   tested recovery plan for the 2.15 site. Schema changes require a cold restore.
 
 ## Enable administration
 
@@ -88,10 +117,11 @@ the signed release inventory.
 
 ## Build and verify
 
-The [image workflow](.github/workflows/image.yml) tests pull requests. On
-main it publishes the tested archives, signs each index, its SLSA provenance
-and SPDX SBOM, then publishes the signed inventory. A tag such as
-`v2.16.0-cp.10` identifies the upstream release and workflow run. A full rerun
+The [image workflow](.github/workflows/image.yml) tests pull requests.
+After review, a maintainer can request publication of a protected
+maintenance commit through main. The workflow signs each index, its SLSA
+provenance and SPDX SBOM before publishing the signed inventory. The
+`v2.15.5-cp.` prefix is followed by the workflow run number. A full rerun
 appends the attempt number. A [daily scan](.github/workflows/scan.yml)
 checks the latest signed release on each [supported line](SECURITY.md)
 at 03:23 UTC and retains reports for 30 days.
@@ -120,7 +150,10 @@ The Portal serves the official assets through a slim nginx runtime.
 Both server binaries use [Distribution v3](features/upstream-distribution/README.md).
 The build checks the linked modules on both architectures.
 
-## Add a feature
+## Develop new features on main
+
+Keep this branch limited to reviewed fixes. Use the following development
+steps on main.
 
 1. Create `features/<name>/`. Document the behavior, opt-in configuration
    and rollback in its README. Keep new features disabled by default.

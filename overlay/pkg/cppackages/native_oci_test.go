@@ -4,6 +4,7 @@ package cppackages
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log"
 	"net/http"
@@ -13,14 +14,16 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/distribution/distribution/v3"
 	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/opencontainers/go-digest"
 	oci "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
 
-	"github.com/goharbor/harbor/src/controller/artifact/manifest"
+	controller "github.com/goharbor/harbor/src/controller/artifact"
 	"github.com/goharbor/harbor/src/controller/artifact/processor"
 	"github.com/goharbor/harbor/src/pkg/artifact"
+	harborregistry "github.com/goharbor/harbor/src/pkg/registry"
 )
 
 const testOCIRepo = "demo/cp-packages/npm"
@@ -156,6 +159,29 @@ func TestOCINoCredentialRedirect(t *testing.T) {
 	require.EqualValues(t, 1, count.Load())
 }
 
+// The 2.15 abstractor reads the manifest through the registry client.
+type inventoryRegistry struct {
+	harborregistry.Client
+	raw []byte
+}
+
+func (r inventoryRegistry) PullManifest(_, _ string, _ ...string) (distribution.Manifest, string, error) {
+	manifest, _, err := distribution.UnmarshalManifest(oci.MediaTypeImageManifest, r.raw)
+	return manifest, digest.FromBytes(r.raw).String(), err
+}
+
+// Skip the separate processor stage that would fetch configuration from
+// Harbor's live default client. Keep the actual type resolver in the test.
+type inventoryProcessor struct {
+	processor.Processor
+	content []byte
+}
+
+func (p *inventoryProcessor) AbstractMetadata(_ context.Context, _ *artifact.Artifact, content []byte) error {
+	p.content = content
+	return nil
+}
+
 // Confirm the same metadata and inclusive byte count that Harbor uses when
 // creating an inventory record for this media type.
 func TestOCIHarborInventory(t *testing.T) {
@@ -163,8 +189,16 @@ func TestOCIHarborInventory(t *testing.T) {
 	b := blobInfo{Size: 3, Digest: digest.FromString("jar").String()}
 	config, raw, err := packageEnvelope("demo/cp-packages/maven", path, b)
 	require.NoError(t, err)
+	handler := &inventoryProcessor{Processor: processor.Get(packageArtifact)}
+	require.NoError(t, processor.Register(handler, packageArtifact))
+	t.Cleanup(func() { delete(processor.Registry, packageArtifact) })
 	var art artifact.Artifact
-	require.NoError(t, manifest.NewV2().Abstract(t.Context(), &art, raw))
+	original := harborregistry.Cli
+	harborregistry.Cli = inventoryRegistry{raw: raw}
+	abstractor := controller.NewAbstractor()
+	harborregistry.Cli = original
+	require.NoError(t, abstractor.AbstractMetadata(t.Context(), &art))
+	require.Equal(t, raw, handler.content)
 	require.Equal(t, "PACKAGE", processor.Get(art.ResolveArtifactType()).GetArtifactType(t.Context(), &art))
 	require.Equal(t, path, art.Annotations[packagePath])
 	require.Equal(t, int64(len(raw)+len(config))+b.Size, art.Size)

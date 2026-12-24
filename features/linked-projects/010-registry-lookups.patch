@@ -130,12 +130,3 @@ index dae6024..c94afd4 100644
  		Handler(proxy)
  	// initiate blob upload
  	root.NewRoute().
-@@ -123,7 +125,7 @@ func RegisterRoutes() {
- 		Method(http.MethodGet).
- 		Path("/*/referrers/:reference").
- 		Middleware(metric.InjectOpIDMiddleware(metric.ReferrersOperationID)).
--		Middleware(repoproxy.ProxyReferrerMiddleware()).
-+		Middleware(cplinks.LocalOnly(repoproxy.ProxyReferrerMiddleware())).
- 		Handler(newReferrersHandler())
- 	// others
- 	root.NewRoute().Path("/*").Middleware(metric.InjectOpIDMiddleware(metric.OthersOperationID)).Handler(proxy)

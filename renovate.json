@@ -42,7 +42,7 @@
         "goharbor/harbor-portal",
         "goharbor/harbor-jobservice"
       ],
-      "allowedVersions": "/^v[0-9]+\\.[0-9]+\\.[0-9]+$/",
+      "allowedVersions": "/^v2\\.15\\.[0-9]+$/",
       "prBodyNotes": [
         "Review upstream release, source SHA and all three runtime image digests together. Recheck feature patches and integrations."
       ],

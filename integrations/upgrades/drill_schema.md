@@ -43,6 +43,12 @@ python3 -I -B drill_schema.py \
 migrations except `0190_2.16.0_schema.up.sql` as the original 2.15.5
 inputs. All 38 files are byte-identical across these two versions.
 
+On the 2.15 maintenance branch, [candidate preparation](../../scripts/prepare-regression.sh)
+uses the packaged 2.15.5 migrations as the source. It copies the up migrations
+into a separate directory and adds the pinned 2.16.0 migration before the
+[isolated rehearsal](../../scripts/run-regression.sh). The 2.15.5 Core and
+its packaged migration directory stay at schema 181.
+
 The script verifies the names and SHA-256 checksums of both sets of
 `*.up.sql` files before starting PostgreSQL. Each manifest hashes the sorted
 output format of `sha256sum *.up.sql` with bytewise filename ordering.

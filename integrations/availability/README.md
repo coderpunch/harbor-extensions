@@ -10,14 +10,30 @@ a signed DNS record together. Prepare [scheduled encrypted backups](#scheduled-e
 before a cut. Operators provide the infrastructure, isolate client writes
 and approve the recovery point.
 
-This directory targets [Harbor Helm 1.20.0](https://github.com/goharbor/harbor-helm/tree/v1.20.0)
-and Harbor 2.16.0. Run the examples from `integrations/availability` with
-Python 3.11+, Helm 3 or 4, Bash, curl and sha256sum. The tests also use
-PyYAML. `./test.sh` verifies the official package checksum, renders it
-locally and exercises the API logic with mock responses. It also runs
+## Supported installation versions
+
+| Verified upstream version | Official Helm chart | Offline chart variable |
+| --- | --- | --- |
+| v2.15.5 | [1.19.5](https://github.com/goharbor/harbor-helm/tree/v1.19.5) | `HARBOR_PREVIOUS_CHART_TGZ` |
+| v2.16.0 | [1.20.0](https://github.com/goharbor/harbor-helm/tree/v1.20.0) | `HARBOR_CHART_TGZ` |
+
+[chart.sh](chart.sh) verifies a pinned SHA-256 for each exact chart.
+Supply the signed release inventory’s upstream version as the second
+argument. The default is v2.16.0 for existing rollout tooling. Keep every
+component and database on the selected upstream version. Use these values
+for fresh installations and compatible same-version updates. The
+[upgrade tools](../upgrades/README.md) have narrower source and target
+requirements. In particular, the stock 2.15.5 migration assumes an
+unmodified source. Never attach 2.15.5 to a 2.16.0 database.
+
+Run the examples from `integrations/availability` with Python 3.11+, Helm
+3 or 4, Bash, curl and sha256sum. The tests also use PyYAML. `./test.sh`
+verifies and renders both chart packages locally, checks the six image
+references, version labels, replica counts, secrets and storage settings
+and exercises the API logic with mock responses. It also runs
 [loopback drills](#regional-drills) when the local tools and unprivileged
-account are available. For offline use, set `HARBOR_CHART_TGZ` to an
-existing archive. The checksum still applies.
+account are available. For offline checks, point both archive variables at
+local files. The checksum checks still apply.
 
 ## Prepare each site
 
@@ -93,10 +109,10 @@ and the three matching upstream indexes.
 
 | Digest key | Repository | Tag |
 | --- | --- | --- |
-| `core`, `portal`, `jobservice` | `ghcr.io/coderpunch/harbor-<key>` | Same `v2.16.0-cp.N` build including any attempt suffix |
-| `registry` | `docker.io/goharbor/registry-photon` | `v2.16.0` |
-| `registryctl` | `docker.io/goharbor/harbor-registryctl` | `v2.16.0` |
-| `exporter` | `docker.io/goharbor/harbor-exporter` | `v2.16.0` |
+| `core`, `portal`, `jobservice` | `ghcr.io/coderpunch/harbor-<key>` | Same published Coderpunch tag, including any attempt suffix |
+| `registry` | `docker.io/goharbor/registry-photon` | Signed inventory’s `upstream` version |
+| `registryctl` | `docker.io/goharbor/harbor-registryctl` | Signed inventory’s `upstream` version |
+| `exporter` | `docker.io/goharbor/harbor-exporter` | Signed inventory’s `upstream` version |
 
 For example, verify the signed `release.json` and per-image evidence using
 the repository's trusted publication key. Next, combine that manifest with
@@ -106,7 +122,8 @@ format, so verify the signatures before using the file.
 
 ```sh
 set -eu
-RELEASE=$(jq -er 'select(.upstream == "v2.16.0") | .tag' release.json)
+UPSTREAM=$(jq -er '.upstream | select(. == "v2.15.5" or . == "v2.16.0")' release.json)
+RELEASE=$(jq -er --arg version "$UPSTREAM" '.tag | select(startswith($version + "-cp."))' release.json)
 DIGESTS=$(mktemp)
 jq -e --slurpfile upstream official.json '
   .images as $images |
@@ -116,14 +133,14 @@ jq -e --slurpfile upstream official.json '
 ' release.json > "$DIGESTS"
 ```
 
-Set `RELEASE`, `SITE`, `DIGESTS` and `CONTEXT` to the reviewed release,
-site file, image lock and explicit cluster context. Use a private working
+Keep `UPSTREAM`, `RELEASE` and `DIGESTS` from the verified release. Set
+`SITE` and `CONTEXT` to the reviewed site file and explicit cluster context. Use a private working
 directory for rendered files.
 
 ```sh
 set -eu
 work=$(mktemp -d)
-./chart.sh "$work/harbor.tgz"
+./chart.sh "$work/harbor.tgz" "$UPSTREAM"
 ./values.py --site "$SITE" --release "$RELEASE" --digests "$DIGESTS" > "$work/values.json"
 helm template harbor "$work/harbor.tgz" --namespace harbor \
   -f "$work/values.json" > "$work/manifests.yaml"
