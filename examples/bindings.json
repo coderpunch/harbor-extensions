@@ -1,0 +1,29 @@
+{
+  "bindings": [
+    {
+      "username": "wi-github-publish",
+      "issuer": "https://token.actions.githubusercontent.com",
+      "jwks_url": "https://token.actions.githubusercontent.com/.well-known/jwks",
+      "audience": "https://harbor.example.org",
+      "subject": "repo:example/build:ref:refs/heads/main",
+      "claims": {
+        "repository_owner_id": "12345",
+        "repository_id": "67890",
+        "ref": "refs/heads/main",
+        "event_name": "push",
+        "workflow_ref": "example/build/.github/workflows/publish.yml@refs/heads/main"
+      },
+      "robot_id": 7,
+      "robot_name": "robot$demo+publish"
+    },
+    {
+      "username": "wi-k8s-reader",
+      "issuer": "https://kubernetes.default.svc.cluster.local",
+      "jwks_url": "https://kubernetes.default.svc/openid/v1/jwks",
+      "audience": "https://harbor.example.org",
+      "subject": "system:serviceaccount:build:reader",
+      "robot_id": 8,
+      "robot_name": "robot$demo+reader"
+    }
+  ]
+}

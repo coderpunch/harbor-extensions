@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package security
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	"github.com/goharbor/harbor/src/common/security"
+	robotctx "github.com/goharbor/harbor/src/common/security/robot"
+	robotctl "github.com/goharbor/harbor/src/controller/robot"
+	"github.com/goharbor/harbor/src/pkg/robot/model"
+	"github.com/goharbor/harbor/src/pkg/workloadidentity"
+	mockrobot "github.com/goharbor/harbor/src/testing/controller/robot"
+)
+
+const tokenURL = "/service/token?service=harbor-registry&scope=repository:demo/app:pull"
+
+type testVerifier struct{}
+
+func (testVerifier) Verify(_ context.Context, username, password string) (workloadidentity.Target, bool) {
+	return workloadidentity.Target{ID: 7, Name: "robot$demo+ci"}, username == "wi-ci" && password == "valid-jwt"
+}
+
+func TestWorkloadPassThrough(t *testing.T) {
+	for _, tc := range []struct {
+		name, username string
+		verify         workloadVerifier
+	}{
+		{"disabled", "wi-ci", nil},
+		{"user", "alice", testVerifier{}},
+		{"robot", "robot$demo+ci", testVerifier{}},
+		{"bearer", "", testVerifier{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", tokenURL, nil)
+			if tc.username == "" {
+				req.Header.Set("Authorization", "Bearer harbor-token")
+			} else {
+				req.SetBasicAuth(tc.username, "valid-jwt")
+			}
+			auth := req.Header.Get("Authorization")
+			w := httptest.NewRecorder()
+			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected dispatch") })
+			require.False(t, handleWorkload(w, req, next, tc.verify, mockrobot.NewController(t)))
+			require.Equal(t, auth, req.Header.Get("Authorization"))
+			require.Empty(t, w.Body.String())
+		})
+	}
+}
+
+func TestWorkloadRefusesInvalidRequests(t *testing.T) {
+	for _, tc := range []struct{ name, method, url, username, password string }{
+		{"API", "GET", "/api/v2.0/users", "wi-ci", "valid-jwt"},
+		{"POST", "POST", tokenURL, "wi-ci", "valid-jwt"},
+		{"other service", "GET", "/service/token?service=other", "wi-ci", "valid-jwt"},
+		{"missing service", "GET", "/service/token", "wi-ci", "valid-jwt"},
+		{"unknown binding", "GET", tokenURL, "wi-unknown", "valid-jwt"},
+		{"invalid token", "GET", tokenURL, "wi-ci", "invalid-jwt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.url, nil)
+			req.SetBasicAuth(tc.username, tc.password)
+			w := httptest.NewRecorder()
+			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected dispatch") })
+			require.True(t, handleWorkload(w, req, next, testVerifier{}, mockrobot.NewController(t)))
+			require.Equal(t, http.StatusUnauthorized, w.Code)
+			require.NotContains(t, w.Body.String(), tc.password)
+		})
+	}
+}
+
+func TestWorkloadRobot(t *testing.T) {
+	active := robotctl.Robot{
+		Robot: model.Robot{ID: 7, Name: "robot$demo+ci", ProjectID: 3, ExpiresAt: -1},
+		Level: robotctl.LEVELPROJECT, Editable: true,
+	}
+	changed := func(edit func(*robotctl.Robot)) *robotctl.Robot {
+		r := active
+		edit(&r)
+		return &r
+	}
+	for _, tc := range []struct {
+		name    string
+		account *robotctl.Robot
+		err     error
+		allow   bool
+	}{
+		{"active", &active, nil, true},
+		{"future expiry", changed(func(r *robotctl.Robot) { r.ExpiresAt = time.Now().Add(time.Hour).Unix() }), nil, true},
+		{"lookup error", &active, errors.New("lookup failed"), false},
+		{"missing", nil, nil, false},
+		{"wrong id", changed(func(r *robotctl.Robot) { r.ID++ }), nil, false},
+		{"renamed", changed(func(r *robotctl.Robot) { r.Name = "robot$demo+other" }), nil, false},
+		{"system", changed(func(r *robotctl.Robot) { r.Level = robotctl.LEVELSYSTEM; r.ProjectID = 0 }), nil, false},
+		{"legacy", changed(func(r *robotctl.Robot) { r.Editable = false }), nil, false},
+		{"disabled", changed(func(r *robotctl.Robot) { r.Disabled = true }), nil, false},
+		{"expired", changed(func(r *robotctl.Robot) { r.ExpiresAt = time.Now().Unix() }), nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			robots := mockrobot.NewController(t)
+			robots.On("Get", mock.Anything, int64(7), &robotctl.Option{WithPermission: true}).Return(tc.account, tc.err).Once()
+			req := httptest.NewRequest("GET", tokenURL, nil)
+			req.SetBasicAuth("wi-ci", "valid-jwt")
+			w := httptest.NewRecorder()
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.True(t, tc.allow)
+				require.Empty(t, r.Header.Get("Authorization"))
+				ctx, ok := security.FromContext(r.Context())
+				require.True(t, ok)
+				require.IsType(t, &robotctx.SecurityContext{}, ctx)
+				require.Equal(t, active.Name, ctx.GetUsername())
+				require.True(t, ctx.IsAuthenticated())
+				require.False(t, ctx.IsSysAdmin())
+				w.WriteHeader(http.StatusNoContent)
+			})
+			require.True(t, handleWorkload(w, req, next, testVerifier{}, robots))
+			if tc.allow {
+				require.Equal(t, http.StatusNoContent, w.Code)
+			} else {
+				require.Equal(t, http.StatusUnauthorized, w.Code)
+			}
+		})
+	}
+}

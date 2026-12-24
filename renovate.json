@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "timezone": "Etc/UTC",
+  "schedule": ["* 0-2,7-11 * * *"],
+  "automerge": false,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["go install github.com/go-swagger/go-swagger/cmd/swagger@(?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "github.com/go-swagger/go-swagger",
+      "datasourceTemplate": "go"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchPackageNames": ["goharbor/harbor-core"],
+      "allowedVersions": "/^v[0-9]+\\.[0-9]+\\.[0-9]+$/",
+      "prBodyNotes": ["For a Harbor version change, update the verified tag commit in scripts/prepare.sh and review both integration points before merging."]
+    }
+  ]
+}

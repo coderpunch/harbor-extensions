@@ -1,0 +1,64 @@
+diff --git a/src/core/service/token/authutils.go b/src/core/service/token/authutils.go
+index 4ae9402..3005c21 100644
+--- a/src/core/service/token/authutils.go
++++ b/src/core/service/token/authutils.go
+@@ -32,6 +32,7 @@ import (
+ 	"github.com/goharbor/harbor/src/lib/log"
+ 	tokenpkg "github.com/goharbor/harbor/src/pkg/token"
+ 	v2 "github.com/goharbor/harbor/src/pkg/token/claims/v2"
++	"github.com/goharbor/harbor/src/pkg/workloadidentity"
+ )
+ 
+ const (
+@@ -120,13 +121,18 @@ func MakeToken(ctx context.Context, username, service string, access []*token.Re
+ 		return nil, err
+ 	}
+ 	now := time.Now().UTC()
++	// Coderpunch: constrain federated tokens to the remaining credential lifetime.
++	seconds, err := workloadidentity.Lifetime(ctx, now, expiration*60)
++	if err != nil {
++		return nil, err
++	}
+ 
+ 	claims := &v2.Claims{
+ 		RegisteredClaims: jwt.RegisteredClaims{
+ 			Issuer:    options.Issuer,
+ 			Subject:   username,
+ 			Audience:  jwt.ClaimStrings([]string{service}),
+-			ExpiresAt: jwt.NewNumericDate(now.Add(time.Duration(expiration) * time.Minute)),
++			ExpiresAt: jwt.NewNumericDate(now.Add(time.Duration(seconds) * time.Second)),
+ 			NotBefore: jwt.NewNumericDate(now),
+ 			IssuedAt:  jwt.NewNumericDate(now),
+ 			ID:        utils.GenerateRandomStringWithLen(16),
+@@ -151,7 +157,7 @@ func MakeToken(ctx context.Context, username, service string, access []*token.Re
+ 	}
+ 	return &models.Token{
+ 		Token:     rawToken,
+-		ExpiresIn: expiration * 60,
++		ExpiresIn: seconds,
+ 		IssuedAt:  now.Format(time.RFC3339),
+ 	}, nil
+ }
+diff --git a/src/server/middleware/security/security.go b/src/server/middleware/security/security.go
+index 6b16771..60a1cca 100644
+--- a/src/server/middleware/security/security.go
++++ b/src/server/middleware/security/security.go
+@@ -18,6 +18,7 @@ import (
+ 	"net/http"
+ 
+ 	"github.com/goharbor/harbor/src/common/security"
++	robot_ctl "github.com/goharbor/harbor/src/controller/robot"
+ 	"github.com/goharbor/harbor/src/lib"
+ 	"github.com/goharbor/harbor/src/lib/config"
+ 	"github.com/goharbor/harbor/src/lib/errors"
+@@ -59,6 +60,10 @@ func Middleware(skippers ...middleware.Skipper) func(http.Handler) http.Handler
+ 			return
+ 		}
+ 		r = r.WithContext(lib.WithAuthMode(r.Context(), mode))
++		// Coderpunch: handle reserved workload credentials before password handlers.
++		if handleWorkload(w, r, next, workloads, robot_ctl.Ctl) {
++			return
++		}
+ 		for _, generator := range generators {
+ 			if ctx := generator.Generate(r); ctx != nil {
+ 				r = r.WithContext(security.NewContext(r.Context(), ctx))

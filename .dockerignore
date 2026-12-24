@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!patches/
+!patches/**
+!overlay/
+!overlay/**
+!scripts/
+!scripts/prepare.sh
+!scripts/build.sh
