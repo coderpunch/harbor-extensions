@@ -1,7 +1,11 @@
 # Package repositories
 
 Use `https://harbor.example.org/api/cp/v1/pkg/{format}/{project}/` as the
-client endpoint. Choose one backend for each project and format.
+client endpoint. Core also accepts `/pkg/{format}/{project}/` as an alias.
+When using the alias, route both prefixes to Core through the same protected
+ingress. Core generates canonical download links under `/api/cp/v1/pkg/`.
+Scope client credentials to both paths or use the canonical endpoint alone.
+Choose one backend for each project and format.
 
 * **Harbor storage** publishes OCI artifacts through the local Harbor Core
   distribution API. Use [native.json](native.json) as a starting point.
@@ -98,9 +102,9 @@ therefore consume space. Account for incomplete uploads during cleanup.
 
 | Format | Behavior |
 | --- | --- |
-| npm | Scoped and unscoped publication with SHA-512 integrity, one version and dist-tag per upload, registry-generated metadata and tarball links. Maximum 24 MiB JSON, 128 MiB unpacked and 4 MiB index per name. No provenance attachments or alternate-source dependency URLs. |
-| PyPI | Twine uploads wheels and source archives. pip reads JSON simple indices with generated file links and SHA-256. Maximum 64 MiB form, 256 MiB expansion and 4 MiB combined index per project. No attestations. |
-| Cargo | Publish and fetch via a sparse index, generated authenticated config and checksum. Dependencies can reference the current registry or crates.io. Maximum 1 MiB metadata, 32 MiB compressed crate, 128 MiB unpacked and 4 MiB index per crate. |
+| npm | Scoped and unscoped publication with SHA-512 integrity, one version and dist-tag per upload, registry-generated metadata and tarball links. Maximum 24 MiB JSON, 128 MiB unpacked and 4 MiB index per name. Opt in to [distribution tags, deprecation and logical unpublish](npm.md). No provenance attachments or alternate-source dependency URLs. |
+| PyPI | Twine uploads wheels and source archives. pip reads [JSON and HTML simple indexes](pypi.md) with generated file links and SHA-256. Maximum 64 MiB form, 256 MiB expansion and 4 MiB combined index per project. No attestations. |
+| Cargo | [Publish, fetch, yank or restore](cargo.md) via a sparse index, generated authenticated config and checksum. Dependencies can reference the current registry or crates.io. Maximum 1 MiB metadata, 32 MiB compressed crate, 128 MiB unpacked and 4 MiB index per crate. |
 | Maven | PUT releases, POMs, checksums and repository metadata. `maven-metadata.xml` and its common checksum files are mutable. Replacing an existing snapshot payload at a fixed path is unavailable. |
 | Nix | PUT NAR files and narinfo objects. Seed `nix-cache-info` separately. Use signed cache metadata and verify signatures in Nix. |
 | Go and Homebrew | Seed a complete module proxy tree or bottle tree and exact metadata. Clients read the stored bytes. Go version lists and latest metadata and Homebrew JSON metadata can advance. For on-demand fetching, configure a [cache route](cache.md) separately. |
@@ -148,6 +152,8 @@ or storing them in checked-in client profiles.
 
 GET and HEAD require `repository:pull`. Harbor's public-project policy can
 grant pull to any signed-in user. Use a private project for restricted data.
+Cache routes reject writes with 403. [Hosted npm changes](npm.md) require
+explicit configuration and check repository delete rights for withdrawals.
 Regular uploads require `"publish": true` on a supported route and
 `repository:push`. Harbor read-only mode still applies. Use a backend that
 enforces immutable versions when required. Block upstream lookup of your
@@ -156,12 +162,12 @@ private namespaces to prevent disclosure and dependency confusion.
 | Format | Client setup and backend contract | Optional write |
 | --- | --- | --- |
 | `npm` | Set the registry and path-scoped `_auth` in a private npmrc. For an external manager configure its public tarball prefix. Scoped package names are encoded as one segment. The `-/` account, audit and search API is unavailable. | PUT a package name or scoped name |
-| `pypi` | Use `…/simple/` as the pip index with keyring or host credentials. Use a [PEP 691 JSON index](https://packaging.python.org/en/latest/specifications/simple-repository-api/) and relative file links. HTML-only simple indices are incompatible. | POST to the root or `legacy/` with a compatible upload service |
+| `pypi` | Use `…/simple/` as the pip index with keyring or host credentials. Use a [PEP 691 JSON index](https://packaging.python.org/en/latest/specifications/simple-repository-api/) and relative file links. Only external forwarding requires JSON. Hosted and cached indexes also support HTML. | POST to the root or `legacy/` with a compatible upload service |
 | `maven` | Set the mirror URL and matching server ID in Maven settings with protected credentials. Support for repository-layout artifacts and metadata. | PUT an artifact path with two or more directory levels |
-| `cargo` | Set a `sparse+https://…/` index. For an external manager configure `config.json` with `auth-required`, external `dl` and `api` URLs under the gateway. Use a credential provider supplying the full Basic or Bearer header value. | PUT `api/v1/crates/new` |
+| `cargo` | Set a `sparse+https://…/` index. For an external manager configure `config.json` with `auth-required`, external `dl` and `api` URLs under the gateway. Use a credential provider supplying the full Basic or Bearer header value. | PUT `api/v1/crates/new`. Hosted projects also support [yank and undo](cargo.md) with push permission. |
 | `nix` | Configure an HTTPS binary cache substituter, netrc and trusted public cache keys. Use relative NAR URLs and verify signatures on clients. | PUT a hash-named `.narinfo` or `nar/<hash>.nar` file with optional compression suffix |
-| `go` | Set GOPROXY to the gateway without direct fallback. Use GOAUTH or netrc and set checksum service policy for private modules. Supply a Go proxy or prefilled module proxy tree. | Read only |
-| `homebrew` | Serve bottle files and metadata at paths matching your formula URLs. Use a client able to authenticate every request or a local credential helper. OCI bottles still use Harbor's registry. No Git tap hosting. | Read only |
+| `go` | Set GOPROXY to the gateway without direct fallback. Use GOAUTH or netrc and set checksum service policy for private modules. Configure an [optional checksum database](sumdb.md) on a cache route or use a prefilled tree. | Read only |
+| `homebrew` | Serve bottle files and metadata at paths matching your formula URLs. Use a client able to authenticate every request or a local credential helper. A cache can also [mirror Homebrew Core OCI bottles](homebrew.md). No Git tap hosting. | Read only |
 
 In external mode the gateway preserves bytes and does no metadata or URL rewriting.
 Every download link must resolve through the same route for access controls

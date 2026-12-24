@@ -1,10 +1,10 @@
 # Organizations
 
 A Harbor system administrator can assign private projects to an organization,
-set a shared storage budget and nominate administrators. A delegated
-administrator can redistribute allocations and change access for previously
-approved users. Harbor's native project membership and project quotas enforce
-the result on ordinary registry operations.
+set a shared storage budget, define inherited security rules and nominate
+administrators. A delegated administrator can redistribute allocations and
+change access for previously approved users. Harbor enforces these settings
+through its native project membership, quotas and security controls.
 
 ## Enable and verify
 
@@ -49,13 +49,105 @@ the result on ordinary registry operations.
 * Managed projects remain private. Native changes to ownership, membership,
   public visibility, project robot creation, project deletion and quota limits
   are blocked while assigned. Use Organizations to edit the controlled
-  settings. A native API may surface a database constraint error for a
-  blocked operation. Harbor's hidden scan credentials are still supported.
+  settings. Harbor's native metadata API can return HTTP 500 for a blocked
+  change because it surfaces a database constraint error. Check the saved
+  policy and effective settings before retrying. Harbor's hidden scan
+  credentials are still supported.
 * Organizations share one Harbor instance, user directory, database, object
   store, scanner infrastructure and administrative trust domain. Existing
   system administrators, system robots and service integrations retain their
   own authorizations. Review these separately. Access tokens already issued
   by the registry can remain usable until expiry.
+
+## Inherited project policy
+
+Security policy is optional. Existing organizations keep their project
+settings when Core is upgraded. Complete the rollout on all replicas before
+enabling inheritance. In **Registry tools → Organizations**, a Harbor system
+administrator can edit **Inherited project policy**. Organization delegates
+can inspect it, adjust allocations and manage approved members. Only a system
+administrator can set, change or clear the requirements.
+
+Each enabled requirement applies to all current projects and to projects
+added later. Turning off an individual requirement restores the project's
+own setting for that control. A project with a stricter active vulnerability
+threshold keeps that threshold. For example, a project blocking Medium and
+above continues to block Medium under an organization requiring High and
+above. A stored severity on a project with pull blocking disabled does not
+count as an active rule.
+
+| Organization field | Effect on member projects |
+| --- | --- |
+| `auto_scan` | Enables Harbor's push-triggered vulnerability scans. |
+| `auto_sbom_generation` | Enables SBOM generation on push. Configure a compatible scanner first. |
+| `require_cosign` | Enables native `enable_content_trust_cosign`. Harbor checks for a Cosign signature. Verify the trusted signer separately, for example with the [admission policy](../../deploy/policy/README.md). |
+| `block_severity` | Enables `prevent_vul` with a minimum blocking threshold. Use `low`, `medium`, `high` or `critical`. The named severity and higher severities are blocked. |
+
+Before enabling these controls, review scanner assignments, the system
+default scanner, effective CVE exceptions and signing coverage. Trigger scans
+and generate SBOMs for existing images as needed. The push settings apply
+to future pushes. Enabling a pull requirement can immediately deny access to
+unsigned or unscanned images, including pulls made with existing tokens.
+Native Harbor exceptions apply, including handling of non-scannable content,
+scanner traffic and effective CVE allowlists. For a separate scan freshness
+requirement see the [pull policy](../policy/README.md).
+
+Harbor permits legacy signing clients with push rights to pull unsigned
+images while creating the first signature. To disable this exception, set
+`CONTENT_TRUST_LEGACY_SIGNER_PULL_ENABLED=false` on every Core replica
+after testing your signing workflow.
+
+The database guards protect inherited keys. While scan, SBOM or vulnerability
+requirements apply, the project's scanner selection is locked. During
+vulnerability blocking, the project's CVE allowlist and choice of local or
+system allowlist also stay locked. Existing exceptions remain effective and
+system administrators still manage global scanner and allowlist settings.
+To replace a project scanner, first review the impact and clear the affected
+requirements in Organizations. Restore them after verifying the new scanner.
+Do this before deleting a referenced scanner.
+
+### Changing policy through the API
+
+Include this optional `policy` value inside the organization in a
+[save request](#api-and-audit). Check `policy_supported` on the directory
+response before editing.
+
+```json
+{
+  "auto_scan": true,
+  "auto_sbom_generation": true,
+  "require_cosign": true,
+  "block_severity": "high"
+}
+```
+
+Omitting the entire field preserves the current policy. A supplied object
+replaces the entire policy. Absent keys, false flags and an empty severity
+release the corresponding controls. An explicit `"policy": {}` releases all
+controls. A delegate can omit the policy or send its exact current value.
+Use a fresh revision for every edit.
+
+### Verification and rollback
+
+1. Record the member projects' metadata. In a disposable registry, enable
+   the example requirements. Confirm the native settings and verify a pull
+   of an unsigned test image is denied. Check the
+   [security report](../reporting/README.md) and confirm that an unrelated
+   project remains unchanged.
+2. As a delegate, confirm a quota edit preserves the policy. A request
+   changing any requirement must return HTTP 403.
+3. As a system administrator, clear the policy and compare project metadata
+   against the saved baseline. Verify an otherwise authorized pull succeeds.
+   Clear inheritance on every organization before reverting to a Core
+   release without policy support. Retain independent protections if required.
+
+The database stores the original controlled values, including missing keys
+and SQL nulls, in `public.cp_org_policy_v1`. Removing a project, deleting
+its organization or clearing rules restores these values and keeps unrelated
+updates. A policy mismatch between stored and current values blocks changes
+with HTTP 409. Investigate the database, deployment version and change
+journal before retrying. Back up the policy table together with the other
+organization tables. Disabling the API alone keeps the guards in place.
 
 ## Storage and persistence
 
@@ -70,9 +162,10 @@ Each organization supports up to 100 projects and 100 members. Harbor's
 per-project ceiling is 1,048,576 GiB. The organization budget ceiling is
 104,857,600 GiB. Saves serialize across Core replicas and briefly lock the
 native project, metadata, membership, robot, quota and properties tables
-against changes. Reads continue. Native quota reservations use separate
-usage rows and optimistic version checks. Membership changes, quota updates,
-directory records and audit entries commit or roll back together.
+against changes. Policy operations also lock the CVE allowlist table. Reads
+continue. Native quota reservations use separate usage rows and optimistic
+version checks. Membership changes, quota and policy updates, directory
+records and audit entries commit or roll back together.
 
 A system administrator can release a project by removing it from the
 organization, or release all its projects by deleting the organization.
@@ -90,11 +183,12 @@ Harbor. Keep the database quota provider while any project is managed.
 ## API and audit
 
 Use Harbor's normal user authentication, CSRF handling and read-only
-controls. `GET /api/cp/v1/organizations` returns `system_admin`, `writable`
-and the visible `organizations`. Submit a complete organization to the same
-path with `POST` and `Content-Type: application/json`. Names start with a
-lowercase ASCII letter and contain up to 63 lowercase letters, digits or
-hyphens. Use revision `"0"` for creation. The example IDs are illustrative.
+controls. `GET /api/cp/v1/organizations` returns `system_admin`, `writable`,
+`policy_supported` and the visible `organizations`. Submit a complete
+organization to the same path with `POST` and `Content-Type: application/json`.
+Names start with a lowercase ASCII letter and contain up to 63 lowercase
+letters, digits or hyphens. Use revision `"0"` for creation. The example IDs
+are illustrative.
 
 ```json
 {
@@ -152,4 +246,7 @@ CP_ORG_TEST_POSTGRES=1 go test -count=1 ./pkg/cporg
 ```
 
 The [packaged regression scenario](../../integrations/regression/tenancy/check.py)
-also checks real registry grants, quotas and [report scope](../reporting/README.md).
+checks registry grants, quotas, inherited controls, metadata restoration
+and [report scope](../reporting/README.md). It verifies separate denials of
+unsigned and unscanned images. A loopback scanner fixture advertises OCI
+support. This test exercises pull enforcement without running a scan job.

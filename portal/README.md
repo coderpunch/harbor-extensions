@@ -15,7 +15,7 @@ Mount this individual file, leaving the scripts in the same directory intact.
 | --- | --- |
 | `branding` | Use the configured title and any published branding overrides. |
 | `bookmarks` | Show Registry tools in the signed-in header and allow local favorites. |
-| `organizations` | Offer the organization directory to system administrators and authorized delegates. Requires `HARBOR_ORGANIZATIONS=true`. |
+| `organizations` | Show the organization directory, project policy, quotas and member roles to system administrators and authorized delegates. Requires `HARBOR_ORGANIZATIONS=true`. |
 | `reports` | Show scan coverage, project policies and findings to system administrators. Requires `HARBOR_SECURITY_REPORTS=true`. |
 | `workloadIdentity` | Show workload identity administration in Registry tools to system administrators. Requires the matching Core extension. |
 | `administration` | Show the **Features** tab to system administrators and read Portal preferences from Core. Requires the matching Core feature management API. |
@@ -96,6 +96,28 @@ roles to approved accounts. Project membership and quota changes affect
 the native registry. Check access using newly issued credentials. A stale
 revision requires a reload and review of the new state.
 
+### Inherit security settings across projects
+
+In **Registry tools → Organizations**, open an organization and find
+**Inherited project policy**. Core must advertise policy support. A system
+administrator can set these rules for every current and future project in
+the organization. Delegates can inspect them while editing quotas or roles.
+
+| Control | Before enabling it |
+| --- | --- |
+| **Scan images on push** | Configure a compatible scanner and scan existing images separately. |
+| **Generate SBOMs on push** | Verify the scanner supports generating software bills of materials. |
+| **Require Cosign signatures** | Sign existing images before enforcing the rule. Harbor checks for a signature. Verify trusted signers separately through [admission policy](../deploy/policy/README.md). |
+| **Block pulls at or above** | Choose the lowest vulnerability severity to block. Check scanner connectivity and CVE allowlists. Harbor can deny unscanned images and skip artifacts it cannot scan. |
+
+Choose **Review changes** and check the rules before confirming. Stricter
+project settings remain in effect. Verify both a permitted and a denied
+pull with a regular account. To release an inherited requirement, clear
+its checkbox or select **Use project settings** for the severity. Review
+and confirm again. Removing a project also restores its previous settings
+for the inherited controls. Review the [organization rollback procedure](../features/organizations/README.md)
+before reverting Core.
+
 ## Review scan coverage
 
 Open **Registry tools → Reports** as a system administrator. Select a project
@@ -163,10 +185,15 @@ administrator's session on every request.
    `federated_only` to true. Review this carefully for an existing account.
 3. Complete issuer, signing key URL, audience, subject and required claim
    restrictions in the JSON editor. Use only public CA certificates.
+   Keep registry-only access unless the workload needs Harbor REST calls.
+   To allow those calls, set `api_access` and `federated_only` to true and
+   configure the same issuer trust in Core. Check the **REST API enabled**
+   label and review the robot's native permissions before saving.
 4. **Validate** checks the draft in Core without making external requests.
    **Test keys** checks connectivity for an already mounted binding.
 5. **Pause in draft** sets a binding's `disabled` field. Pausing prevents new
-   exchanges while preserving static login restrictions. Review the JSON.
+   exchanges and new workload REST calls while preserving static login
+   restrictions. Review the JSON.
 6. Choose **Validate and download** for GitOps. Review the exported
    `bindings.json`, deploy it and restart Core. Closing the panel discards
    unsaved edits.
@@ -221,4 +248,10 @@ docker rm "$container"
 npm install --prefix "$test_dir" --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
 NODE_PATH="$test_dir/node_modules" CHROMIUM_PATH="$CHROMIUM_PATH" \
   node portal/test/browser.mjs "$test_dir/html"
+NODE_PATH="$test_dir/node_modules" CHROMIUM_PATH="$CHROMIUM_PATH" \
+  node --test --test-concurrency=1 portal/test/*.test.mjs
 ```
+
+The second command with Chromium runs the isolated organization editor
+and report scenarios, including policy changes and read-only access,
+using simulated API responses.

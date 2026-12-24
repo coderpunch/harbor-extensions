@@ -39,6 +39,7 @@ type Organization struct {
 	BudgetGiB int64     `json:"budget_gib"`
 	Projects  []Project `json:"projects"`
 	Members   []Member  `json:"members"`
+	Policy    *Policy   `json:"policy,omitempty"`
 }
 
 type Change struct {
@@ -47,9 +48,10 @@ type Change struct {
 }
 
 type View struct {
-	SystemAdmin   bool           `json:"system_admin"`
-	Writable      bool           `json:"writable"`
-	Organizations []Organization `json:"organizations"`
+	SystemAdmin     bool           `json:"system_admin"`
+	PolicySupported bool           `json:"policy_supported"`
+	Writable        bool           `json:"writable"`
+	Organizations   []Organization `json:"organizations"`
 }
 
 const gib = int64(1 << 30)
@@ -69,6 +71,7 @@ var (
 	errProject   = errors.New("project unavailable, already assigned or ineligible for organization management")
 	errAccount   = errors.New("members must be active non-system Harbor accounts with matching IDs and usernames")
 	errUsage     = errors.New("project quota missing or allocation below current usage")
+	errPolicy    = errors.New("inherited project policy drift detected, reconcile native settings before retrying")
 	errDrift     = errors.New("managed project no longer matches its recorded permissions or quota")
 )
 
@@ -79,10 +82,17 @@ func (c Change) validate() error {
 		return errors.New("invalid organization name or revision")
 	}
 	if c.Action == "delete" {
-		if rev == 0 || o.BudgetGiB != 0 || len(o.Projects) != 0 || len(o.Members) != 0 {
+		if rev == 0 || o.Policy != nil || o.BudgetGiB != 0 || len(o.Projects) != 0 || len(o.Members) != 0 {
 			return errors.New("delete expects only the name and existing revision")
 		}
 		return nil
+	}
+	if o.Policy != nil {
+		switch o.Policy.BlockSeverity {
+		case "", "low", "medium", "high", "critical":
+		default:
+			return errors.New("block_severity must be low, medium, high, critical or empty")
+		}
 	}
 	if c.Action != "save" || o.BudgetGiB < 1 || o.BudgetGiB > 100*maxProjectGiB {
 		return errors.New("save requires a positive storage budget in whole GiB")
@@ -119,6 +129,9 @@ func validIdentity(id int, name string) bool {
 // Delegates may redistribute a fixed budget and change non-admin roles on the
 // approved roster. They cannot move a project, replace a user or appoint peers.
 func delegatedChange(old, next Organization) bool {
+	if next.Policy != nil && (old.Policy == nil || *old.Policy != *next.Policy) {
+		return false
+	}
 	if old.Name != next.Name || old.BudgetGiB != next.BudgetGiB || len(old.Projects) != len(next.Projects) || len(old.Members) != len(next.Members) {
 		return false
 	}

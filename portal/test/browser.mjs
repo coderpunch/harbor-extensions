@@ -22,7 +22,7 @@ const errors = [];
 const changes = [];
 const preferences = {workloadIdentity:true, bookmarks:true, branding:true};
 const config = {secretless_prefix:'federated-', bindings:[
-    {username:'wi-demo', robot_name:'robot$demo+reader', robot_id:13},
+    {username:'wi-demo', robot_name:'robot$demo+reader', robot_id:13, api_access:true, federated_only:true},
 ]};
 const features = {
     revision:'r1', writable:true,
@@ -187,6 +187,7 @@ try {
     const account = structuredClone(config);
     account.bindings[0].issuer = 'untrusted';
     await editor.fill(JSON.stringify(account));
+    await dlg.getByText(/REST API enabled/).waitFor();
     await button('Save live bindings').click();
     await dlg.getByText('Issuer is outside trusted configuration').waitFor();
     delete account.bindings[0].issuer;
@@ -194,12 +195,14 @@ try {
     await editor.fill(JSON.stringify(account));
     features.revision = 'changed';
     await button('Save live bindings').click();
+    await dlg.getByText(/This policy grants Harbor REST API access/).waitFor();
     await button('Confirm').click();
     await dlg.getByText('The draft was discarded', {exact:false}).waitFor();
     assert.deepEqual(JSON.parse(await editor.inputValue()), config);
     assert.equal(changes.length, 0);
     await editor.fill(JSON.stringify(account));
     await button('Save live bindings').click();
+    await dlg.getByText(/This policy grants Harbor REST API access/).waitFor();
     await button('Confirm').click();
     await dlg.getByText('Live bindings saved', {exact:false}).waitFor();
     assert.deepEqual(changes[0], {revision:'changed', action:'bindings', bindings:account});

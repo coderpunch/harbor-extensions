@@ -19,16 +19,17 @@ import (
 )
 
 type repository struct {
-	Upstream  *upstream `json:"upstream"`
-	Storage   string    `json:"storage"`
-	Seed      bool      `json:"seed"`
-	robotName string
-	Format    string `json:"format"`
-	Project   string `json:"project"`
-	ID        int64  `json:"project_id"`
-	URL       string `json:"url"`
-	Publish   bool   `json:"publish"`
-	AuthFile  string `json:"authorization_file"`
+	Upstream    *upstream `json:"upstream"`
+	Storage     string    `json:"storage"`
+	Seed        bool      `json:"seed"`
+	robotName   string
+	Format      string `json:"format"`
+	Project     string `json:"project"`
+	ID          int64  `json:"project_id"`
+	URL         string `json:"url"`
+	Publish     bool   `json:"publish"`
+	AllowDelete bool   `json:"allow_delete"`
+	AuthFile    string `json:"authorization_file"`
 
 	base          *url.URL
 	authorization string
@@ -95,6 +96,9 @@ func load(path string) (repositories, error) {
 		method, known := publishMethod[repo.Format]
 		if duplicate || !known || repo.Publish && method == "" || repo.ID <= 0 || !projectName.MatchString(repo.Project) {
 			return nil, errors.New("invalid or duplicate repository")
+		}
+		if repo.AllowDelete && (repo.Format != "npm" || !repo.Publish || repo.Storage != "harbor" || repo.Upstream != nil) {
+			return nil, errors.New("allow_delete requires a writable, hosted npm repository")
 		}
 		var err error
 		repo.base, err = repositoryBase(repo.URL)

@@ -19,12 +19,19 @@ import (
 // These formats use fixed tree layouts. Never interpret a URL in a POM,
 // formula, or module as another upstream. Keep signed bytes and sidecars
 // intact so native clients can apply their own trust and checksum policies.
+func (repo repository) validCachePath(name string) bool {
+	return validPath(name) || repo.Format == "homebrew" && repo.Upstream != nil && validBrewBlobPath(name)
+}
+
 func (repo repository) treeCache(name string) (cacheRoute, bool) {
-	if !validPath(name) || strings.HasSuffix(name, "/") {
+	if !repo.validCachePath(name) || strings.HasSuffix(name, "/") {
 		return cacheRoute{}, false
 	}
 	switch repo.Format {
 	case "go":
+		if repo.Upstream != nil && repo.Upstream.SumDB != nil && strings.HasPrefix(name, "sumdb/") {
+			return repo.Upstream.SumDB.route(name)
+		}
 		return goTree(name)
 	case "maven":
 		return mavenTree(name)
@@ -248,5 +255,5 @@ func brewTree(name string) (cacheRoute, bool) {
 	case brewBottle.MatchString(name):
 		return treeArchive("\x1f\x8b\x08"), true
 	}
-	return cacheRoute{}, false
+	return brewOCI(name)
 }

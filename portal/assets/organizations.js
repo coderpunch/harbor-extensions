@@ -6,6 +6,15 @@ const roles = new Map([
     ['none', 'No access'], ['limited_guest', 'Limited guest'], ['guest', 'Guest'],
     ['developer', 'Developer'], ['admin', 'Administrator'],
 ]);
+const requirements = new Map([
+    ['auto_scan', 'Scan images on push'],
+    ['auto_sbom_generation', 'Generate SBOMs on push'],
+    ['require_cosign', 'Require Cosign signatures'],
+]);
+const severities = new Map([
+    ['', 'Use project settings'], ['critical', 'Critical'], ['high', 'High'],
+    ['medium', 'Medium'], ['low', 'Low'],
+]);
 
 const maxQuotaGiB = 1048576;
 const maxBudgetGiB = maxQuotaGiB * 100;
@@ -28,6 +37,31 @@ function unique(items, id, name, kind) {
             throw Error('Each ' + kind + ' can appear only once.');
         }
     }
+}
+
+// A missing policy leaves the saved rules alone. An explicit empty object
+// releases every inherited rule. Never drop an unrecognized rule on save.
+function policyValues(value) {
+    if (value === undefined) return {};
+    const invalid = 'Unsupported project policy. Check the Portal and Core versions before editing.';
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error(invalid);
+    const result = {};
+    for (const [key, setting] of Object.entries(value)) {
+        const valid = key === 'block_severity' ? severities.has(setting) :
+            requirements.has(key) && typeof setting === 'boolean';
+        if (!valid) throw Error(invalid);
+        if (setting) result[key] = setting;
+    }
+    return result;
+}
+
+function policySummary(policy) {
+    const labels = [];
+    for (const [key, label] of requirements) {
+        if (policy[key]) labels.push(label);
+    }
+    if (policy.block_severity) labels.push('Block pulls at ' + severities.get(policy.block_severity) + ' or above');
+    return labels.join(' · ');
 }
 
 // Build a fresh payload. Keep the revision as an opaque string and preserve
@@ -62,7 +96,10 @@ export function organizationDraft(draft, original, systemAdmin) {
         return {user_id: positive(source.user_id, 'User ID', maxID), username: source.username, role: entry.role};
     });
     unique(members, 'user_id', 'username', 'user');
-    return {name, revision: original?.revision ?? '0', budget_gib, projects, members};
+    const result = {name, revision: original?.revision ?? '0', budget_gib, projects, members};
+    const policy = systemAdmin && draft.policy !== undefined ? draft.policy : original?.policy;
+    if (policy !== undefined) result.policy = policyValues(policy);
+    return result;
 }
 
 function count(list, kind) {
@@ -93,7 +130,54 @@ function roleField(parent, member, systemAdmin, editable) {
     parent.append(label);
 }
 
-function editor(box, original, systemAdmin, writable, back, submit) {
+function policyFields(form, draft, editable) {
+    const card = el('div', '', 'cp-card cp-org-policy');
+    card.setAttribute('role', 'group');
+    card.setAttribute('aria-label', 'Inherited project policy');
+    const policy = policyValues(draft.policy);
+    form.append(el('h3', 'Inherited project policy'), card);
+    if (!editable) {
+        card.append(el('strong', policySummary(policy) || 'Use project settings'),
+            el('p', 'System administrators set these requirements across all projects. Stricter project rules still apply.'));
+        return;
+    }
+    card.append(el('p', 'All current and future projects inherit the selected rules. Stricter project rules still apply.'));
+    const options = el('div', '', 'cp-org-options');
+    for (const [key, title] of requirements) {
+        const label = el('label', title, 'cp-check');
+        const check = el('input');
+        check.type = 'checkbox';
+        check.checked = policy[key] === true;
+        check.addEventListener('input', () => { policy[key] = check.checked; update(); });
+        label.prepend(check);
+        options.append(label);
+    }
+    const label = el('label', 'Block pulls at or above');
+    const menu = el('select');
+    for (const [value, title] of severities) menu.append(new Option(title, value));
+    menu.value = policy.block_severity || '';
+    menu.addEventListener('input', () => { policy.block_severity = menu.value; update(); });
+    label.append(menu);
+    const hint = el('p', '', 'cp-org-policy-hint');
+    hint.setAttribute('aria-live', 'polite');
+    card.append(options, label, hint);
+    function update() {
+        draft.policy = policy;
+        describe();
+    }
+    function describe() {
+        const notes = [];
+        if (policy.auto_scan || policy.auto_sbom_generation || policy.block_severity) {
+            notes.push('Configure a compatible scanner. Scan existing images separately.');
+        }
+        if (policy.block_severity) notes.push('Harbor can reject unscanned images and skip images it cannot scan.');
+        if (policy.require_cosign) notes.push('Unsigned images may be blocked. Verify signer identity separately.');
+        hint.textContent = notes.join(' ') || 'Each project uses its own settings.';
+    }
+    describe();
+}
+
+function editor(box, original, systemAdmin, writable, supported, back, submit) {
     const setup = writable && systemAdmin;
     const draft = original ? structuredClone(original) : {name:'', budget_gib:'', projects:[], members:[]};
     const added = new WeakSet();
@@ -126,6 +210,7 @@ function editor(box, original, systemAdmin, writable, back, submit) {
     else budget.append(el('strong', 'Storage budget · ' + draft.budget_gib + ' GiB'));
     budget.append(meter, available);
     form.append(budget);
+    if (supported) policyFields(form, draft, setup);
 
     function allocation() {
         const total = Number(draft.budget_gib);
@@ -221,6 +306,7 @@ function editor(box, original, systemAdmin, writable, back, submit) {
         controls.append(action('Delete organization', () => {
             const {name, revision} = original;
             review(box, 'Delete ' + name + '?', 'This revokes managed memberships and discards any edits. ' +
+                (policySummary(original.policy || {}) ? 'Projects return to their own security settings. ' : '') +
                 'Projects, their owners and the last applied quotas remain in Harbor.',
                 () => submit({action:'delete', organization:{name, revision}}));
         }));
@@ -242,10 +328,20 @@ function editor(box, original, systemAdmin, writable, back, submit) {
         const admins = members.filter(m => m.role === 'admin');
         const released = original?.projects.filter(p => !projects.some(next => p.project_id === next.project_id)) || [];
         const removed = original?.members.filter(m => !members.some(next => m.user_id === next.user_id)) || [];
-        const warning = released.length || removed.length ?
+        let warning = released.length || removed.length ?
             'This releases ' + count(released, 'project') + ' and removes ' + count(removed, 'member') +
             '. Harbor revokes managed access and keeps the last quota on released projects.' :
             'Harbor applies these quotas and roles to live projects immediately.';
+        const current = organization.policy || {};
+        const previous = original?.policy || {};
+        const inherited = policySummary(current);
+        if (inherited) warning += ' Inherited rules after saving · ' + inherited + '.';
+        if (previous.block_severity && current.block_severity && previous.block_severity !== current.block_severity) {
+            warning += ' The previous threshold was ' + severities.get(previous.block_severity) + '.';
+        }
+        if (Object.keys(previous).some(key => previous[key] && (!current[key] || released.length))) {
+            warning += ' Removing rules or releasing projects restores the affected project settings.';
+        }
         review(box, 'Save ' + name + '?',
             'Apply a ' + budget_gib + ' GiB budget across ' + count(projects, 'project') +
             ' for ' + count(members, 'member') + ', including ' + count(admins, 'administrator') + '.',
@@ -278,8 +374,10 @@ export function mountOrganizations(root, {request}) {
         const writable = view.writable === true;
         function open(original) {
             notice.replaceChildren();
+            try { policyValues(original?.policy); }
+            catch (error) { report(error.message, true); return; }
             body.replaceChildren();
-            editor(body, original, systemAdmin, writable, () => {
+            editor(body, original, systemAdmin, writable, view.policy_supported === true, () => {
                 notice.replaceChildren();
                 overview(view);
                 body.querySelector('button')?.focus();
@@ -298,6 +396,10 @@ export function mountOrganizations(root, {request}) {
             const used = org.projects.reduce((sum, project) => sum + project.quota_gib, 0);
             details.append(el('strong', org.name), el('p', used + ' of ' + org.budget_gib +
                 ' GiB allocated · ' + count(org.projects, 'project') + ' · ' + count(org.members, 'member')));
+            if (view.policy_supported === true) {
+                try { details.append(el('p', policySummary(policyValues(org.policy)) || 'Use project settings')); }
+                catch { details.append(el('p', 'Unsupported project policy')); }
+            }
             const button = action('Open', () => open(org));
             button.setAttribute('aria-label', 'Open ' + org.name);
             row.append(details, button);

@@ -35,6 +35,7 @@ def exercise(env, ca, portal, origin, admin):
                                                 "metadata": {"public": "false"}})
         create("/api/cp/v1/organizations", {"action": "save", "organization": {
             "name": "north", "revision": "0", "budget_gib": 2,
+            "policy": {"require_cosign": True},
             "projects": [{"name": "demo", "project_id": int(project.headers["Location"].split("/")[-1]),
                           "quota_gib": 1}],
             "members": [{"username": ordinary[0], "user_id": int(user.headers["Location"].split("/")[-1]),

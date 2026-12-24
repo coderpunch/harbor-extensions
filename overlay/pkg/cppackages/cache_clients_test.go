@@ -34,7 +34,7 @@ func cacheTestServer(t *testing.T, format string, origin http.Handler) (string, 
 	p := prefix + format + "/demo/"
 	gateway := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, ok := strings.CutPrefix(r.URL.Path, p)
-		if !ok || !validPath(name) || r.URL.RawQuery != "" || r.Method != "GET" && r.Method != "HEAD" {
+		if !ok || !repo.validCachePath(name) || r.URL.RawQuery != "" || r.Method != "GET" && r.Method != "HEAD" {
 			http.NotFound(w, r)
 			return
 		}

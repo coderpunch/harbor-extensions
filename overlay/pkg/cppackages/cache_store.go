@@ -42,6 +42,16 @@ func (repo repository) cachePrefix() string {
 	return ".cache/" + key + "/"
 }
 
+// Keep an existing module cache warm when enabling the checksum database.
+// Only its metadata must be isolated by origin and verifier.
+func (repo repository) indexCacheKey(path string) string {
+	prefix := repo.cachePrefix()
+	if db := repo.Upstream.SumDB; db != nil && strings.HasPrefix(path, db.prefix) {
+		prefix += fmt.Sprintf(".sumdb/%x/", sha256.Sum256([]byte(db.URL+"\x00"+db.Verifier)))
+	}
+	return prefix + path
+}
+
 // A separate Redis lease per cache object lets unrelated downloads proceed.
 // Wait briefly for another replica on a shared miss and always recheck
 // storage after acquiring its lease.
@@ -112,7 +122,7 @@ func (c *packageCache) previous(ctx context.Context, key string) ([]byte, time.D
 // Revalidate the source and rebuild links on hits as well as initial reads.
 // A withdrawn or access-denied index invalidates any stale fallback.
 func (c *packageCache) index(ctx context.Context, route cacheRoute) (cacheIndex, string, error) {
-	key := c.repo.cachePrefix() + route.path
+	key := c.repo.indexCacheKey(route.path)
 	ttl := time.Duration(c.repo.refreshSeconds(ctx)) * time.Second
 	for pass := 0; ; pass++ {
 		previous, age, err := c.previous(ctx, key)
@@ -196,6 +206,9 @@ func (c *packageCache) payload(ctx context.Context, route cacheRoute, want cache
 	b, err := c.fetch(ctx, path, route.accept, asset, f, maxUpload, want)
 	if err != nil {
 		return blobInfo{}, "", err
+	}
+	if route.digest != "" && b.Digest != route.digest {
+		return blobInfo{}, "", errIntegrity
 	}
 	if route.validate != nil {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {

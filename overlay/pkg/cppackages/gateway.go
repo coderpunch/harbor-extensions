@@ -87,25 +87,73 @@ func (repos repositories) serve(w http.ResponseWriter, r *http.Request, lookup p
 	}
 	format, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, prefix), "/")
 	name, path, trailing := strings.Cut(rest, "/")
+	sumAlias := format == "go-sumdb"
+	if sumAlias {
+		format = "go"
+	}
 	repo, found := repos[format+"/"+name]
 	if !found || !trailing || repo.disabled(ctx) {
 		http.Error(w, "repository unavailable", 404)
 		return
 	}
-	if len(r.URL.Path) > 4096 || !validPath(path) || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if sumAlias {
+		if repo.Upstream == nil || repo.Upstream.SumDB == nil {
+			http.NotFound(w, r)
+			return
+		}
+		path = repo.Upstream.SumDB.prefix + path
+	}
+	npmChanges := format == "npm" && repo.Storage == "harbor" && repo.Publish && repo.AllowDelete && repo.Upstream == nil
+	readForEdit := npmChanges && r.Method == http.MethodGet && npmValidName(path) && r.URL.RawQuery == "write=true"
+	if len(r.URL.Path) > 4096 || !repo.validCachePath(path) || r.URL.RawQuery != "" && !readForEdit || r.URL.ForceQuery {
 		http.Error(w, "invalid package URL", 400)
 		return
 	}
+	if repo.Upstream != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "read only cache", http.StatusForbidden)
+		return
+	}
+	// Go can fall back to a direct connection if the probe returns 404 or
+	// 410. On a configured route, reject unexpected database names explicitly.
+	if format == "go" && repo.Upstream != nil && repo.Upstream.SumDB != nil &&
+		strings.HasPrefix(path, "sumdb/") && strings.HasSuffix(path, "/supported") &&
+		path != repo.Upstream.SumDB.prefix+"supported" {
+		http.Error(w, "checksum database not configured", http.StatusForbidden)
+		return
+	}
 	// npm account, token and administrative routes are outside the package API.
-	if format == "npm" && (path == "-" || strings.HasPrefix(path, "-/")) {
+	npmTags := npmChanges && npmTagRoute(path, r.Method)
+	if format == "npm" && !npmTags && (path == "-" || strings.HasPrefix(path, "-/")) {
 		http.Error(w, "unsupported npm endpoint", 404)
 		return
 	}
 	seeding := repo.Storage == "harbor" && strings.HasPrefix(path, "_seed/")
 	action := rbac.ActionPull
+	alsoDelete := false
 	if r.Method != "GET" && r.Method != "HEAD" {
+		action = rbac.ActionPush
 		allow := "GET, HEAD"
 		publish, method := repo.canPublish(path), publishMethod[format]
+		if repo.Format == "cargo" && repo.Storage == "harbor" && repo.Publish {
+			if required := cargoYankMethod(path); required != "" {
+				publish, method = true, required
+			}
+		}
+		if npmChanges {
+			if npmTags {
+				publish, method = true, r.Method
+				alsoDelete = r.Method == http.MethodDelete
+			} else if update, remove := npmChange(path, r.Method); remove {
+				// An unpublish PUT replaces metadata and removes a version.
+				// Check both permissions before entering the storage layer.
+				publish, method = true, r.Method
+				if update {
+					alsoDelete = true
+				} else {
+					action = rbac.ActionDelete
+				}
+			}
+		}
 		if seeding {
 			publish, method = repo.Seed, http.MethodPut
 		}
@@ -117,11 +165,11 @@ func (repos repositories) serve(w http.ResponseWriter, r *http.Request, lookup p
 			http.Error(w, "unsupported method", 405)
 			return
 		}
-		action = rbac.ActionPush
 	}
 	p, err := lookup(ctx, name)
+	resource := projectrbac.NewNamespace(repo.ID).Resource(rbac.ResourceRepository)
 	if err != nil || p == nil || p.Deleted || p.Name != name || p.ProjectID != repo.ID ||
-		!actor.Can(ctx, action, projectrbac.NewNamespace(repo.ID).Resource(rbac.ResourceRepository)) {
+		!actor.Can(ctx, action, resource) || alsoDelete && !actor.Can(ctx, rbac.ActionDelete, resource) {
 		http.Error(w, "project access denied", 403)
 		return
 	}

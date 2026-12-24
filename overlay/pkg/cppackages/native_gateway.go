@@ -86,7 +86,7 @@ func (repo repository) serveNative(w http.ResponseWriter, r *http.Request, path 
 	writing := r.Method != "GET" && r.Method != "HEAD"
 	if repo.Upstream != nil {
 		if writing || seeding {
-			http.Error(w, "read only cache", http.StatusMethodNotAllowed)
+			http.Error(w, "read only cache", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Disposition", "attachment")
@@ -130,7 +130,7 @@ func (repo repository) serveNative(w http.ResponseWriter, r *http.Request, path 
 		root := repo.root()
 		switch repo.Format {
 		case "npm":
-			if serveNPM(w, r, path, root, store) {
+			if serveNPMWithChanges(w, r, path, root, store, repo.Publish && repo.AllowDelete) {
 				return
 			}
 		case "pypi":

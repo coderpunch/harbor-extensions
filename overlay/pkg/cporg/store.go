@@ -119,7 +119,7 @@ func execute(ctx context.Context, db *sql.DB, a Actor, c *Change) (View, error) 
 // The immutable audit row contains the exact state at each successful edit.
 // Scope the read in SQL so unprivileged callers cannot enumerate other tenants.
 func visible(ctx context.Context, tx *sql.Tx, a Actor, name string) (View, error) {
-	v := View{SystemAdmin: a.SystemAdmin, Organizations: []Organization{}}
+	v := View{SystemAdmin: a.SystemAdmin, PolicySupported: true, Organizations: []Organization{}}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT o.name,o.revision,s.current_state
 		FROM public.cp_orgs_v1 o JOIN public.cp_org_changes_v1 s USING(revision)
@@ -175,7 +175,19 @@ func apply(ctx context.Context, tx *sql.Tx, a Actor, c Change) error {
 	}
 	var next *Organization
 	if c.Action == "save" {
+		// Save requests from older clients omit policy. Keep inherited
+		// controls unless a system administrator explicitly clears them.
+		if o.Policy == nil && old != nil {
+			o.Policy = old.Policy
+		}
+		if o.Policy != nil && *o.Policy == (Policy{}) {
+			o.Policy = nil
+		}
 		next = &o
+	}
+	changes, err := preparePolicies(ctx, tx, old, next)
+	if err != nil {
+		return err
 	}
 	if old != nil {
 		if err := detach(ctx, tx, *old, next); err != nil {
@@ -186,10 +198,14 @@ func apply(ctx context.Context, tx *sql.Tx, a Actor, c Change) error {
 		return err
 	}
 	if next == nil {
-		_, err := tx.ExecContext(ctx, "DELETE FROM public.cp_orgs_v1 WHERE name=$1", o.Name)
+		_, err = tx.ExecContext(ctx, "DELETE FROM public.cp_orgs_v1 WHERE name=$1", o.Name)
+	} else {
+		err = attach(ctx, tx, *next, old)
+	}
+	if err != nil {
 		return err
 	}
-	return attach(ctx, tx, *next, old)
+	return writePolicies(ctx, tx, changes)
 }
 
 func audit(ctx context.Context, tx *sql.Tx, a Actor, action, name string, previous, current *Organization) error {

@@ -24,6 +24,13 @@ class NotificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             notice.message(dict(env, GITHUB_REF="refs/heads/topic"), event)
 
+    @patch.object(notice, "failed_jobs", return_value=["load or recovery drill"])
+    def test_scheduled_rehearsal(self, _):
+        event = dict(EVENT, name="Harbor release rehearsal", event="schedule")
+        text = notice.message(CONTEXT, {"workflow_run": event})
+        self.assertIn("load or recovery rehearsal failed", text)
+        self.assertIn("scheduled run", text)
+
     def test_success_and_cancellation_silent(self):
         for conclusion in ("success", "cancelled", "skipped"):
             event = {"workflow_run": dict(EVENT, conclusion=conclusion)}

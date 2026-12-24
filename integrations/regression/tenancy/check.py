@@ -1,15 +1,51 @@
-"""Verify delegated project access, storage allocations and reports on disposable Harbor."""
+"""Verify delegated access, quotas, inherited policies and reports on disposable Harbor."""
+from contextlib import contextmanager
 import csv
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
+import json
 from pathlib import Path
 import sys
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "registry"))
-from fixture import digest, push, registry, run  # noqa: E402
+from fixture import MANIFEST, digest, push, registry, request, run, token  # noqa: E402
 
 ORGS = "/api/cp/v1/organizations"
 REPORTS = "/api/cp/v1/reports"
 GIB = 1 << 30
+
+
+@contextmanager
+def scanner_metadata():
+    """Advertise OCI scanning on loopback. No job or scan report is simulated."""
+    capability = dict(type="vulnerability",
+                      consumes_mime_types=[MANIFEST, "application/vnd.docker.distribution.manifest.v2+json"],
+                      produces_mime_types=["application/vnd.security.vulnerability.report; version=1.1"])
+    document = json.dumps(dict(scanner=dict(name="fixture", version="1", vendor="local"),
+                               properties={}, capabilities=[capability])).encode()
+
+    class Metadata(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path != "/api/v1/metadata":
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.scanner.adapter.metadata+json; version=1.0")
+            self.send_header("Content-Length", str(len(document)))
+            self.end_headers()
+            self.wfile.write(document)
+
+    with HTTPServer((run.IP, 0), Metadata) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://{run.IP}:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def exercise(origin, password, public):
@@ -33,9 +69,13 @@ def exercise(origin, password, public):
                                    password=secret))
         return dict(username=name, user_id=uid, role=role)
 
-    def project(name):
-        pid = create("projects", dict(project_name=name, storage_limit=5 * GIB, metadata={"public": "false"}))
+    def project(name, **metadata):
+        pid = create("projects", dict(project_name=name, storage_limit=5 * GIB,
+                                      metadata={"public": "false", **metadata}))
         return dict(name=name, project_id=pid, quota_gib=1)
+
+    def metadata(item):
+        return api(admin, f"/api/v2.0/projects/{item['project_id']}/metadatas/").json()
 
     def quota(project_id):
         [row] = api(admin, f"/api/v2.0/quotas?reference=project&reference_id={project_id}").json()
@@ -48,12 +88,15 @@ def exercise(origin, password, public):
         run.session.cookies.clear()
         run.entitlement(origin, public, reader, project_name, actions)
 
-    app, tools, other = (project(name) for name in ("apps", "tools", "other"))
+    app = project("apps", auto_scan="false")
+    tools = project("tools", prevent_vul="true", severity="medium")
+    other = project("other")
     members = [member(delegate, "admin"), member(reader, "none")]
     save(admin, dict(name="north", revision="0", budget_gib=4, projects=[app, tools], members=members))
     save(admin, dict(name="south", revision="0", budget_gib=2, projects=[other], members=[]))
     scope = api(delegate, ORGS).json()
-    run.check(scope["writable"] and not scope["system_admin"] and len(scope["organizations"]) == 1,
+    run.check(scope["writable"] and scope["policy_supported"] and not scope["system_admin"] and
+              len(scope["organizations"]) == 1,
               "delegate received the wrong organization scope")
     [north] = scope["organizations"]
     run.check(north["name"] == "north", "another organization's data was returned")
@@ -101,8 +144,60 @@ def exercise(origin, password, public):
               "CSV coverage differs from the scoped artifact inventory")
     print("PASS system administrator checks, scoped report and unscanned OCI image coverage CSV")
 
+    # A project with a stricter threshold keeps it. Check both explicit and
+    # absent metadata keys again after release, including the separate tenant.
+    original = [metadata(p) for p in (app, tools, other)]
+    run.check(original[1].get("severity") == "medium", "missing stricter native policy")
+    run.session.cookies.clear()
+    grant = token(origin, reader, "apps/app")
+    path = "apps/app/manifests/latest"
+    run.check(request(origin, grant, "GET", path).content == manifest, "initial reader pull failed")
+    [current] = api(delegate, ORGS).json()["organizations"]
+    policy = dict(auto_scan=True, auto_sbom_generation=True, require_cosign=True, block_severity="high")
+    save(admin, dict(current, policy=policy))
+    [current] = api(delegate, ORGS).json()["organizations"]
+    run.check(current["policy"] == policy, "delegate did not see the inherited policy")
+    save(delegate, dict(current, policy={}), 403)
+    save(delegate, dict(current, policy=dict(policy, block_severity="critical")), 403)
+    draft = dict(current, projects=[dict(app, quota_gib=2), dict(tools, quota_gib=2)])
+    [current] = save(delegate, draft)["organizations"]
+    run.check(quota(app["project_id"]) == quota(tools["project_id"]) == 2 * GIB,
+              "inherited policy prevented delegated quota changes")
+    for item, threshold in ((app, "high"), (tools, "medium")):
+        inherited = dict(auto_scan="true", auto_sbom_generation="true", enable_content_trust_cosign="true",
+                         prevent_vul="true", severity=threshold)
+        run.check(inherited.items() <= metadata(item).items(), "effective project controls incorrect")
+    run.check(metadata(other) == original[2], "policy changed an unrelated organization")
+    summary = api(admin, REPORTS + "?organization=north").json()["summary"]
+    run.check(summary["auto_scan"] == summary["prevent_vulnerable"] == 2,
+              "inherited policies missing from the scoped report")
+    run.session.cookies.clear()
+    [violation] = request(origin, grant, "GET", path, 412).json()["errors"]
+    run.check(violation["code"] == "PROJECTPOLICYVIOLATION" and "cosign" in violation["message"].lower(),
+              "unsigned manifest was not denied by the inherited signature policy")
+    print("PASS inherited controls, stricter native policy, scoped reporting and unsigned pull denial")
+
+    # Harbor exempts non-scannable content. Register a capable scanner and
+    # drop only the signature requirement so the second denial is independent.
+    with scanner_metadata() as endpoint:
+        api(admin, "/api/v2.0/scanners", 201, dict(name="fixture", url=endpoint))
+        save(admin, dict(current, policy=dict(policy, require_cosign=False)))
+        [current] = api(delegate, ORGS).json()["organizations"]
+        run.session.cookies.clear()
+        [violation] = request(origin, grant, "GET", path, 412).json()["errors"]
+        run.check(violation["code"] == "PROJECTPOLICYVIOLATION" and "not been scanned" in violation["message"],
+                  "inherited vulnerability policy did not deny an unscanned OCI manifest")
+        save(admin, dict(current, policy={}))
+        run.check([metadata(p) for p in (app, tools, other)] == original, "policy reset lost original controls")
+        run.session.cookies.clear()
+        run.check(request(origin, grant, "GET", path).content == manifest, "policy reset did not restore pull")
+        print("PASS inherited vulnerability policy denied unscanned image and reset restored pull")
+    [current] = api(delegate, ORGS).json()["organizations"]
+    # Reapply before deleting the organization to cover both release paths.
+    save(admin, dict(current, policy=policy, projects=[dict(app, quota_gib=3), tools]))
     [current] = api(delegate, ORGS).json()["organizations"]
     api(admin, ORGS, body=dict(action="delete", organization=dict(name="north", revision=current["revision"])))
+    run.check([metadata(p) for p in (app, tools, other)] == original, "release lost original controls")
     api(delegate, ORGS, 403)
     grants("apps", set())
     grants("tools", set())

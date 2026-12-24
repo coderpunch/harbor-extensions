@@ -17,11 +17,11 @@ registry and other unmodified services keep their matching upstream images.
 | Guide | What changes when enabled |
 | --- | --- |
 | [Feature administration](features/administration/README.md) | Manage branding, package routes, cache freshness, ranked project links, robot bindings and transfer schedules. Review change history. |
-| [Organizations](features/organizations/README.md) | Allocate a shared storage budget to private projects. Delegate quota and member role changes and enforce allocations in PostgreSQL. |
+| [Organizations](features/organizations/README.md) | Share a storage budget across private projects and delegate quotas and roles. Enforce inherited scanning, SBOM, signature and severity rules. |
 | [Security reports](features/reporting/README.md) | Inspect scan coverage, stale results, CVEs and project policy settings. Filter by organization or project and export findings or coverage. |
-| [Federated robot accounts](features/workload-identity/README.md) | Exchange workload tokens for scoped registry access. Create secretless project robots or opt in to federated system robots with mandatory password locks. |
+| [Federated robot accounts](features/workload-identity/README.md) | Exchange workload tokens for scoped registry access. Opt project or system robots into Harbor REST access with native permissions and a password lock. |
 | [Linked projects](features/linked-projects/README.md) | Search up to four links deep, honoring permissions and policies along each path. Proxy destinations serve cached content only. Writes stay local. |
-| [Package repositories](features/packages/README.md) | Cache npm, PyPI, Maven, Cargo, Nix, Go and Homebrew packages on demand as Harbor OCI artifacts. Hosted and external routes remain available. Client operations vary by format. |
+| [Package repositories](features/packages/README.md) | Cache npm, PyPI, Maven, Cargo, Nix, Go and Homebrew packages on demand as Harbor OCI artifacts. Proxy signed [Go checksum data](features/packages/sumdb.md). Hosted and external routes support different client operations. |
 | [Pull policy](features/policy/README.md) and [admission policy](deploy/policy/README.md) | Check scan freshness, severity and fix availability in Core. Verify signatures, provenance and SBOMs at Kubernetes admission with Kyverno. |
 | [Conditional immutability](features/conditional-immutability/README.md) | Protect tags by recent push, last recorded pull or count per repository. |
 | [Audit export](features/audit/README.md) | Add client IP and user agent, JSON logs and OTLP export. Keep native audit storage because the bounded export queue can drop records. |
@@ -33,7 +33,7 @@ registry and other unmodified services keep their matching upstream images.
 | [SFTP replication](features/sftp/README.md) | Export or restore OCI archives using native Jobservice profiles with pinned SSH host keys and digest verification. A [standalone exporter](integrations/sftp/README.md) is also available. |
 | [Model sync](features/model-sync/README.md) | Queue or schedule licensed, commit-pinned Hugging Face imports through Jobservice. A [standalone importer](integrations/model-sync/README.md) is also available. |
 | [Regional availability](integrations/availability/README.md) | Render HA Helm values, replicate content, restore encrypted backups and switch an RFC 2136 DNS alias after fencing and checking both regions. |
-| [Guarded upgrades](integrations/upgrades/README.md) | Plan a signed image update for the HA Helm configuration. Require a recovery receipt and explicit approval. Roll back a known failed revision while writes stay blocked. |
+| [Guarded upgrades](integrations/upgrades/README.md) | Plan a signed image update for the HA Helm configuration. Require a recovery receipt and explicit approval. Use same-version rollback or the [2.15.5 → 2.16.0 migration](integrations/upgrades/migration.md) with cold recovery. |
 
 These are independent implementations. Some functions run as companion
 services, client tools or deployment policies. No managed service or support
@@ -91,12 +91,15 @@ the signed release inventory.
 The [image workflow](.github/workflows/image.yml) tests pull requests. On
 main it publishes the tested archives, signs each index, its SLSA provenance
 and SPDX SBOM, then publishes the signed inventory. A tag such as
-`v2.16.0-cp.9` identifies the upstream release and workflow run. A full rerun
+`v2.16.0-cp.10` identifies the upstream release and workflow run. A full rerun
 appends the attempt number. A [daily scan](.github/workflows/scan.yml)
-checks the latest signed release at 03:23 UTC and retains reports for 30 days.
+checks the latest signed release on each [supported line](SECURITY.md)
+at 03:23 UTC and retains reports for 30 days.
 The [regression checks](integrations/regression/README.md) run disposable
 Harbor instances before publication. High and Critical findings, incomplete
 scans and failed tests block the release. Failed runs trigger Telegram alerts.
+A [weekly rehearsal](.github/workflows/rehearsal.yml) tests concurrent
+pushes and pulls and recovers the current signed release on isolated services.
 No workflow deploys to a cluster.
 
 Run `scripts/test-integrations.sh` with Go, Python 3.11+, PyYAML, Helm,
@@ -142,4 +145,5 @@ The build checks the linked modules on both architectures.
 with the official [Core and Jobservice](Dockerfile) and [Portal](portal/Dockerfile)
 runtime pins. The builder verifies matching versions, the source commit and
 Harbor's VERSION file. Review upstream changes, refresh affected patches and
-test against the matching Helm chart before merging.
+test against the matching Helm chart before merging. Review the
+[security support list and backport procedure](SECURITY.md) on minor upgrades.

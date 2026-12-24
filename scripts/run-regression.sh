@@ -5,8 +5,14 @@ dest=$(realpath "${1:?prepared directory}")
 scenario=${2:?scenario}
 case $scenario in
   registry|availability|tenancy) test_file="integrations/regression/$scenario/check.py"; extra=() ;;
-  recovery) test_file=integrations/availability/drill.py; extra=() ;;
-  portal) test_file=; extra=() ;;
+  recovery) test_file=integrations/availability/drill.py; extra=(--report "$dest/recovery.json") ;;
+  scale|scale-stress)
+    profile=smoke
+    if [[ $scenario == scale-stress ]]; then profile=stress; fi
+    test_file=integrations/regression/scale/check.py
+    extra=(--profile "$profile" --report "$dest/scale-$profile.json")
+    ;;
+  schema|portal) test_file=; extra=() ;;
   browser) test_file=integrations/regression/browser/check.py; extra=(--portal "$dest/portal") ;;
   jobs) test_file=integrations/regression/jobs/check.py; extra=(--jobservice "$dest/jobservice") ;;
   identity) test_file=integrations/access/acceptance/run.py; extra=(--keycloak "$dest/keycloak") ;;
@@ -20,6 +26,8 @@ if [[ $scenario == portal ]]; then
     node --test --test-concurrency=1 portal/test/*.test.mjs
     node portal/test/browser.mjs "$1"
   ' -- "$dest/portal")
+elif [[ $scenario == schema ]]; then
+  exercise=(/usr/bin/python3 -I -B -u integrations/upgrades/drill_schema.py --target "$dest/migrations")
 else
   exercise=(/usr/bin/python3 -I -B -u "$test_file" --core "$dest/core" --migrations "$dest/migrations" "${extra[@]}")
 fi

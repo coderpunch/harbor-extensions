@@ -127,3 +127,55 @@ FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();
 DROP TRIGGER IF EXISTS cp_org_guard_v1 ON public.properties;
 CREATE TRIGGER cp_org_guard_v1 BEFORE INSERT OR UPDATE ON public.properties
 FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();
+
+-- A separate FK and triggers remain effective if an older Core recreates
+-- cp_org_guard_v1. Older writers cannot detach a protected project.
+CREATE TABLE IF NOT EXISTS public.cp_org_policy_v1 (
+    project_id integer PRIMARY KEY REFERENCES public.cp_org_projects_v1(project_id),
+    original jsonb NOT NULL CHECK (jsonb_typeof(original) = 'object'),
+    effective jsonb NOT NULL CHECK (jsonb_typeof(effective) = 'object' AND effective <> '{}'::jsonb)
+);
+
+CREATE OR REPLACE FUNCTION public.cp_org_policy_guard_v1() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+    blocked boolean;
+BEGIN
+    IF TG_TABLE_NAME = 'project_metadata' THEN
+        IF TG_OP = 'UPDATE' AND OLD.project_id = NEW.project_id AND OLD.name = NEW.name
+           AND OLD.value IS NOT DISTINCT FROM NEW.value THEN
+            RETURN NEW;
+        END IF;
+        -- Freeze the scanner selection and exception source as well as the
+        -- inherited values. Cover key renames and moves in either direction.
+        blocked := EXISTS (
+            SELECT FROM public.cp_org_policy_v1 p
+            JOIN (VALUES (OLD.project_id,OLD.name), (NEW.project_id,NEW.name)) m(pid,k)
+              ON m.pid = p.project_id
+            WHERE p.effective ? m.k
+               OR (m.k = 'projectScanner' AND p.effective ?| ARRAY['auto_scan','auto_sbom_generation','prevent_vul'])
+               OR (m.k = 'reuse_sys_cve_allowlist' AND p.effective ? 'prevent_vul')
+        );
+    ELSIF TG_TABLE_NAME = 'cve_allowlist' THEN
+        IF TG_OP = 'UPDATE' AND OLD.project_id = NEW.project_id
+           AND OLD.expires_at IS NOT DISTINCT FROM NEW.expires_at AND OLD.items = NEW.items THEN
+            RETURN NEW;
+        END IF;
+        blocked := EXISTS (SELECT FROM public.cp_org_policy_v1
+                            WHERE project_id IN (OLD.project_id,NEW.project_id)
+                              AND effective ? 'prevent_vul');
+    END IF;
+    IF blocked THEN
+        RAISE EXCEPTION 'organization controls this security setting' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS cp_org_policy_guard_v1 ON public.project_metadata;
+CREATE TRIGGER cp_org_policy_guard_v1 BEFORE INSERT OR UPDATE OR DELETE ON public.project_metadata
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_policy_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_policy_guard_v1 ON public.cve_allowlist;
+CREATE TRIGGER cp_org_policy_guard_v1 BEFORE INSERT OR UPDATE OR DELETE ON public.cve_allowlist
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_policy_guard_v1();

@@ -63,6 +63,27 @@ test('delegates retain the server revision, identities, roster, budget and admin
     assert.throws(() => organizationDraft(draft, original, false), /allowed role/);
 });
 
+test('inherited project controls have explicit release and sparse save semantics', () => {
+    const policy = {auto_scan:true, auto_sbom_generation:true, require_cosign:true, block_severity:'high'};
+    const existing = {...original, policy};
+    assert.deepEqual(organizationDraft(existing, null, true).policy, policy);
+    assert.deepEqual(organizationDraft(original, existing, true).policy, policy);
+    assert.deepEqual(organizationDraft({...existing, policy:{}}, existing, true).policy, {});
+    const disabled = {auto_scan:false, auto_sbom_generation:false, require_cosign:false, block_severity:''};
+    assert.deepEqual(organizationDraft({...existing, policy:disabled}, existing, true).policy, {});
+    for (const block_severity of ['critical','high','medium','low']) {
+        const edited = {...original, policy:{...disabled, block_severity}};
+        assert.deepEqual(organizationDraft(edited, existing, true).policy, {block_severity});
+    }
+    // A delegate may save quota changes without losing an admin-owned policy.
+    assert.deepEqual(organizationDraft({...existing, policy:{}}, existing, false), existing);
+    assert.deepEqual(organizationDraft(existing, original, false), original);
+    for (const invalid of [null, [], true, {auto_scan:'true'}, {auto_sbom_generation:0},
+        {require_cosign:null}, {new_control:true}, {block_severity:'all'}, {block_severity:false}]) {
+        assert.throws(() => organizationDraft({...original, policy:invalid}, original, true), /Unsupported project policy/);
+    }
+});
+
 // Optional browser exercise with isolated Core responses and no registry traffic.
 test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async t => {
     const { chromium } = createRequire(import.meta.url)('playwright-core');
@@ -87,15 +108,17 @@ test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async 
         const root = document.getElementById('tab');
         document.querySelector('dialog').showModal();
         window.changes = [];
-        window.mount = (admin, writable, existing, status, localAdmin = admin) => {
+        window.mount = (admin, writable, existing, status, localAdmin = admin, policy) => {
             window.dispose?.();
+            const data = policy === undefined ? org : {...org, policy};
             window.dispose = mountOrganizations(root, {
                 isAdmin:localAdmin,
                 request:async (path, options) => {
                     if (path !== '/api/cp/v1/organizations') throw Error('Incorrect path');
                     if (options.body) window.changes.push(options);
                     if (status >= 400 && (options.body || status !== 409)) throw Object.assign(Error('Changed'), {status});
-                    return {system_admin:admin, writable, organizations:existing ? [org] : []};
+                    return {system_admin:admin, writable, policy_supported:policy !== undefined,
+                        organizations:existing ? [data] : []};
                 },
             });
         };
@@ -105,6 +128,7 @@ test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async 
     const count = async () => page.evaluate(() => window.changes.length);
     const fits = () => page.locator('section').evaluate(node => node.scrollWidth <= node.clientWidth);
     await click('New organization');
+    assert.equal(await page.getByText('Inherited project policy').count(), 0);
     await page.getByLabel('Organization name').fill('north');
     await page.getByLabel('Storage budget').fill('25');
     await click('Add project');
@@ -169,5 +193,60 @@ test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async 
     await page.getByText(/unavailable for this account/).waitFor();
     assert.equal(await page.locator('#tab button').count(), 0);
     assert.equal(await count(), 3);
+
+    const policy = {auto_scan:true, auto_sbom_generation:true, require_cosign:true, block_severity:'high'};
+    const openWithPolicy = async (admin, writable, value) => {
+        await page.evaluate(([admin, writable, value]) =>
+            window.mount(admin, writable, true, 200, admin, value), [admin, writable, value]);
+        await click('Open north');
+    };
+    const scan = page.getByLabel('Scan images on push');
+    const sbom = page.getByLabel('Generate SBOMs on push');
+    const cosign = page.getByLabel('Require Cosign signatures');
+    const threshold = page.getByLabel('Block pulls at or above');
+    await openWithPolicy(true, true, {});
+    assert.equal(await threshold.inputValue(), '');
+    await scan.check();
+    await sbom.check();
+    await cosign.check();
+    await threshold.selectOption('high');
+    await page.getByText(/compatible scanner.*unscanned images.*Unsigned images/).waitFor();
+    assert.equal(await fits(), true);
+    await click('Review changes');
+    await page.getByText(/Inherited rules after saving.*Block pulls at High/).waitFor();
+    await click('Confirm');
+    assert.deepEqual(await page.evaluate(() => window.changes.at(-1).body.organization.policy), policy);
+
+    await openWithPolicy(false, true, policy);
+    await page.getByText(/Scan images on push.*Require Cosign signatures.*High/).waitFor();
+    assert.equal(await threshold.count(), 0);
+    assert.equal(await page.getByRole('checkbox').count(), 0);
+    await page.getByLabel('Quota (GiB)').fill('76');
+    await click('Review changes');
+    await click('Confirm');
+    assert.deepEqual(await page.evaluate(() => window.changes.at(-1).body.organization.policy), policy);
+    await openWithPolicy(true, false, policy);
+    await page.getByText(/Scan images on push.*Require Cosign signatures.*High/).waitFor();
+    assert.equal(await page.locator('form :is(input,select,button)').count(), 0);
+
+    await openWithPolicy(true, true, policy);
+    assert.equal(await threshold.inputValue(), 'high');
+    await threshold.selectOption('critical');
+    await click('Review changes');
+    await page.getByText(/Block pulls at Critical.*previous threshold was High/).waitFor();
+    await click('Back');
+    assert.equal(await count(), 5);
+    await scan.uncheck();
+    await sbom.uncheck();
+    await cosign.uncheck();
+    await threshold.selectOption('');
+    await click('Review changes');
+    await page.getByText(/restores the affected project settings/).waitFor();
+    await click('Confirm');
+    assert.deepEqual(await page.evaluate(() => window.changes.at(-1).body.organization.policy), {});
+    await openWithPolicy(true, true, {unsupported:true});
+    await page.getByText(/Check the Portal and Core versions/).waitFor();
+    assert.equal(await page.getByRole('form').count(), 0);
+    assert.equal(await count(), 6);
     assert.deepEqual(errors, []);
 });

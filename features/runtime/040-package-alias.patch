@@ -1,0 +1,10 @@
+--- a/src/core/middlewares/middlewares.go
++++ b/src/core/middlewares/middlewares.go
+@@ -90,6 +90,7 @@
+ func MiddleWares() []web.MiddleWare {
+ 	return []web.MiddleWare{
+ 		url.Middleware(),
++		packageAlias,
+ 		mergeslash.Middleware(),
+ 		regpath.Middleware(),
+ 		trace.Middleware(),

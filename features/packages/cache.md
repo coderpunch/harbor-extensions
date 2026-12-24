@@ -75,12 +75,12 @@ required entry fails validation. Check older versions too.
 | Format | Accepted source | Client behavior and limits |
 | --- | --- | --- |
 | npm | Install-v1 package metadata with registry-only dependencies, SHA-512 integrity and canonical `name/-/basename-version.tgz` links. Scoped lookup uses one encoded segment. | Core generates Harbor tarball links and checks SRI. The response contains supported resolver fields. No search, audit or account APIs. |
-| PyPI | PEP 691 JSON at `simple/<name>/` with SHA-256 for each wheel, `.tar.gz` or `.zip`. On the same root files must live in `packages/` or beside the index. A separate assets base can pin a different file tree. | Core serves project indexes with Harbor file links, Python requirements and yanked state. No root listing, HTML, provenance or metadata sidecars. |
+| PyPI | [HTML or JSON simple index](pypi.md) at `simple/<name>/` with SHA-256 for each wheel, `.tar.gz` or `.zip`. On the same root files must live in `packages/` or beside the index. A separate assets base can pin a different file tree. | Core regenerates HTML and JSON with Harbor file links, Python requirements and yanked state. Supports SHA-256-pinned PEP 658/714 metadata sidecars. No root listing or provenance. |
 | Cargo | Sparse index entries with checksums and same-registry dependencies. Defaults to `crates/<crate>/<version>/download`. An assets root selects `<crate>/<crate>-<version>.crate` instead. | Core creates an authenticated local `config.json` with a Harbor download endpoint. Upstream API links are ignored. 4 MiB per crate index. |
 | Nix | `nix-cache-info`, `<hash>.narinfo` with a relative `nar/<file>` URL, compressed and uncompressed sizes and SHA-256 hashes. 1 MiB metadata limit. | Core rewrites the transport URL and verifies the compressed size and checksum. Configure trusted keys in Nix for signature and decompressed NAR verification. |
-| Go | Escaped module paths, `@latest`, `@v/list` and canonical version `.info`, `.mod` and `.zip` objects. | Keep Go checksum verification enabled. The gateway does not proxy the checksum database, arbitrary revision queries or redirects to blob storage. |
+| Go | Escaped module paths, `@latest`, `@v/list` and canonical version `.info`, `.mod` and `.zip` objects. An optional [checksum database](sumdb.md) provides signed lookups, tree heads and tiles. | Keep Go checksum verification enabled. No arbitrary revision queries or redirects to blob storage. |
 | Maven | Release and timestamped snapshot POM, JAR, WAR, EAR, AAR, ZIP and Gradle module files, detached signatures, metadata XML and common hash sidecars. | Fixed-name SNAPSHOT payloads are rejected. Use an enforced repository mirror, strict checksum policy and client signature verification. |
-| Homebrew | Static formula and cask JSON, aggregate JWS and tap migrations, `bottles.json` and conventional `name-version.platform.bottle[.rebuild].tar.gz` files with one or two hyphens before the version. Metadata can use an `api/` prefix and files a `bottles/` prefix. | Signed bytes stay unchanged. Arrange Harbor URLs in the formula or bottle mirror and authenticate every request. Verify signatures and bottle checksums in the client. No Git taps, OCI bottle API emulation or arbitrary filesystem mounts. Large aggregate indexes can exceed the limit. |
+| Homebrew | Static formula and cask JSON, aggregate JWS, tap migrations, `bottles.json`, conventional bottle archives and [Homebrew Core OCI bottle indexes and blobs](homebrew.md). Metadata can use an `api/` prefix and files a `bottles/` prefix. | Signed bytes stay unchanged. Authenticate every request. Verify signatures and bottle checksums in the client. No Git taps, GHCR token exchange or arbitrary filesystem mounts. Large aggregate indexes can exceed the limit. |
 
 For Go, Maven and Homebrew, Core checks paths and basic payload structure,
 including archive magic, and verifies `X-Checksum-Sha256` when supplied.
@@ -112,7 +112,8 @@ inspect every archive entry, verify publisher signatures or scan packages.
   and integrity errors fail the request. A missing payload still needs the
   upstream. Linked downloads require a usable parent index on every read.
 * `X-Harbor-Package-Cache` reports `miss`, `hit`, `stale` or `local` for the
-  requested object. The last value denotes locally generated Cargo config.
+  requested object. Local responses include Cargo config and the Go
+  checksum database support probe.
   Clients cannot force a refresh or choose the source.
 * The cache separates hosted content, projects, formats and source roots.
   Changing the repository URL or either upstream prefix starts a fresh
@@ -148,7 +149,8 @@ formula and portable Ruby. The client ran unprivileged with IP sockets
 blocked. Its curl helper used a local Unix socket to reach the fixture.
 Two `brew fetch --force --force-bottle local/test/fixture` runs used fresh
 client caches, with the source stopped for the second run. Both verified
-the same static bottle. This check covered bottle retrieval only. It did
+the same static bottle. A [versioned OCI bottle test](homebrew.md#verify)
+also passed with a local Homebrew formula. These checks covered bottle retrieval only. They did
 not exercise formula installation, a live signed API or Harbor sign-in.
 
 An isolated Go module check also exercised Harbor's robot middleware with

@@ -13,7 +13,31 @@ defaults:
     shell: bash
 
 jobs:
+  lines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.choose.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: choose
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          targets=$(python3 -I -B maintenance/lines.py scans)
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
   scan:
+    needs: lines
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.lines.outputs.targets) }}
+    env:
+      RELEASE_TAG: ${{ matrix.target.tag }}
+      RELEASE_LINE: ${{ matrix.target.line }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -24,7 +48,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download --pattern 'release*.json' -D release
+          [[ -n $RELEASE_TAG ]] || { echo "No published build on supported line $RELEASE_LINE" >&2; exit 1; }
+          gh release download "$RELEASE_TAG" --pattern 'release*.json' -D release
           docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin <<< "$GH_TOKEN"
       - name: Install pinned verifiers
         run: |
@@ -35,7 +60,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: release-scans
+          name: ${{ matrix.target.artifact }}
           overwrite: true
           path: scans/
           retention-days: 30

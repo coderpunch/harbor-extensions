@@ -1,0 +1,46 @@
+name: Harbor release rehearsal
+on:
+  schedule:
+    - cron: '17 5 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install verifier
+        run: |
+          scripts/install-cosign.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Authenticate the published Core archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/rehydrate-core.sh
+      - name: Prepare isolated services
+        id: prepare
+        run: scripts/prepare-regression.sh "$RUNNER_TEMP/trial" core
+      - name: Concurrent multi-project workload
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" scale-stress
+      - name: Recover private data after both source sites stop
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" recovery
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: weekly-drills
+          path: |
+            ${{ runner.temp }}/trial/scale-stress.json
+            ${{ runner.temp }}/trial/recovery.json
+            release-out/core/release.json
+            release-out/core/release.sigstore.json
+          retention-days: 90
+          overwrite: true
+          if-no-files-found: error

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run backup guard tests and, when available, a real local PostgreSQL and GPG drill."""
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -23,12 +24,15 @@ class Guards(unittest.TestCase):
                 backup.fence(object())
             probe.assert_not_called()
 
-    def test_capture_rechecks_the_fence_before_publishing(self):
+    @contextmanager
+    def capture_fixture(self, fences=(True, True)):
+        """Exercise real snapshots, tar writing and publication with local doubles for services."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = {name: root / name for name in ("registry", "configuration", "output")}
             for path in paths.values():
                 path.mkdir()
+            paths["recipient"] = root / "public.gpg"
             blob = b"fixture"
             key = hashlib.sha256(blob).hexdigest()
             obj = paths["registry"] / "blobs" / "sha256" / key[:2] / key
@@ -37,14 +41,65 @@ class Guards(unittest.TestCase):
             (paths["configuration"] / "site").write_bytes(b"config")
             with patch.dict(os.environ, HARBOR_USER="fixture", HARBOR_PASSWORD_FILE="fixture"), \
                     patch("backup.Site"), patch("backup.Database") as db, \
-                    patch("backup.preflight", side_effect=[True, False]), patch("backup.confirm_fence"), \
+                    patch("backup.preflight", side_effect=fences), patch("backup.confirm_fence"), \
                     patch("backup.execute") as encrypt:
-                db.return_value.state.return_value = {"digests": ["sha256:" + key]}
+                db.return_value.state.return_value = {"digests": ["sha256:" + key], "counts": "1|1|1|1"}
                 db.return_value.dump.side_effect = lambda file: file.write_bytes(b"dump")
-                with self.assertRaisesRegex(backup.Refused, "Fence"):
-                    backup.create(dict(source="registry.example.invalid", revision="7"), paths, root)
+
+                def capture():
+                    return backup.create(dict(source="registry.example.invalid", revision="7"), paths, root)
+
+                yield capture, db.return_value, paths, encrypt
+
+    def test_capture_rechecks_the_fence_before_publishing(self):
+        with self.capture_fixture(fences=(True, False)) as (capture, _, paths, encrypt):
+            with self.assertRaisesRegex(backup.Refused, "Fence"):
+                capture()
+            encrypt.assert_not_called()
+            self.assertEqual(list(paths["output"].iterdir()), [])
+
+    def test_capture_refuses_changes_during_dump(self):
+        for mutation in ("configuration", "database"):
+            with self.subTest(mutation=mutation), self.capture_fixture() as (capture, db, paths, encrypt):
+                def dump(file):
+                    file.write_bytes(b"dump")
+                    if mutation == "configuration":
+                        (paths["configuration"] / "site").write_text("changed during dump")
+                    else:
+                        db.state.return_value = dict(db.state.return_value, counts="2|1|1|1")
+
+                db.dump.side_effect = dump
+                with self.assertRaisesRegex(backup.Refused, "Source changed"):
+                    capture()
                 encrypt.assert_not_called()
                 self.assertEqual(list(paths["output"].iterdir()), [])
+
+    def test_failed_encryption_removes_partial_archive(self):
+        def interrupted(command, stdout):
+            stdout.write(b"partial")
+            raise backup.Refused("Encryption interrupted")
+
+        with self.capture_fixture() as (capture, _, paths, encrypt):
+            encrypt.side_effect = interrupted
+            with self.assertRaisesRegex(backup.Refused, "Encryption interrupted"):
+                capture()
+            self.assertEqual(list(paths["output"].iterdir()), [])
+
+    def test_publish_never_overwrites_a_competing_archive(self):
+        with self.capture_fixture() as (capture, _, paths, encrypt):
+            encrypt.side_effect = lambda command, stdout: stdout.write(b"encrypted")
+            # Simulate a competing writer between staging and the final atomic link.
+            link = os.link
+
+            def compete(staged, dest):
+                dest.write_bytes(b"existing")
+                link(staged, dest)
+
+            with patch("backup.os.link", side_effect=compete) as publish, self.assertRaises(FileExistsError):
+                capture()
+            destination = publish.call_args.args[1]
+            self.assertEqual(list(paths["output"].iterdir()), [destination])
+            self.assertEqual(destination.read_bytes(), b"existing")
 
     def test_capture_shares_the_local_cutover_lock(self):
         with backup.transition_lock("promote"):
@@ -69,11 +124,18 @@ class Guards(unittest.TestCase):
                 backup.snapshot(paths)
 
     def test_unsafe_members_or_changed_manifest(self):
-        for name, kind in [("/absolute", tarfile.REGTYPE), ("configuration/../escape", tarfile.REGTYPE),
-                           ("registry/link", tarfile.SYMTYPE), ("registry/link", tarfile.LNKTYPE),
-                           ("another", tarfile.REGTYPE), ("registry/duplicate", tarfile.REGTYPE),
-                           ("configuration/changed", tarfile.REGTYPE)]:
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+        for name, kind, reason in [
+                ("/absolute", tarfile.REGTYPE, "Unsafe archive member"),
+                ("configuration/../escape", tarfile.REGTYPE, "Unsafe archive member"),
+                ("registry/link", tarfile.SYMTYPE, "Unsafe archive member"),
+                ("registry/link", tarfile.LNKTYPE, "Unsafe archive member"),
+                ("registry/fifo", tarfile.FIFOTYPE, "Unsafe archive member"),
+                ("another", tarfile.REGTYPE, "Unexpected archive member"),
+                ("registry/duplicate", tarfile.REGTYPE, "Unsafe archive member"),
+                ("configuration/changed", tarfile.REGTYPE, "Incomplete backup or checksum mismatch")]:
+            with self.subTest(name=name, kind=kind), tempfile.TemporaryDirectory() as tmp:
+                if name.startswith("/"):
+                    name = tmp + name
                 payload = io.BytesIO()
                 with tarfile.open(fileobj=payload, mode="w") as out:
                     for entry in ("registry/duplicate", backup.DUMP, name):
@@ -85,7 +147,7 @@ class Guards(unittest.TestCase):
                     member.size = len(invalid)
                     out.addfile(member, io.BytesIO(invalid))
                 payload.seek(0)
-                with tarfile.open(fileobj=payload) as tar, self.assertRaises(backup.Refused):
+                with tarfile.open(fileobj=payload) as tar, self.assertRaisesRegex(backup.Refused, reason):
                     backup.unpack(tar, Path(tmp))
 
 
@@ -210,9 +272,53 @@ class RecoveryDrill(unittest.TestCase):
             self.assertFalse(receipt.exists())
             self.assertEqual(list((root / "another").iterdir()), [])
             self.assertEqual(run("psql", "-XAt", "-d", "recovered", "-c", "SELECT id FROM project"), "42")
+            self.check_failed_restores(root, restore, created, obj)
         finally:
             run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
             run("gpgconf", "--homedir", keys, "--kill", "gpg-agent")
+
+    def check_failed_restores(self, root, restore, created, obj):
+        """Never signal readiness for a partial, altered or competing recovery."""
+        def recover(name):
+            target = root / name
+            config = dict(restore, target=str(target), postgres=dict(restore["postgres"], database=name))
+            with tempfile.TemporaryDirectory(dir=config["scratch"]) as tmp:
+                backup.recover(config, backup.validate(config, False), Path(tmp), created["archive"],
+                               created["sha256"], target.with_suffix(".json"))
+
+        # Each attempt uses the real encrypted archive and a fresh PostgreSQL database.
+        with patch.object(backup.Database, "state", return_value={"digests": []}), \
+                self.assertRaisesRegex(backup.Refused, "Restored database mismatch"):
+            recover("mismatch")
+        self.assertFalse((root / "mismatch.json").exists())
+        self.assertEqual(list((root / "mismatch").iterdir()), [])
+
+        copy = shutil.copyfileobj
+
+        def corrupt(src, dst, length):
+            copy(src, dst, length)
+            if Path(dst.name).name == "data":
+                dst.write(b"extra")
+
+        with patch("backup.shutil.copyfileobj", side_effect=corrupt), \
+                self.assertRaisesRegex(backup.Refused, "Restored file mismatch"):
+            recover("altered")
+        self.assertTrue((root / "altered" / "registry" / obj).read_bytes().endswith(b"extra"))
+        self.assertFalse((root / "altered.json").exists())
+
+        # A conflicting receipt arrives after validation but before publication.
+        receipt = root / "competing.json"
+
+        def compete(src, dst, length):
+            copy(src, dst, length)
+            if Path(dst.name).name == "data":
+                receipt.write_bytes(b"other restore")
+
+        with patch("backup.shutil.copyfileobj", side_effect=compete), self.assertRaises(FileExistsError):
+            recover("competing")
+        self.assertEqual(receipt.read_bytes(), b"other restore")
+        self.assertFalse(list(root.glob(".receipt-*")))
+        self.assertEqual(list((root / "scratch").iterdir()), [])
 
 
 if __name__ == "__main__":

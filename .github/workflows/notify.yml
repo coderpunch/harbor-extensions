@@ -2,7 +2,7 @@ name: Harbor Telegram alerts
 
 on:
   workflow_run:
-    workflows: [Harbor extensions, Scan signed Harbor release]
+    workflows: [Harbor extensions, Scan signed Harbor release, Harbor release rehearsal]
     types: [completed]
   workflow_dispatch:
     inputs:

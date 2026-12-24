@@ -1,0 +1,16 @@
+{
+  "secretless_prefix": "federated-",
+  "bindings": [
+    {
+      "username": "wi-inspector",
+      "issuer": "https://kubernetes.default.svc.cluster.local",
+      "jwks_url": "https://kubernetes.default.svc/openid/v1/jwks",
+      "audience": "urn:harbor:example:workloads",
+      "subject": "system:serviceaccount:build:inspector",
+      "robot_id": 19,
+      "robot_name": "robot$demo+federated-inspector",
+      "federated_only": true,
+      "api_access": true
+    }
+  ]
+}

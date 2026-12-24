@@ -1,4 +1,18 @@
-# Guarded Harbor image upgrades
+# Guarded Harbor upgrades
+
+Select the procedure for the installed release. Both tools default to offline
+preview and keep the site read-only after an approved change.
+
+| Installed version | Destination | Procedure | Recovery policy |
+| --- | --- | --- | --- |
+| Coderpunch 2.16.0, chart 1.20.0 | Later Coderpunch build on the same base | [Image rollout](#same-base-image-rollout) | One guarded Helm rollback for compatible persistent state |
+| Official Harbor 2.15.5, chart 1.19.5, pinned HA layout | Signed Coderpunch 2.16.0, chart 1.20.0 | [Schema migration](migration.md) | Planned downtime and offline recovery. No Helm rollback |
+
+Other upstream transitions require separate review and pins. Read the
+[schema rehearsal](drill_schema.md) to try the 181 → 190 SQL on disposable
+PostgreSQL instances.
+
+## Same-base image rollout
 
 `rollout.py` automates a single rolling Helm upgrade and, when safe, one
 rollback on failure. Preview is offline. Apply requires the exact approval
@@ -126,7 +140,9 @@ string while checking its UID and old owner. Take a new checkpoint and
 review a new plan for any changed revision. Follow the separate recovery
 procedure if persisted data is incompatible.
 
-Run `./test.sh` for real Helm rendering and fake registry, Harbor,
-Kubernetes and Helm mutation tests. Set `HARBOR_CHART_TGZ` to the cached
-official package for a fully offline run. No cluster or credentials are
-required for these tests.
+Run `./test.sh` for both versions of the real Helm chart and simulated registry,
+Harbor, Kubernetes, database probes and Helm mutations. The tests download
+two charts and a single SQL file. For an offline run, set `HARBOR_CHART_TGZ`,
+`HARBOR_PREVIOUS_CHART_TGZ` and `HARBOR_MIGRATION_SQL` to the cached
+1.20.0 package, 1.19.5 package and 0190 up script respectively. All hashes
+are still checked. No cluster or credentials are required.

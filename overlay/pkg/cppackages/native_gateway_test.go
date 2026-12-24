@@ -20,6 +20,7 @@ import (
 	"github.com/goharbor/harbor/src/common"
 	"github.com/goharbor/harbor/src/common/models"
 	"github.com/goharbor/harbor/src/common/rbac"
+	"github.com/goharbor/harbor/src/common/security"
 	"github.com/goharbor/harbor/src/common/security/local"
 	robotctx "github.com/goharbor/harbor/src/common/security/robot"
 	"github.com/goharbor/harbor/src/controller/robot"
@@ -160,4 +161,90 @@ func TestNativeNoPartialData(t *testing.T) {
 	require.NotContains(t, w.Body.String(), "op")
 	_, err := s.Load(t.Context(), "payload", 3)
 	require.True(t, errors.Is(err, errIntegrity))
+}
+
+type packageEditor struct{ principal }
+
+func (p packageEditor) Can(ctx context.Context, a rbac.Action, resource rbac.Resource) bool {
+	return p.principal.Can(ctx, a, resource) || a == rbac.ActionDelete && resource == "/project/7/repository"
+}
+
+func TestNativePackagePermissions(t *testing.T) {
+	old := config.DefaultCfgManager
+	t.Cleanup(func() { config.DefaultCfgManager = old })
+	config.InitWithSettings(map[string]any{common.RobotNamePrefix: "robot$"})
+	// No storage robot is provided. A 503 indicates the request passed both
+	// the method and permission checks without any registry or Redis access.
+	const allowed = 503
+	db, _ := trialChecksumDB(t)
+	repos := repositories{
+		"npm/demo": {Project: "demo", ID: 7, Format: "npm", Storage: "harbor", Publish: true, AllowDelete: true},
+		"go/demo":  {Project: "demo", ID: 7, Format: "go", Storage: "harbor", Upstream: &upstream{SumDB: db}},
+	}
+	requestCode := func(method, path string, a rbac.Action, extraDelete bool) int {
+		r := request(method, path, a)
+		if extraDelete {
+			r = r.WithContext(security.NewContext(r.Context(), packageEditor{principal{action: a}}))
+		}
+		w := httptest.NewRecorder()
+		repos.serve(w, r, findProject, nil)
+		return w.Code
+	}
+	rev := "/-rev/" + strings.Repeat("b", 64)
+	const name = "npm/demo/@scope%2Ffixture"
+	const tags = "npm/demo/-/package/@scope%2Ffixture/dist-tags"
+	for _, tc := range []struct {
+		method, path string
+		action       rbac.Action
+		extraDelete  bool
+		want         int
+	}{
+		{"GET", name + "?write=true", rbac.ActionPull, false, allowed},
+		{"GET", name + "?write=true&redirect=x", rbac.ActionPull, false, 400},
+		{"GET", name + "?write=true", rbac.ActionPush, false, 403},
+		{"PUT", name + rev, rbac.ActionPush, false, 403},
+		{"PUT", name + rev, rbac.ActionDelete, false, 403},
+		{"PUT", name + rev, rbac.ActionPush, true, allowed},
+		{"DELETE", name + rev, rbac.ActionPush, false, 403},
+		{"DELETE", name + rev, rbac.ActionDelete, false, allowed},
+		{"DELETE", name + "/-/fixture-1.0.0.tgz" + rev, rbac.ActionDelete, false, allowed},
+		{"DELETE", name + "/-/fixture-1.0.0.tgz" + rev, rbac.ActionPush, false, 403},
+		{"DELETE", name + "/-rev/invalid", rbac.ActionDelete, false, 405},
+		{"GET", tags, rbac.ActionPull, false, allowed},
+		{"HEAD", tags, rbac.ActionPush, false, 403},
+		{"PUT", tags + "/beta", rbac.ActionPush, false, allowed},
+		{"DELETE", tags + "/beta", rbac.ActionPush, false, 403},
+		{"DELETE", tags + "/beta", rbac.ActionDelete, false, 403},
+		{"DELETE", tags + "/beta", rbac.ActionPush, true, allowed},
+		{"GET", "npm/demo/-/user", rbac.ActionPull, false, 404},
+		{"GET", "go-sumdb/demo/supported", rbac.ActionPull, false, allowed},
+		{"GET", "go/demo/sumdb/other.test/supported", rbac.ActionPull, false, 403},
+		{"GET", "go-sumdb/demo/latest", rbac.ActionPush, false, 403},
+		{"DELETE", "go-sumdb/demo/latest", rbac.ActionDelete, false, 403},
+		{"PUT", "go/demo/" + db.prefix + "latest", rbac.ActionPush, false, 403},
+	} {
+		require.Equal(t, tc.want, requestCode(tc.method, tc.path, tc.action, tc.extraDelete), "%s %s", tc.method, tc.path)
+	}
+	repo := repos["npm/demo"]
+	repo.AllowDelete = false
+	repos["npm/demo"] = repo
+	require.Equal(t, 405, requestCode("DELETE", name+rev, rbac.ActionDelete, false))
+	require.Equal(t, 400, requestCode("GET", name+"?write=true", rbac.ActionPull, false))
+	require.Equal(t, 404, requestCode("PUT", tags+"/beta", rbac.ActionPush, false))
+}
+
+func TestNPMChangesConfig(t *testing.T) {
+	robot := file(t, "Basic "+base64.StdEncoding.EncodeToString([]byte("robot$demo+packages:dummy")))
+	cfg := fmt.Sprintf(`{"repositories":[{"format":"npm","project":"demo","project_id":7,"storage":"harbor","url":"https://core.test/","authorization_file":%q,"publish":true,"allow_delete":true}]}`, robot)
+	_, err := load(file(t, cfg))
+	require.NoError(t, err)
+	for _, bad := range []string{
+		strings.Replace(cfg, `"npm"`, `"pypi"`, 1),
+		strings.Replace(cfg, `"harbor"`, `"external"`, 1),
+		strings.Replace(cfg, `"publish":true`, `"publish":false`, 1),
+		strings.Replace(cfg, `"publish":true`, `"upstream":{"url":"https://public.test/"}`, 1),
+	} {
+		_, err := load(file(t, bad))
+		require.Error(t, err)
+	}
 }

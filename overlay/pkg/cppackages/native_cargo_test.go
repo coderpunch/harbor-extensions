@@ -242,13 +242,17 @@ edition = "2021"
 fixture2 = { version = "=1.3.0", registry = "gateway", features = ["extra"] }
 `)
 	put("reader/src/main.rs", "fn main() {}\n")
-	run := func(sub string, args ...string) {
+	cargo := func(sub string, args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "cargo", args...)
 		cmd.Dir = filepath.Join(dir, sub)
 		cmd.Env = []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH"), "CARGO_HOME=" + filepath.Join(dir, "cargo"), "LD_LIBRARY_PATH=" + os.Getenv("LD_LIBRARY_PATH")}
-		output, err := cmd.CombinedOutput()
+		return cmd.CombinedOutput()
+	}
+	run := func(sub string, args ...string) {
+		t.Helper()
+		output, err := cargo(sub, args...)
 		require.NoError(t, err, string(output))
 	}
 	run("publisher", "publish", "--registry", "gateway", "--no-verify", "--allow-dirty")
@@ -262,4 +266,29 @@ fixture2 = { version = "=1.3.0", registry = "gateway", features = ["extra"] }
 	saved, err := store.Load(t.Context(), "crates/fixture/1.2.3/download", cargoMaxCrate)
 	require.NoError(t, err)
 	require.Equal(t, saved, data)
+	for _, yank := range []bool{true, false} {
+		args := []string{"yank", "fixture", "--registry", "gateway", "--version", "1.2.3"}
+		if !yank {
+			args = append(args, "--undo")
+		}
+		run("publisher", args...)
+		index, err := store.Load(t.Context(), ".meta/fi/xt/fixture", cargoMaxIndex)
+		require.NoError(t, err)
+		var version cargoEntry
+		require.NoError(t, json.Unmarshal(index, &version))
+		require.Equal(t, yank, version.Yanked)
+		if yank {
+			// A lockfile still permits downloading a yanked crate. A fresh
+			// resolution of the same exact requirement must fail.
+			require.NoError(t, os.RemoveAll(filepath.Join(dir, "cargo/registry")))
+			run("reader", "fetch", "--locked")
+			require.NoError(t, os.Remove(filepath.Join(dir, "reader/Cargo.lock")))
+			output, err := cargo("reader", "fetch")
+			require.Error(t, err)
+			// Cargo 1.75 reports no matching package for an all-yanked index.
+			require.Regexp(t, "no matching package named .fixture.|yanked", string(output))
+		} else {
+			run("reader", "fetch")
+		}
+	}
 }

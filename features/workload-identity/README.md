@@ -3,16 +3,18 @@
 A registry client can present a short-lived, signed identity token as the
 Docker password. Harbor selects a project robot by default. A deployment
 can opt in to system robots for workloads that need several projects.
-Each exchange uses the robot's current Harbor permissions. See the
+A separate [REST API opt-in](#authenticate-to-the-harbor-rest-api) lets
+the same workload present its JWT directly to Harbor's API. Both paths
+use the robot's current Harbor permissions. See the
 [example bindings](examples/bindings.json) for GitHub Actions, GitLab CI,
 Kubernetes and Google Cloud service accounts. Other issuers can use the same
 token and public key requirements.
 
 The feature is off by default. Each Core replica reads a GitOps document
 from `HARBOR_WORKLOAD_IDENTITY_CONFIG` once at startup. Protect write access to
-the document as permission to delegate registry access. An invalid file stops
-Core. The document must be strict JSON, at most 1 MiB. Keep private keys,
-passwords and tokens out of it.
+the document as permission to delegate registry and robot API access.
+An invalid file stops Core. The document must be strict JSON, at most
+1 MiB. Keep private keys, passwords and tokens out of it.
 
 ## Create a new project robot without a password
 
@@ -71,13 +73,83 @@ federated exchanges. Federation never creates or widens these permissions.
    private project and denial of writes wherever pull-only was intended.
    Test disabled and deleted accounts with a fresh exchange.
 
-System exchanges use the registry token endpoint only. A Docker login with
+The registry exchange uses the token endpoint. A Docker login with
 no scope grants no repository access. For each requested repository, the
 token contains only the requested `pull`, `push` and `delete` actions allowed
-by Harbor. It cannot issue catalog access, internal scanner privileges or
-Harbor administrative API access. The system opt-in permits administrators
-with live binding access to delegate registry rights for system robots using
-any mounted trust policy. Review the trusted issuers before enabling it.
+by Harbor. The registry token grants no catalog access, internal scanner
+privileges or Harbor administrative API access. The system opt-in permits
+administrators with live binding access to delegate registry rights for
+system robots using any mounted trust policy. Review the trusted issuers
+before enabling it.
+
+## Authenticate to the Harbor REST API
+
+Every binding defaults to registry access only. Set `api_access` to `true`
+on an approved [project robot binding](examples/api-robot.json) or system
+binding to add Harbor REST authentication under `/api/v2.0/`. Both levels
+require `federated_only: true` for API access. System bindings also require
+the mounted `allow_system_robots` switch and explicit `level: system`.
+
+1. Create a dedicated robot and grant the smallest set of Harbor permissions
+   for the task. For the read example below, grant **Read Repository** in
+   project `demo`. API operations such as repository updates and system
+   audit reads require their own permissions. A system robot can exercise
+   its assigned system permissions through the API. It never becomes a
+   human system administrator or an internal service account.
+2. Set the actual robot ID, full name, issuer, keys, subject and audience.
+   Use a dedicated workload audience distinct from the human OIDC client.
+   Mount the policy on all Core replicas. A given API issuer and audience
+   must use a single JWKS URL, signing algorithm and TLS root configuration.
+3. If a live policy is already saved, also update that replacement document
+   to include the new binding and retain the password locks. Review both
+   configurations before restarting Core. A live administrator can enable
+   API authentication only under a trust policy that already has an
+   API-enabled binding in the mounted file. A disabled mounted binding
+   still defines that trust and reserves its audience.
+4. Use the workload's short-lived JWT as a Bearer token or as the Basic
+   password with the exact `wi-` username. The Bearer form requires exactly
+   one matching enabled API binding. Basic selects the named binding and
+   checks every claim. Avoid overlapping bindings. Anyone with a matching
+   JWT can select any matching alias. Usernames are public identifiers.
+
+The following read uses a protected, single-line JWT file. It sends the
+credential through standard input, with shell tracing disabled. Keep TLS
+verification enabled and do not follow redirects.
+
+```bash
+set -euo pipefail
+set +x
+endpoint=https://harbor.example.org/api/v2.0/projects/demo/repositories/app
+jwt=$(cat /run/harbor/token)
+[[ "$jwt" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]
+printf 'Authorization: Bearer %s\n' "$jwt" |
+  curl -q --fail --silent --show-error --header @- "$endpoint"
+unset jwt
+```
+
+Each request uses Harbor's native robot authorization context and reloads
+the account, expiry and permissions. Harbor's read-only mode, CSRF rules
+and endpoint-specific permission checks still apply. No browser session
+or additional bearer credential is issued. Check a permitted read and a
+denied read in a separate private project, then disable the binding and
+repeat the first request. Invalid credentials return HTTP 401. An authenticated
+robot can still receive HTTP 403 for an operation outside its grants.
+
+The registry exchange continues to use Basic authentication. Sending
+a workload Bearer token to the exchange or an extension control endpoint
+does not confer access through a browser cookie. Unrelated Bearer tokens
+on the API can authenticate through Harbor's native OIDC verifier only.
+Public endpoints that bypass authentication, such as the ping endpoint,
+remain public. Existing human sessions without workload credentials are
+unchanged.
+
+To stop API access for a binding, remove `api_access` in the effective
+policy and retain the password lock. To suspend both REST and registry
+access, disable the binding. In-flight requests retain their security
+context. The exchange switch pauses both forms of workload sign-in.
+Before rolling back to cp.9, remove the `api_access` field from mounted
+and saved documents, including false values. Verify registry-only and
+password-lock behavior before reverting Core.
 
 ## Existing robots and upgrades
 
@@ -124,7 +196,8 @@ requires a rollout to add the first trusted issuer.
    `writable` is true. Export the current policy with `GET /api/cp/v1/identity`.
 2. Edit the complete document. Each binding must use the exact issuer,
    JWKS URL, CA bundle, signing algorithm and audience from a single mounted
-   binding. The default algorithm is RS256. Keep `secretless_prefix`,
+   binding. For REST, the matching mounted trust must also allow API access.
+   The default algorithm is RS256. Keep `secretless_prefix`,
    `secretless_system_prefix` and `allow_system_robots` unchanged.
    Administrators can change usernames, subjects, claim restrictions and
    robot assignments, so review each access grant.
@@ -203,10 +276,11 @@ An OAuth access token is unsuitable for this exchange.
 
 ## Trust boundary
 
-* Once enabled, `wi-` Basic usernames are reserved. Only GET
-  `/service/token?service=harbor-registry` accepts them. Recognized failures
-  return 401 before password handlers. Harbor's registry bearer flow is
-  unchanged.
+* Once enabled, `wi-` Basic usernames are reserved. The registry accepts
+  these only on `GET /service/token?service=harbor-registry`. REST requires
+  an explicit opt-in and checks permissions for the requested operation
+  under `/api/v2.0/`. Recognized failures return 401 before password
+  handlers. Harbor's registry bearer flow is unchanged.
 * Set `issuer` and `jwks_url` explicitly to trusted HTTPS URLs. Token contents
   and browser-supplied documents cannot select fetch destinations. Redirects
   are blocked. Limit Core egress to trusted issuer endpoints. Optional
@@ -232,5 +306,6 @@ are tested by the [exchange suite](../../overlay/pkg/workloadidentity/exchange_t
 using a temporary TLS issuer, Harbor's real middleware, access evaluator and
 signer, and simulated robot and project storage.
 The [registry regression](../../integrations/regression/registry/README.md)
-checks [system robot federation](030-system-robots.patch) with a disposable
-Core, PostgreSQL, Redis, Distribution and a local signing issuer.
+checks [system robot federation](030-system-robots.patch) and project and
+system REST grants with a disposable Core, PostgreSQL, Redis, Distribution
+and a local signing issuer.

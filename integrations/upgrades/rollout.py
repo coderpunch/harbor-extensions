@@ -129,10 +129,10 @@ def resources(raw):
     return result
 
 
-def images(deployment):
+def images(deployment, replicas=3):
     spec = deployment["spec"]
     pod = spec["template"]["spec"]
-    require(spec["replicas"] == 3 and spec.get("strategy", {}).get("type", "RollingUpdate") == "RollingUpdate"
+    require(spec["replicas"] == replicas and spec.get("strategy", {}).get("type", "RollingUpdate") == "RollingUpdate"
             and not spec.get("paused") and not pod.get("initContainers"), "Unexpected deployment strategy")
     return [(c["name"], c["image"]) for c in pod["containers"]]
 
@@ -175,11 +175,15 @@ def check_delta(before, after):
     require(after.manifest == expected, "Rendered changes outside the three approved images")
 
 
-def build(args, work):
+def validate_identity(args):
     require(re.fullmatch(DNS_LABEL, args.release) and len(args.release) <= 53
             and re.fullmatch(DNS_LABEL, args.namespace) and args.revision > 0
             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*", args.context)
             and str(uuid.UUID(args.namespace_uid)) == args.namespace_uid, "Invalid deployment identity")
+
+
+def build(args, work):
+    validate_identity(args)
     snapshot(args.chart, work / "harbor.tgz", CHART)
     key = snapshot(HERE.parents[1] / "signing/cosign.pub", work / "cosign.pub", KEY)
     verify = ("--key", key, "--rekor-threshold=0", "--timestamp-threshold=0")
@@ -255,11 +259,15 @@ class Cluster:
         self.owned()
         self.patch_owner(self.owner, "")
 
+    def expected_version(self, revision):
+        return "harbor-1.20.0", "2.16.0"
+
     def latest(self):
         self.owned()
         rows = json.loads(self.helm("history", self.args.release, "--max", "1", "-o", "json"))
-        require(len(rows) == 1 and rows[0]["chart"] == "harbor-1.20.0"
-                and rows[0]["app_version"] == "2.16.0", "Unexpected Helm chart or history")
+        require(len(rows) == 1 and type(rows[0]["revision"]) is int
+                and (rows[0]["chart"], rows[0]["app_version"]) == self.expected_version(rows[0]["revision"]),
+                "Unexpected Helm chart or history")
         return rows[0]["revision"], rows[0]["status"]
 
     def stored(self, revision, expected):
@@ -269,20 +277,25 @@ class Cluster:
         require(resources(self.helm("get", "manifest", *extra)) == expected.manifest,
                 "Stored manifests differ from trusted chart render")
 
+    def deployment(self, name):
+        deployment = json.loads(self.kube("get", "deployment", name, "-o", "json"))
+        metadata = deployment["metadata"]
+        annotations = metadata["annotations"]
+        require(not metadata.get("deletionTimestamp")
+                and annotations["meta.helm.sh/release-name"] == self.args.release
+                and annotations["meta.helm.sh/release-namespace"] == self.args.namespace,
+                "Deployment ownership changed or deletion in progress")
+        return deployment
+
     def healthy(self, site, revision, expected, wait=False):
         require(self.latest() == (revision, "deployed"), "Unexpected deployed revision or status")
         self.stored(revision, expected)
         for name, wanted in expected.deployments.items():
             if wait:
                 self.kube("rollout", "status", "deployment/" + name, "--timeout=180s", timeout=200)
-            deployment = json.loads(self.kube("get", "deployment", name, "-o", "json"))
+            deployment = self.deployment(name)
             state = deployment["status"]
             metadata = deployment["metadata"]
-            annotations = metadata["annotations"]
-            require(not metadata.get("deletionTimestamp")
-                    and annotations["meta.helm.sh/release-name"] == self.args.release
-                    and annotations["meta.helm.sh/release-namespace"] == self.args.namespace,
-                    "Deployment ownership changed or deletion in progress")
             require(images(deployment) == wanted
                     and state["observedGeneration"] == metadata["generation"]
                     and all(state[k] == 3 for k in ("replicas", "updatedReplicas", "availableReplicas",

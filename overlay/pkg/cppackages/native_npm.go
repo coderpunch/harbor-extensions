@@ -6,18 +6,22 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"net/http"
 	"path"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Masterminds/semver/v3"
 	strict "sigs.k8s.io/json"
@@ -39,6 +43,7 @@ type npmDist struct {
 }
 
 type npmManifest struct {
+	Deprecated   string            `json:"deprecated,omitempty"`
 	ID           string            `json:"_id,omitempty"`
 	Name         string            `json:"name"`
 	Version      string            `json:"version"`
@@ -56,6 +61,7 @@ type npmManifest struct {
 }
 
 type npmIndex struct {
+	Revision string                 `json:"_rev,omitempty"`
 	Name     string                 `json:"name"`
 	Tags     map[string]string      `json:"dist-tags"`
 	Versions map[string]npmManifest `json:"versions"`
@@ -83,7 +89,7 @@ func npmValidTag(name string) bool {
 }
 
 func npmValidManifest(m npmManifest) bool {
-	if !npmValidName(m.Name) || !npmValidVersion(m.Version) {
+	if !npmValidName(m.Name) || !npmValidVersion(m.Version) || !npmValidNotice(m.Deprecated) {
 		return false
 	}
 	// Support registry dependencies and dist-tags, never alternate network,
@@ -166,6 +172,7 @@ func npmArchive(data []byte) (npmManifest, bool) {
 		delete(obj, "bin")
 		delete(obj, "dist")
 		delete(obj, "_id")
+		delete(obj, "deprecated") // Managed only through revision-checked metadata updates.
 		body, err := json.Marshal(obj)
 		if err != nil || strict.UnmarshalCaseSensitivePreserveInts(body, &m) != nil {
 			return m, false
@@ -249,11 +256,201 @@ func npmResponse(w http.ResponseWriter, r *http.Request, status int, body []byte
 	return true
 }
 
+// npm reads the current document with ?write=true and returns its _rev
+// when changing a published version. Use the exact stored bytes as the
+// revision so existing documents need no migration.
+func npmRevision(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func npmValidNotice(s string) bool {
+	return len(s) <= 2048 && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func npmPayload(p string) (name, version string, ok bool) {
+	name, filename, found := strings.Cut(p, "/-/")
+	if !found || !npmValidName(name) {
+		return "", "", false
+	}
+	v, prefix := strings.CutPrefix(filename, path.Base(name)+"-")
+	v, suffix := strings.CutSuffix(v, ".tgz")
+	return name, v, prefix && suffix && npmValidVersion(v)
+}
+
+// npm exposes dist-tags under a reserved prefix. Only carve out the
+// documented package paths. Account, token and owner routes stay blocked.
+func npmTagPath(p, method string) (name, tag string, ok bool) {
+	tail, ok := strings.CutPrefix(p, "-/package/")
+	if !ok {
+		return "", "", false
+	}
+	name, suffix, _ := strings.Cut(tail, "/")
+	if strings.HasPrefix(name, "@") {
+		var pkg string
+		pkg, suffix, _ = strings.Cut(suffix, "/")
+		name += "/" + pkg
+	}
+	if !npmValidName(name) {
+		return "", "", false
+	}
+	switch method {
+	case http.MethodGet, http.MethodHead:
+		return name, "", suffix == "dist-tags"
+	case http.MethodPut, http.MethodDelete:
+		tag, ok = strings.CutPrefix(suffix, "dist-tags/")
+		return name, tag, ok && npmValidTag(tag)
+	}
+	return "", "", false
+}
+
+func npmTagRoute(p, method string) bool {
+	_, _, ok := npmTagPath(p, method)
+	return ok
+}
+
+func npmSetTag(idx *npmIndex, tag string, r *http.Request) int {
+	if r.Method == http.MethodDelete {
+		if r.ContentLength != 0 {
+			return 400
+		}
+		if _, exists := idx.Tags[tag]; !exists {
+			return 404
+		}
+		delete(idx.Tags, tag)
+		return 200
+	}
+	// npm tags cannot also be valid SemVer ranges, e.g. v1 or x.
+	if _, err := semver.NewConstraint(tag); err == nil {
+		return 400
+	}
+	if r.ContentLength > 1024 {
+		return 413
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1025))
+	var version string
+	if err != nil || len(raw) > 1024 || json.Unmarshal(raw, &version) != nil || !npmValidVersion(version) {
+		return 400
+	}
+	if _, exists := idx.Versions[version]; !exists {
+		return 404
+	}
+	idx.Tags[tag] = version
+	return 200
+}
+
+// An unpublish PUT removes a version, so ordinary publisher permission
+// must never be enough. DELETE also requires repository delete permission.
+func npmChange(p, method string) (publish, remove bool) {
+	target, rev, found := strings.Cut(p, "/-rev/")
+	if !found || len(rev) != 2*sha256.Size {
+		return false, false
+	}
+	if _, err := hex.DecodeString(rev); err != nil {
+		return false, false
+	}
+	if npmValidName(target) {
+		return method == http.MethodPut, method == http.MethodPut || method == http.MethodDelete
+	}
+	_, _, payload := npmPayload(target)
+	return false, payload && method == http.MethodDelete
+}
+
+// Accept the npm CLI's exact single-version removal or a deprecation
+// change. Never adopt a client-supplied URL, dependency or package digest.
+func npmEdit(idx *npmIndex, body []byte, revision, baseURL string, remove bool) int {
+	var proposed npmIndex
+	if issues, err := strict.UnmarshalStrict(body, &proposed); err != nil || len(issues) > 0 ||
+		proposed.Name != idx.Name || proposed.Revision == "" || len(proposed.Versions) == 0 ||
+		proposed.Tags == nil || !reflect.DeepEqual(idx.Time, proposed.Time) {
+		return 400
+	}
+	if proposed.Revision != revision {
+		return 409
+	}
+	var removed string
+	for version, m := range idx.Versions {
+		next, ok := proposed.Versions[version]
+		if !ok {
+			if !remove || removed != "" {
+				return 400
+			}
+			removed = version
+			continue
+		}
+		if !remove {
+			if !npmValidNotice(next.Deprecated) {
+				return 400
+			}
+			m.Deprecated = next.Deprecated
+			idx.Versions[version] = m
+		}
+		m.Dist.Tarball = baseURL + npmTarball(idx.Name, version)
+		if !reflect.DeepEqual(m, next) {
+			return 400
+		}
+	}
+	if remove {
+		if removed == "" {
+			return 400
+		}
+		delete(idx.Versions, removed)
+		for tag, version := range idx.Tags {
+			if version != removed {
+				continue
+			}
+			delete(idx.Tags, tag)
+			if tag == "latest" {
+				// npm moves latest to the highest remaining SemVer.
+				selected := proposed.Tags[tag]
+				if _, ok := idx.Versions[selected]; !ok {
+					return 400
+				}
+				want, _ := semver.StrictNewVersion(selected)
+				for v := range idx.Versions {
+					candidate, _ := semver.StrictNewVersion(v)
+					if candidate.GreaterThan(want) {
+						return 400
+					}
+				}
+				idx.Tags[tag] = selected
+			}
+		}
+	}
+	if len(idx.Versions) != len(proposed.Versions) || !reflect.DeepEqual(idx.Tags, proposed.Tags) {
+		return 400
+	}
+	return 200
+}
+
 func serveNPM(w http.ResponseWriter, r *http.Request, name, baseURL string, store packageStore) bool {
+	return serveNPMWithChanges(w, r, name, baseURL, store, false)
+}
+
+func serveNPMWithChanges(w http.ResponseWriter, r *http.Request, name, baseURL string, store packageStore, allowChanges bool) bool {
 	fail := func(status int) bool {
 		return npmResponse(w, r, status, []byte(`{"error":"`+http.StatusText(status)+`"}`))
 	}
-	write := r.Method == http.MethodPut
+	write := r.Method == http.MethodPut || r.Method == http.MethodDelete
+	_, remove := npmChange(name, r.Method)
+	tagName, distTag, tags := npmTagPath(name, r.Method)
+	if tags {
+		name = tagName
+	}
+	if (remove || tags) && !allowChanges || r.Method == http.MethodDelete && !remove && !tags {
+		return fail(405)
+	}
+	var revision string
+	if remove {
+		name, revision, _ = strings.Cut(name, "/-rev/")
+	}
+	parent, payloadVersion, payload := npmPayload(name)
+	if payload {
+		if write && !remove {
+			return fail(400)
+		}
+		name = parent
+	}
 	var selector string
 	if !npmValidName(name) {
 		if write {
@@ -275,10 +472,14 @@ func serveNPM(w http.ResponseWriter, r *http.Request, name, baseURL string, stor
 	raw, err := store.Load(ctx, key, npmIndexLimit)
 	idx := npmIndex{Name: name, Tags: map[string]string{}, Versions: map[string]npmManifest{}, Time: map[string]string{}}
 	if errors.Is(err, errMissing) {
+		if remove || payload || tags {
+			return fail(404)
+		}
 		if !write {
 			return false
 		}
-	} else if err != nil || json.Unmarshal(raw, &idx) != nil || idx.Name != name || idx.Versions == nil || idx.Tags == nil || idx.Time == nil {
+	} else if err != nil || json.Unmarshal(raw, &idx) != nil || idx.Name != name || idx.Revision != "" ||
+		idx.Versions == nil || idx.Tags == nil || idx.Time == nil {
 		return fail(502)
 	}
 	for tag, v := range idx.Tags {
@@ -289,7 +490,7 @@ func serveNPM(w http.ResponseWriter, r *http.Request, name, baseURL string, stor
 	for v, m := range idx.Versions {
 		hash, err := base64.StdEncoding.Strict().DecodeString(strings.TrimPrefix(m.Dist.Integrity, "sha512-"))
 		if err != nil || len(hash) != sha512.Size || !strings.HasPrefix(m.Dist.Integrity, "sha512-") ||
-			m.Name != name || m.Version != v || m.ID != name+"@"+v || !npmValidManifest(m) {
+			m.Name != name || m.Version != v || idx.Time[v] == "" || m.ID != name+"@"+v || !npmValidManifest(m) {
 			return fail(502)
 		}
 		if write {
@@ -299,9 +500,39 @@ func serveNPM(w http.ResponseWriter, r *http.Request, name, baseURL string, stor
 		}
 		idx.Versions[v] = m
 	}
+	// Never serve a withdrawn tarball, even after the operator turns
+	// changes off again. Keep the immutable OCI payload for retention.
+	if remove && revision != npmRevision(raw) {
+		return fail(409)
+	}
+	if payload {
+		_, active := idx.Versions[payloadVersion]
+		if !write {
+			if active {
+				return false // Native store handles GET, HEAD and byte ranges.
+			}
+			return fail(404)
+		}
+		// npm sends a final DELETE for a tarball after replacing metadata.
+		if active || r.ContentLength != 0 {
+			return fail(409)
+		}
+		if _, known := idx.Time[payloadVersion]; !known {
+			return fail(404)
+		}
+		return npmResponse(w, r, 200, []byte(`{"ok":true}`))
+	}
 	if !write {
+		if len(idx.Versions) == 0 {
+			return fail(404)
+		}
+		if allowChanges {
+			idx.Revision = npmRevision(raw)
+		}
 		var response any = idx
-		if selector != "" {
+		if tags {
+			response = idx.Tags
+		} else if selector != "" {
 			if v, ok := idx.Tags[selector]; ok {
 				selector = v
 			}
@@ -317,6 +548,25 @@ func serveNPM(w http.ResponseWriter, r *http.Request, name, baseURL string, stor
 		}
 		return npmResponse(w, r, 200, b)
 	}
+	save := func() bool {
+		out, err := json.Marshal(idx)
+		if err != nil || len(out) > npmIndexLimit {
+			return fail(507)
+		}
+		if err := store.Save(ctx, key, out, true); err != nil {
+			return fail(502)
+		}
+		return npmResponse(w, r, 200, []byte(`{"ok":true}`))
+	}
+	if tags {
+		if len(idx.Versions) == 0 {
+			return fail(404)
+		}
+		if status := npmSetTag(&idx, distTag, r); status != 200 {
+			return fail(status)
+		}
+		return save()
+	}
 	if r.ContentLength > npmBodyLimit {
 		return fail(413)
 	}
@@ -327,9 +577,34 @@ func serveNPM(w http.ResponseWriter, r *http.Request, name, baseURL string, stor
 	if len(b) > npmBodyLimit {
 		return fail(413)
 	}
+	if allowChanges {
+		var marker struct {
+			Revision string `json:"_rev"`
+		}
+		if remove || json.Unmarshal(b, &marker) == nil && marker.Revision != "" {
+			if len(idx.Versions) == 0 {
+				return fail(404)
+			}
+			if r.Method == http.MethodDelete {
+				if len(b) != 0 {
+					return fail(400)
+				}
+				clear(idx.Versions)
+				clear(idx.Tags)
+			} else if status := npmEdit(&idx, b, npmRevision(raw), baseURL, remove); status != 200 {
+				return fail(status)
+			}
+			return save()
+		}
+	}
 	m, tag, data, ok := npmParse(name, b)
 	if !ok {
 		return fail(400)
+	}
+	// Publication timestamps also reserve withdrawn versions. A logical
+	// unpublish never permits that version to be rebound to new bytes.
+	if _, exists := idx.Time[m.Version]; exists {
+		return fail(409)
 	}
 	if _, exists := idx.Versions[m.Version]; exists {
 		return fail(409)

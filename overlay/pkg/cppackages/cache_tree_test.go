@@ -144,7 +144,7 @@ func TestCacheGoClient(t *testing.T) {
 			stop()
 		}
 		got := runTreeClient(t, "go", []string{"mod", "download", "-json", "example.org/fixture@v1.2.3"},
-			[]string{"GOPROXY=" + root, "GOENV=off", "GOTOOLCHAIN=local", "GOSUMDB=off", "GOAUTH=off"})
+			[]string{"GOPROXY=" + root, "GOENV=off", "GOTOOLCHAIN=local", "GONOSUMDB=example.org/fixture", "GOAUTH=off"})
 		require.Contains(t, got, `"Sum": "h1:`)
 		require.EqualValues(t, 1, downloads.Load())
 	}

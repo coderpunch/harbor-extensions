@@ -55,3 +55,25 @@ func extensions(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// packageAlias recognizes the native package URL before any path-specific
+// authentication or transaction checks. Preserve single-encoded npm scopes,
+// module escapes, the original query and the request body without redirects.
+func packageAlias(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/pkg/") {
+			if !strings.HasPrefix(r.URL.EscapedPath(), "/pkg/") {
+				http.NotFound(w, r)
+				return
+			}
+			const base = "/api/cp/v1"
+			r = r.Clone(r.Context())
+			r.URL.Path = base + r.URL.Path
+			if r.URL.RawPath != "" {
+				r.URL.RawPath = base + r.URL.RawPath
+			}
+			r.RequestURI = r.URL.RequestURI()
+		}
+		next.ServeHTTP(w, r)
+	})
+}

@@ -1,0 +1,15 @@
+{
+  "source": {
+    "core": "sha256:f7c0ad9b8bae40d4a6460e80be88b6c7d624eebdfbb5690b5b7ae13b4c1bd862",
+    "exporter": "sha256:d1fa474567b6b1efb5325570f523de457efec4d2ba871691c2982835f76b87ac",
+    "jobservice": "sha256:aafa49237fef5ce8be2990caf7dcd4c9ff8d921d77c129bd36e4a5c510868a7c",
+    "portal": "sha256:2c05137a69a8f1cd51ce238b81f70d774396ff3a92494351857ced142d03253d",
+    "registry": "sha256:6f9670a13d7f0ba2f896c571543343c1fcd9a36f585e30fe0f8c4edc9a0f8aa9",
+    "registryctl": "sha256:e3c64071cf72f47566f27a16d8a57c6a71ec710e72ba9190168d24103eb57925"
+  },
+  "target": {
+    "exporter": "sha256:e3445a81c0a13a18f8b9a73ff11f0e83ab7e08474f7cac80b419abef4e782f4d",
+    "registry": "sha256:e345b0283d520a567c2fdaf91497d8928e0453f2880c14541e13330e6ba16c9a",
+    "registryctl": "sha256:6763c946ced0434b3c98f051003a25ed38724c8187a46a3917e1ded6826d3c12"
+  }
+}

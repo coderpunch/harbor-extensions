@@ -114,7 +114,7 @@ func ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, view)
 	case errForbidden:
 		fail(w, 403, err.Error())
-	case errConflict, errProject, errAccount, errUsage, errDrift:
+	case errConflict, errProject, errAccount, errUsage, errDrift, errPolicy:
 		fail(w, 409, err.Error())
 	default:
 		if errors.Is(err, context.Canceled) {

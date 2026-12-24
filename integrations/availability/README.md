@@ -494,20 +494,50 @@ including a matching Core executable, migrations, PostgreSQL, Redis,
 Distribution, BIND and GnuPG. Use only disposable local binaries and generated data.
 
 ```bash
-python3 -B drill.py --core "$CORE" --migrations "$MIGRATIONS"
+work=$(mktemp -d)
+python3 -I -B drill.py --core "$CORE" --migrations "$MIGRATIONS" \
+  --report "$work/recovery.json"
+cat "$work/recovery.json"
 ```
 
-This runs two independent Core and registry processes with a pushed
-OCI image, authenticated read-only probes, signed BIND promotion and
-rollback, anonymous TLS health and token challenges. The combined trial
-then captures the fenced Core's actual database, registry and sample
-configuration. It encrypts the archive with a disposable key, restores
-to a third socket-only PostgreSQL cluster and checks the receipt.
-The fixture maps
-test zone names to loopback ports and uses separate generated local
-certificates. It substitutes the absent Portal, registryctl and
-Jobservice health endpoints. Staging must cover real ingress, public
-DNS propagation, multi-node behavior, replication and object storage.
+The [drill](drill.py) uses synthetic accounts, a private project and a
+random 64 KiB payload. It runs these checks in order.
+
+1. Push the same image to two independent local sites. Check parity and
+   authenticated write fences, promote and roll back with signed BIND
+   changes, and verify TLS health and registry token challenges.
+2. Capture the fenced site's database, registry, sample configuration,
+   encryption key and token signing key in a GnuPG archive. Shut down both
+   original sites and remove their directories **before** restoring.
+3. Flip one byte of a copy. Confirm the restore refuses that copy without
+   creating the destination or issuing a receipt. Restore the original
+   into a new PostgreSQL cluster through a private socket. Check the
+   receipt, database and files. Remove the role's database creation grant.
+4. Start new Core, Redis and Distribution processes using the recovered
+   database, objects and keys. The DB connection uses loopback TLS. Fresh
+   listener configuration and internal credentials replace disposable
+   endpoints. Check the write fence and private project settings. Verify
+   freshly issued grants with the original signing public key. A robot with
+   pull-only rights must retrieve the original manifest by tag and digest
+   and match both blob lengths and hashes. Anonymous clients and an
+   authenticated non-member must each be denied manifest and layer reads.
+
+The optional `--report` requires an absolute path that does not yet exist.
+The drill emits aggregate JSON after successful teardown. `seconds` includes
+`dnsRoundTrip`, `capture`, `restore`, `bootAndVerify` and `total`.
+`recoveryToVerifiedPull` measures the time from target database setup
+through the verified image pull, including the negative archive check.
+`archiveBytes` measures encrypted storage. `verifiedImageBytes` counts the
+manifest once plus its referenced blobs. Check `deniedReads` and
+`verifiedBlobs` for completed verification counts. A failed run exits
+nonzero and cannot supply a successful result.
+
+The test zone maps to loopback ports with per-run certificates. Only the
+health endpoints for absent Portal, registryctl and Jobservice components
+use stand-ins. The test populates both regions separately. Measure
+replication lag, public DNS propagation, real ingress, multi-node behavior,
+object storage and production-sized recovery times in staging before
+setting site recovery objectives.
 
 ## Maintenance, failover and recovery
 

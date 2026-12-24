@@ -26,6 +26,17 @@ valid password and secret refresh, and revocation on the next exchange after
 permission changes, disablement or deletion. The issuer uses only loopback
 and a new in-memory signing key for each run.
 
+The same issuer exercises [REST API federation](../../../features/workload-identity/README.md)
+using a system robot and a read-only project robot. Before the binding opts
+in, registry credentials must fail on a private repository API request.
+Once enabled, Basic and Bearer authentication must honor native permissions.
+The trial updates a repository description, verifies the result independently
+and checks authorization on a system audit endpoint and across projects.
+It rejects expired tokens and incorrect audience, subject or pipeline claims.
+With an active administrator cookie, explicit workload credentials must
+still use only their own permissions. Reusing the original tokens verifies
+live pause, resume, revocation and changes to robot permissions.
+
 The performance check times 20 warm pulls through the local TLS frontend.
 Each pull includes a tag lookup and verification of the configuration and
 layer containing 64 KiB of random data. Authentication is outside the timed

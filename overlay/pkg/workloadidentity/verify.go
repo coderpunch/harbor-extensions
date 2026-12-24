@@ -38,6 +38,7 @@ type binding struct {
 	CABundle         string            `json:"ca_bundle,omitempty"`
 	Disabled         bool              `json:"disabled,omitempty"`
 	FederatedOnly    bool              `json:"federated_only,omitempty"`
+	APIAccess        bool              `json:"api_access,omitempty"`
 	Level            string            `json:"level,omitempty"`
 	RobotID          int64             `json:"robot_id"`
 	RobotName        string            `json:"robot_name"`
@@ -67,6 +68,8 @@ type Verifier struct {
 	blockedByID   map[int64]bool
 	locked        map[robotIdentity]bool
 	trusted       map[issuerTrust]binding
+	apiTrust      map[apiAudience]issuerTrust
+	apiBindings   map[apiPrincipal][]binding
 	overrides     overrideCache
 }
 
@@ -145,6 +148,13 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 		locked:        make(map[robotIdentity]bool),
 		trusted:       make(map[issuerTrust]binding),
 		blockedByName: make(map[string]bool),
+		apiTrust:      make(map[apiAudience]issuerTrust),
+		apiBindings:   make(map[apiPrincipal][]binding),
+	}
+	if base != nil {
+		// Continue reserving disabled or removed workload audiences. Their
+		// credentials must never be retried as human sign-ins.
+		v.apiTrust = base.apiTrust
 	}
 	// Key caches are isolated by trust roots and permitted algorithm.
 	type trust struct{ url, ca, algorithm string }
@@ -199,6 +209,20 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 			})
 
 			v.trusted[b.trust()] = b
+		}
+		if b.APIAccess {
+			if !b.FederatedOnly {
+				return nil, fmt.Errorf("binding %d requires federated_only for api_access", i+1)
+			}
+			pair := apiAudience{b.Issuer, b.Audience}
+			if trust, mounted := v.apiTrust[pair]; (base != nil && !mounted) || (mounted && trust != b.trust()) {
+				return nil, fmt.Errorf("binding %d requires one mounted API trust policy per issuer and audience", i+1)
+			}
+			if base == nil {
+				v.apiTrust[pair] = b.trust()
+			}
+			id := apiPrincipal{pair, b.Subject}
+			v.apiBindings[id] = append(v.apiBindings[id], b)
 		}
 		v.bindings[b.Username] = b
 		if b.FederatedOnly {
@@ -261,11 +285,18 @@ func (v *Verifier) Verify(ctx context.Context, username, rawJWT string) (Target,
 			return Target{}, false
 		}
 	}
+	if !b.matchesClaims(claims) {
+		return Target{}, false
+	}
+	return Target{ID: b.RobotID, System: b.Level == "system", Name: b.RobotName, Expiry: token.Expiry}, true
+}
+
+func (b binding) matchesClaims(claims map[string]json.RawMessage) bool {
 	for name, expected := range b.Claims {
 		var value string
 		if json.Unmarshal(claims[name], &value) != nil || value != expected {
-			return Target{}, false
+			return false
 		}
 	}
-	return Target{ID: b.RobotID, System: b.Level == "system", Name: b.RobotName, Expiry: token.Expiry}, true
+	return true
 }

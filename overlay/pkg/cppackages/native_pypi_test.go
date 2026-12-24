@@ -139,6 +139,25 @@ func TestPyPI(t *testing.T) {
 	require.Equal(t, base+"packages/demo-pkg/"+pypiTestWheel, response.Files[0].URL)
 	require.Equal(t, ">=3", response.Files[0].RequiresPython)
 	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(wheel)), response.Files[0].Hashes["sha256"])
+	// Legacy HTML clients can discover the project and verify each file.
+	for _, media := range []string{"text/html", pypiHTML} {
+		for _, path := range []string{"simple/", "simple/Demo__Pkg/"} {
+			r := httptest.NewRequest("GET", base+path, nil)
+			r.Header.Set("Accept", media)
+			w := httptest.NewRecorder()
+			require.True(t, servePyPI(w, r, path, base, store))
+			require.Equal(t, 200, w.Code)
+			require.Equal(t, media, w.Header().Get("Content-Type"))
+			require.Contains(t, w.Header().Values("Vary"), "Accept")
+			if path == "simple/" {
+				require.Contains(t, w.Body.String(), `<a href="`+base+`simple/demo-pkg/">demo-pkg</a>`)
+				continue
+			}
+			pkg, err := parsePyPIHTML("demo-pkg", w.Body.Bytes())
+			require.NoError(t, err)
+			require.Equal(t, response.Files, pkg.Files)
+		}
+	}
 	require.Empty(t, get("HEAD", "simple/demo-pkg/").Body.String())
 	require.False(t, servePyPI(httptest.NewRecorder(), httptest.NewRequest("GET", base, nil), "packages/demo-pkg/"+pypiTestWheel, base, store))
 }

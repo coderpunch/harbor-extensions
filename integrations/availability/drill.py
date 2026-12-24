@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Loopback end-to-end regional failover with two real Core processes and temporary DNS."""
-from contextlib import ExitStack
-from dataclasses import replace
+"""Test regional failover and a cold restore of an isolated Harbor on loopback."""
+import argparse
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
+import shutil
 import ssl
 import sys
 import tempfile
@@ -20,6 +22,22 @@ from test_dns import exercise, primary
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "regression/availability"))
 from check import LocalSite, auxiliary_health, harness, push, registry
+from fixture import digest, request, token
+from switchover import status
+
+REPO = "private/app"
+WEST = "west.example.test"
+
+
+@dataclass(frozen=True, repr=False)
+class Original:
+    """Compare against the source even after its directory has been removed."""
+    admin: str
+    reader: tuple[str, str]
+    outsider: tuple[str, str]
+    signing_public_key: object
+    manifest: bytes
+    config_digest: str
 
 
 class Region(LocalSite):
@@ -42,25 +60,17 @@ class Region(LocalSite):
         return self.adapt(path, super().__call__(path, *args))
 
 
-def recovery(site, source, ca):
-    # Source is a disposable Core fixture. Restore to a third, socket-only
-    # PostgreSQL cluster with a separate, unprivileged database role.
-    with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder)
-        keys = root / "keys"
-        pg = root / "pg"
-        for name in ("keys", "scratch", "output"):
-            (root / name).mkdir(mode=0o700)
-        env = dict(PATH=os.environ["PATH"], HOME=folder, GNUPGHOME=str(keys), LC_ALL="C")
-        if "LD_LIBRARY_PATH" in os.environ:
-            env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+@contextmanager
+def phase(durations, name):
+    start = time.monotonic()
+    yield
+    durations[name] = round(time.monotonic() - start, 3)
 
-        def run(*cmd):
-            harness.run(*cmd, env=env, cwd=root)
 
-        port = int((source / "postgres/postmaster.pid").read_text().splitlines()[3])
-        secret = (source / "pg-secret").read_text().strip()
-        service = harness.local_file(root / "services", f"""
+def capture(site, source, ca, root, env):
+    port = int((source / "postgres/postmaster.pid").read_text().splitlines()[3])
+    secret = (source / "pg-secret").read_text().strip()
+    service = harness.local_file(source / "capture.ini", f"""
 [capture]
 host=127.0.0.1
 port={port}
@@ -68,80 +78,255 @@ user=postgres
 password={secret}
 sslmode=verify-full
 sslrootcert={ca}
-[drill]
-host={root}
-user=trial_owner
 """)
-        capture = dict(source=site.host, revision="7", scratch=str(root / "scratch"),
-                       postgres=dict(serviceFile=str(service), service="capture", database="postgres"),
-                       registry=str(source / "data/docker/registry/v2"), configuration=str(source / "conf"),
-                       recipient=str(root / "public.gpg"), output=str(root / "output"))
-        restore = dict(source=site.host, revision="7", scratch=capture["scratch"], keyring=str(keys),
-                       postgres=dict(serviceFile=str(service), service="drill", database="recovered"),
-                       target=str(root / "restored"))
-        run("initdb", "-D", pg, "--no-locale", "--encoding=UTF8", "-U", "drill",
-            "--auth-host=reject", "--auth-local=trust")
-        run("pg_ctl", "-D", pg, "-l", root / "postgres.log", "-o", f"-h '' -k {root}", "-w", "start")
-        try:
-            run("psql", "-Xw", "-h", root, "-U", "drill", "-d", "postgres", "-v", "ON_ERROR_STOP=1",
-                "-c", "CREATE ROLE trial_owner NOSUPERUSER CREATEDB LOGIN")
-            run("gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-gen-key",
-                "Drill <fixture@example.invalid>", "rsa2048", "encr", "1d")
-            run("gpg", "--batch", "--output", capture["recipient"], "--export")
-            with tempfile.TemporaryDirectory(dir=capture["scratch"]) as work, \
-                    patch.dict(os.environ, {**env, "HARBOR_USER": "admin",
-                                           "HARBOR_PASSWORD_FILE": str(source / "admin")}, clear=True), \
-                    patch("backup.Site", return_value=site):
-                # Only translate endpoint and trust root. Use real Harbor
-                # preflight, read-only probes, database and registry bytes.
-                data = backup.create(capture, backup.validate(capture, True), Path(work))
-            receipt = root / "receipt.json"
-            with tempfile.TemporaryDirectory(dir=capture["scratch"]) as work:
-                outcome = backup.recover(restore, backup.validate(restore, False), Path(work),
-                                         data["archive"], data["sha256"], receipt)
-            harness.check(json.loads(receipt.read_text()) == outcome, "Recovery receipt mismatch")
-            harness.check((root / "restored/configuration/app.conf").read_bytes() ==
-                          (source / "conf/app.conf").read_bytes(), "Configuration mismatch")
-            print("PASS real fenced Core capture, encrypted dump, blobs and fresh database restore")
-        finally:
-            run("pg_ctl", "-D", pg, "-m", "fast", "-w", "stop")
-            run("gpgconf", "--homedir", keys, "--kill", "gpg-agent")
+    # These per-run secrets are generated by the loopback fixture. Exercise
+    # recovery of both the Core encryption key and the registry token signer.
+    for name in ("key", "private_key.pem"):
+        shutil.copy(source / name, source / "conf" / name)
+    config = dict(source=site.host, revision="7", scratch=str(root / "scratch"),
+                  postgres=dict(serviceFile=str(service), service="capture", database="postgres"),
+                  registry=str(source / "data/docker/registry/v2"), configuration=str(source / "conf"),
+                  recipient=str(root / "public.gpg"), output=str(root / "output"))
+    with tempfile.TemporaryDirectory(dir=config["scratch"]) as work, \
+            patch.dict(os.environ, {**env, "HARBOR_USER": "admin",
+                                   "HARBOR_PASSWORD_FILE": str(source / "admin")}, clear=True), \
+            patch("backup.Site", return_value=site):
+        # Only translate the endpoint and trust root. Use actual Harbor
+        # preflight, read-only probes, database and registry bytes.
+        return backup.create(config, backup.validate(config, True), Path(work))
 
 
-def main():
-    args = harness.arguments()
-    with auxiliary_health() as health, primary() as route, ExitStack() as stack:
+def create_accounts(origin, admin):
+    def create(path, data):
+        harness.session.cookies.clear()
+        return harness.call(harness.session, "POST", origin + "/api/v2.0/" + path, 201,
+                            auth=("admin", admin), json=data,
+                            headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"})
+
+    robot = create("robots", {
+        "name": "reader", "duration": 1, "level": "project",
+        "permissions": [{"kind": "project", "namespace": "private",
+                         "access": [{"resource": "repository", "action": "pull"}]}],
+    }).json()
+    outsider = ("outsider", harness.random_value() + "1Ab!")
+    create("users", {"username": outsider[0], "password": outsider[1],
+                     "email": "outside@example.test", "realname": "Unrelated account"})
+    harness.session.cookies.clear()
+    return (robot["name"], robot["secret"]), outsider
+
+
+def regional_trial(args, root, env, health, durations):
+    # Every source process and its files disappear before recovery starts.
+    with primary() as route, ExitStack() as stack:
         sites = {}
         pins = {}
-        sources = {}
-        for name in ("east.example.test", "west.example.test"):
-            work, env, ca, key = stack.enter_context(harness.fixture())
+        payload = os.urandom(65536)
+        for name in ("east.example.test", WEST):
+            source, site_env, ca, key = stack.enter_context(harness.fixture())
             pins[name] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest()
-            root = work / name
-            root.mkdir(mode=0o700)
-            origin, admin, _ = stack.enter_context(registry(
-                root, args, env, ca, key, PORTAL_URL=health, JOBSERVICE_URL=health,
+            origin, admin, public_key = stack.enter_context(registry(
+                source, args, site_env, ca, key, PORTAL_URL=health, JOBSERVICE_URL=health,
                 REGISTRY_CONTROLLER_URL=health))
-            site = Region(name, origin, harness.local_file(root / "admin", admin), ca)
+            site = Region(name, origin, harness.local_file(source / "admin", admin), ca)
             site("/projects", "POST", {"project_name": "private", "metadata": {"public": "false"}})
-            push(origin, admin, repo="private/app", tag="latest")
+            manifest = push(origin, admin, repo=REPO, tag="latest", payload=payload)
             sites[name] = site
-            sources[name] = root, ca
+
+            if name == WEST:
+                # Only the west site gets these accounts. A read cannot pass
+                # accidentally against the other copy of the same content.
+                reader, outsider = create_accounts(origin, admin)
+                original = Original(admin, reader, outsider, public_key, manifest,
+                                    digest((source / "conf/app.conf").read_bytes()))
+                storage, certificate = source, ca
 
         route = replace(route, certificates=pins)
 
         def probe(alias, path):
             harness.check(alias == route.alias, "Unexpected alias")
-            site = sites[route.current()]
-            return public_probe(site.connect(), alias, path)
+            return public_probe(sites[route.current()].connect(), alias, path)
 
         deadline = time.monotonic() + 35
         while not all(s("/health")["status"] == "healthy" for s in sites.values()):
             harness.check(time.monotonic() < deadline, "Disposable sites did not become healthy")
             time.sleep(0.4)
-        exercise(sites.values(), route, probe)
+        with phase(durations, "dnsRoundTrip"):
+            exercise(sites.values(), route, probe)
         print("PASS signed DNS promotion, rollback, anonymous TLS health and Core identity")
-        recovery(sites["west.example.test"], *sources["west.example.test"])
+        with phase(durations, "capture"):
+            data = capture(sites[WEST], storage, certificate, root, env)
+        return data, original
+
+
+@contextmanager
+def database(root, env, ca, key):
+    # Restore through a private Unix socket. The restarted Harbor requires
+    # TCP, restricted to the target database, loopback TLS and a fresh role.
+    def run(*cmd):
+        harness.run(*cmd, env=env, cwd=root)
+
+    pg = root / "pg"
+    port, password = harness.port(), harness.random_value()
+    run("initdb", "-D", pg, "--no-locale", "--encoding=UTF8", "-U", "drill",
+        "--auth-host=reject", "--auth-local=trust")
+    harness.local_file(pg / "pg_hba.conf", "local all all trust\n"
+                       "hostssl recovered trial_owner 127.0.0.1/32 scram-sha-256\n")
+    harness.local_file(pg / "postgresql.auto.conf",
+                       f"listen_addresses = '127.0.0.1'\nport = {port}\nunix_socket_directories = '{root}'\n"
+                       f"ssl = on\nssl_cert_file = '{ca}'\nssl_key_file = '{key}'\n"
+                       "password_encryption = 'scram-sha-256'\nshared_buffers = '16MB'\njit = off\n")
+    run("pg_ctl", "-D", pg, "-l", root / "postgres.log", "-w", "start")
+    try:
+        harness.loopback_only(int((pg / "postmaster.pid").read_text().splitlines()[0]), "Recovery database")
+        role = harness.local_file(root / "role.sql",
+                                  f"CREATE ROLE trial_owner NOSUPERUSER CREATEDB LOGIN PASSWORD '{password}';")
+        run("psql", "-Xw", "-h", root, "-p", str(port), "-U", "drill", "-d", "postgres",
+            "-v", "ON_ERROR_STOP=1", "-f", role)
+        role.unlink()
+        yield port, password
+    finally:
+        run("pg_ctl", "-D", pg, "-m", "fast", "-w", "stop")
+
+
+def restore(root, data, port):
+    service = harness.local_file(root / "restore.ini", f"[drill]\nhost={root}\nport={port}\nuser=trial_owner\n")
+    target = root / "restored"
+    config = dict(source=WEST, revision="7", scratch=str(root / "scratch"),
+                  keyring=str(root / "keys"), target=str(target),
+                  postgres=dict(serviceFile=str(service), service="drill", database="recovered"))
+    paths = backup.validate(config, False)
+    receipt = root / "receipt.json"
+
+    def recover(archive):
+        with tempfile.TemporaryDirectory(dir=config["scratch"]) as work:
+            return backup.recover(config, paths, Path(work), archive, data["sha256"], receipt)
+
+    corrupt = root / "tampered.gpg"
+    shutil.copy(data["archive"], corrupt)
+    with corrupt.open("r+b") as stream:
+        byte = stream.read(1)[0]
+        stream.seek(0)
+        stream.write(bytes([byte ^ 1]))
+    try:
+        recover(corrupt)
+    except backup.Refused as exc:
+        harness.check(str(exc) == "Ciphertext checksum mismatch" and not receipt.exists()
+                      and not target.exists(), "Rejected backup left recovery output")
+    else:
+        raise RuntimeError("Changed archive was accepted")
+    print("PASS altered ciphertext rejected before creating recovery output")
+    outcome = recover(data["archive"])
+    harness.check(json.loads(receipt.read_text()) == outcome, "Recovery receipt mismatch")
+    return target
+
+
+def verify_access(origin, expected, ca, work):
+    site = LocalSite(origin, harness.local_file(work / "admin", expected.admin), ca)
+    harness.check(status(site), "Recovered site opened for writes")
+    site.probe()
+    harness.check(site("/projects/private")["metadata"]["public"] == "false", "Project became public")
+    tag = REPO + "/manifests/latest"
+    manifest = expected.manifest
+    metadata = json.loads(manifest)
+    blobs = [metadata["config"], *metadata["layers"]]
+    # Verify the recovered issuer key and permission boundaries using
+    # newly minted tokens, no cookies or session data from the originals.
+    denied = 0
+    for credentials in (None, expected.outsider):
+        harness.session.cookies.clear()
+        if credentials:
+            harness.entitlement(origin, expected.signing_public_key, credentials, "private", set())
+        grant = token(origin, credentials, REPO)
+        for reference in (tag, REPO + "/blobs/" + blobs[-1]["digest"]):
+            request(origin, grant, "GET", reference, 401)
+            denied += 1
+    harness.session.cookies.clear()
+    harness.entitlement(origin, expected.signing_public_key, expected.reader, "private", {"pull"})
+    grant = token(origin, expected.reader, REPO)
+    for reference in (tag, REPO + "/manifests/" + digest(manifest)):
+        result = request(origin, grant, "GET", reference)
+        harness.check(result.content == manifest, "Recovered manifest bytes changed")
+    for item in blobs:
+        raw = request(origin, grant, "GET", REPO + "/blobs/" + item["digest"]).content
+        harness.check(len(raw) == item["size"] and digest(raw) == item["digest"], "Recovered blob mismatch")
+    print("PASS restored write fence and signing key, anonymous and outsider denials, private OCI pull")
+    return {"verifiedImageBytes": len(manifest) + sum(item["size"] for item in blobs),
+            "verifiedBlobs": len(blobs), "deniedReads": denied}
+
+
+@contextmanager
+def boot(args, target, ca, key, env, health, port, password):
+    # Reuse the same isolated service fixture as the source, with new Redis
+    # and Distribution credentials. Override its blank PostgreSQL database
+    # with the restored one and supply the original keys from the archive.
+    config = target / "configuration"
+    directory = target / "data/docker/registry"
+    directory.mkdir(parents=True)
+    (target / "registry").rename(directory / "v2")
+    with registry(target, args, env, ca, key, PORTAL_URL=health, JOBSERVICE_URL=health,
+                  REGISTRY_CONTROLLER_URL=health, POSTGRESQL_DATABASE="recovered",
+                  POSTGRESQL_PORT=str(port), POSTGRESQL_USERNAME="trial_owner",
+                  POSTGRESQL_PASSWORD=password, KEY_PATH=str(config / "key"),
+                  TOKEN_PRIVATE_KEY_PATH=str(config / "private_key.pem")) as (origin, _, _):
+        yield origin
+
+
+def drill(args):
+    durations = {}
+    with harness.fixture() as (root, env, ca, key), auxiliary_health() as health:
+        for name in ("keys", "scratch", "output"):
+            (root / name).mkdir(mode=0o700)
+        keys = root / "keys"
+        try:
+            harness.run("gpg", "--homedir", keys, "--batch", "--pinentry-mode", "loopback",
+                        "--passphrase", "", "--quick-gen-key", "Drill <fixture@example.invalid>",
+                        "rsa2048", "encr", "1d", env=env)
+            harness.run("gpg", "--homedir", keys, "--batch", "--output", root / "public.gpg",
+                        "--export", env=env)
+            data, expected = regional_trial(args, root, env, health, durations)
+            archive_bytes = Path(data["archive"]).stat().st_size
+            started = time.monotonic()
+            with database(root, env, ca, key) as (port, password):
+                with phase(durations, "restore"):
+                    target = restore(root, data, port)
+                    harness.check(digest((target / "configuration/app.conf").read_bytes()) ==
+                                  expected.config_digest, "Restored configuration mismatch")
+                    harness.run("psql", "-Xw", "-h", root, "-p", str(port), "-U", "drill", "-d", "postgres",
+                                "-v", "ON_ERROR_STOP=1", "-c", "ALTER ROLE trial_owner NOCREATEDB", env=env)
+                boot_start = time.monotonic()
+                with boot(args, target, ca, key, env, health, port, password) as origin:
+                    verification = verify_access(origin, expected, ca, target)
+                    end = time.monotonic()
+                    durations["bootAndVerify"] = round(end - boot_start, 3)
+                    durations["recoveryToVerifiedPull"] = round(end - started, 3)
+        finally:
+            harness.run("gpgconf", "--homedir", keys, "--kill", "gpg-agent", env=env)
+    return {"schemaVersion": 1, "success": True, "seconds": durations,
+            "archiveBytes": archive_bytes, **verification}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--core", type=Path, required=True)
+    parser.add_argument("--migrations", type=Path, required=True)
+    parser.add_argument("--report", type=Path, help="New absolute file for aggregate drill metrics")
+    args = parser.parse_args()
+    harness.check(os.geteuid() != 0, "Use a disposable non-root account")
+    harness.check(args.core.is_absolute() and args.core.is_file() and args.migrations.is_absolute()
+                  and args.migrations.is_dir(), "Supply absolute local paths")
+    if args.report:
+        harness.check(args.report.is_absolute() and args.report.parent.is_dir()
+                      and not os.path.lexists(args.report), "Choose an absent absolute report path")
+    os.umask(0o077)
+    print("Testing Core sha256", hashlib.sha256(args.core.read_bytes()).hexdigest())
+    start = time.monotonic()
+    metrics = drill(args)
+    metrics["seconds"]["total"] = round(time.monotonic() - start, 3)
+    summary = json.dumps(metrics, sort_keys=True)
+    if args.report:
+        with args.report.open("x") as output:
+            output.write(summary + "\n")
+    print(summary)
 
 
 if __name__ == "__main__":

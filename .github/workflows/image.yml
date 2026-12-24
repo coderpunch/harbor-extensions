@@ -2,6 +2,16 @@ name: Harbor extensions
 
 on:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      line:
+        description: Security maintenance line from maintenance/lines.json
+        required: true
+        type: string
+      revision:
+        description: Reviewed 40-character commit at the protected maintenance branch tip
+        required: true
+        type: string
   push:
     branches: [main]
     paths-ignore:
@@ -15,6 +25,7 @@ defaults:
 
 jobs:
   checks:
+    needs: version
     name: Integrations and release tooling
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -23,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.version.outputs.revision }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -33,16 +45,30 @@ jobs:
   # A partial retry must reuse the version of its successful siblings.
   version:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 4
+    permissions:
+      contents: read
     outputs:
+      revision: ${{ steps.plan.outputs.revision }}
+      line: ${{ steps.plan.outputs.line }}
       attempt: ${{ steps.plan.outputs.attempt }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: plan
-        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAINTENANCE_LINE: ${{ inputs.line }}
+          REVIEWED_COMMIT: ${{ inputs.revision }}
+        run: |
+          python3 -I -B maintenance/lines.py source >> "$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
     env:
+      SOURCE_SHA: ${{ needs.version.outputs.revision }}
       RELEASE_ATTEMPT: ${{ needs.version.outputs.attempt }}
     name: Build and test ${{ matrix.family }}
     runs-on: ubuntu-latest
@@ -56,6 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.version.outputs.revision }}
           persist-credentials: false
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         if: matrix.family == 'portal'
@@ -70,7 +97,7 @@ jobs:
             sudo apt-get install -y skopeo
           fi
       - name: Build both architectures and check the OCI archives
-        run: scripts/build-release.sh "${{ matrix.family }}"
+        run: GITHUB_SHA="$SOURCE_SHA" scripts/build-release.sh "${{ matrix.family }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-input-${{ matrix.family }}
@@ -82,7 +109,9 @@ jobs:
 
   vulnerability:
     name: Scan eight candidate images
-    needs: build
+    needs: [build, version]
+    env:
+      SOURCE_SHA: ${{ needs.version.outputs.revision }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -100,7 +129,7 @@ jobs:
         run: |
           scripts/install-trivy.sh "$RUNNER_TEMP/tools"
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
-      - run: scripts/scan-candidate.sh
+      - run: GITHUB_SHA="$SOURCE_SHA" scripts/scan-candidate.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -130,6 +159,10 @@ jobs:
         run: scripts/prepare-regression.sh "$RUNNER_TEMP/trial"
       - name: Private push, pull, grants and latency
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" registry
+      - name: Check concurrent private uploads, downloads and tenant isolation
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" scale
+      - name: Rehearse Harbor 2.15.5 to 2.16.0 schema migration and cold restore
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" schema
       - name: Jobservice scheduling and SFTP round trip
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" jobs
       - name: Portal editor and reporting controls in Chromium
@@ -145,9 +178,22 @@ jobs:
       - name: Rehearse signed DNS switching and encrypted backup restoration
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" recovery
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-drills
+          path: |
+            ${{ runner.temp }}/trial/scale-smoke.json
+            ${{ runner.temp }}/trial/recovery.json
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [checks, build, vulnerability, acceptance]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && needs.version.outputs.line != ''))
+    needs: [version, checks, build, vulnerability, acceptance]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -172,6 +218,13 @@ jobs:
           fi
           scripts/install-cosign.sh "$RUNNER_TEMP/tools"
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Recheck maintenance line and reviewed revision before signing
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAINTENANCE_LINE: ${{ inputs.line }}
+          REVIEWED_COMMIT: ${{ inputs.revision }}
+        run: python3 -I -B maintenance/lines.py source
       - name: Sign in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
@@ -179,9 +232,11 @@ jobs:
       - name: Publish the tested indexes, sign and verify every component
         id: publish
         env:
+          SOURCE_SHA: ${{ needs.version.outputs.revision }}
+          MAINTENANCE_LINE: ${{ needs.version.outputs.line }}
           HARBOR_COSIGN_KEY: ${{ secrets.HARBOR_COSIGN_KEY }}
           COSIGN_PASSWORD: ${{ secrets.HARBOR_COSIGN_PASSWORD }}
-        run: scripts/publish.sh
+        run: GITHUB_SHA="$SOURCE_SHA" scripts/publish.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-release
@@ -191,7 +246,7 @@ jobs:
           overwrite: true
 
   release:
-    needs: publish
+    needs: [version, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -205,13 +260,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.publish.outputs.tag }}
+          SOURCE_SHA: ${{ needs.version.outputs.revision }}
+          MAINTENANCE_LINE: ${{ needs.version.outputs.line }}
         run: |
           [[ $(jq -r .tag release/release.json) == "$TAG" ]]
-          [[ $(jq -r .commit release/release.json) == "$GITHUB_SHA" ]]
+          [[ $(jq -r .commit release/release.json) == "$SOURCE_SHA" ]]
           for component in core jobservice portal events; do
             expected=$(jq -er --arg c "$component" '.images[$c].archiveSHA256' release/release.json)
             echo "$expected  release/harbor-$component.oci.tar" | sha256sum -c -
           done
+          args=()
+          if [[ -n $MAINTENANCE_LINE ]]; then args+=(--latest=false); fi
           gh release create "$TAG" release/release.json release/release.sigstore.json release/*.oci.tar \
             -R "$GITHUB_REPOSITORY" --title "Harbor extensions $TAG" \
-            --target "$GITHUB_SHA" --notes-file release/notes.md
+            --target "$SOURCE_SHA" --notes-file release/notes.md "${args[@]}"

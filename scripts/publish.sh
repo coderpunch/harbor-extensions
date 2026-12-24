@@ -6,6 +6,12 @@ version=$(scripts/version.sh)
 components=(core jobservice portal events)
 tag=$(<release-out/core/tag)
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-cp\.[0-9]+(\.[0-9]+)?$ ]]
+# Emergency fixes target an older version, but signing always uses main's tools.
+if [[ -n ${MAINTENANCE_LINE:-} ]]; then
+  version=${tag%-cp.*}
+  [[ $GITHUB_REF == refs/heads/main && $GITHUB_EVENT_NAME == workflow_dispatch ]]
+  [[ ${version%.*} == "v$MAINTENANCE_LINE" ]]
+fi
 [[ "$tag" == "$version-cp.$GITHUB_RUN_NUMBER" || "$tag" == "$version-cp.$GITHUB_RUN_NUMBER."* ]]
 key=$(mktemp)
 trap 'rm -- "$key"' EXIT

@@ -25,6 +25,11 @@ const tokenURL = "/service/token?service=harbor-registry&scope=repository:demo/a
 
 type testVerifier struct{ system bool }
 
+func (testVerifier) APIEnabled() bool { return false }
+func (testVerifier) VerifyAPI(context.Context, string, string) (workloadidentity.Target, workloadidentity.APIResult) {
+	return workloadidentity.Target{}, workloadidentity.APIDenied
+}
+
 func (testVerifier) StaticBlocked(_ int64, name string, _ string) bool {
 	return name == "robot$demo+locked"
 }
@@ -181,6 +186,86 @@ func TestWorkloadSystemRobot(t *testing.T) {
 			})
 			require.True(t, handleWorkload(w, req, next, testVerifier{system: true}, robots))
 			if tc.edit == nil {
+				require.Equal(t, http.StatusNoContent, w.Code)
+			} else {
+				require.Equal(t, http.StatusUnauthorized, w.Code)
+			}
+		})
+	}
+}
+
+type apiVerifier struct {
+	testVerifier
+	expires time.Time
+}
+
+func (apiVerifier) APIEnabled() bool { return true }
+
+func (v apiVerifier) VerifyAPI(ctx context.Context, username, raw string) (workloadidentity.Target, workloadidentity.APIResult) {
+	if username == "" {
+		username = "wi-ci"
+	}
+	target, ok := v.Verify(ctx, username, raw)
+	if !ok {
+		return workloadidentity.Target{}, workloadidentity.APIDenied
+	}
+	target.Expiry = v.expires
+	return target, workloadidentity.APIAuthenticated
+}
+
+func TestWorkloadAPIRoutes(t *testing.T) {
+	const resource = "/api/v2.0/projects/demo/repositories/app"
+	for _, tc := range []struct {
+		name, method, path                         string
+		basic, duplicate, expired, dispatch, allow bool
+	}{
+		{name: "system API write", method: "PUT", path: resource, dispatch: true, allow: true},
+		{name: "Basic API read", basic: true, method: "GET", path: resource, dispatch: true, allow: true},
+		{name: "expired before authorization", method: "GET", path: resource, expired: true, dispatch: true},
+		{name: "mixed credentials", method: "GET", path: resource, duplicate: true},
+		{name: "unsupported Basic endpoint", method: "POST", path: "/api/internal/configurations", basic: true},
+		{name: "unsupported version", method: "POST", path: "/api/v2.01/projects"},
+		{name: "extension admin API", method: "GET", path: "/api/cp/v1/features"},
+		{name: "no Bearer token exchange", method: "GET", path: tokenURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verify := apiVerifier{testVerifier{system: true}, time.Now().Add(time.Minute)}
+			if tc.expired {
+				verify.expires = time.Now().Add(-time.Second)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.basic {
+				req.SetBasicAuth("wi-ci", "valid-jwt")
+			} else {
+				req.Header.Set("Authorization", "bearer valid-jwt")
+			}
+			if tc.duplicate {
+				req.Header.Add("Authorization", "Bearer another-token")
+			}
+			robots := mockrobot.NewController(t)
+			if tc.dispatch {
+				r := &robotctl.Robot{
+					Robot: model.Robot{ID: 7, Name: "robot$global-ci", ExpiresAt: -1, Visible: true},
+					Level: robotctl.LEVELSYSTEM, Editable: true,
+				}
+				robots.On("Get", mock.Anything, int64(7), &robotctl.Option{WithPermission: true}).Return(r, nil).Once()
+			}
+			w := httptest.NewRecorder()
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.True(t, tc.allow)
+				require.Empty(t, r.Header.Get("Authorization"))
+				require.False(t, workloadidentity.SystemExchange(r.Context()))
+				sc, ok := security.FromContext(r.Context())
+				require.True(t, ok)
+				require.Equal(t, "robot", sc.Name())
+				require.False(t, sc.IsSysAdmin())
+				require.False(t, sc.IsSolutionUser())
+				w.WriteHeader(http.StatusNoContent)
+			})
+			require.True(t, handleWorkload(w, req, next, verify, robots))
+			require.Empty(t, req.Header.Get("Authorization"))
+			require.NotContains(t, w.Body.String(), "valid-jwt")
+			if tc.allow {
 				require.Equal(t, http.StatusNoContent, w.Code)
 			} else {
 				require.Equal(t, http.StatusUnauthorized, w.Code)

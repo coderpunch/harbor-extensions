@@ -1,4 +1,4 @@
-"""Exercise a federated system robot using a disposable local issuer."""
+"""Exercise federated system and project robots using a disposable local issuer."""
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -8,6 +8,7 @@ import time
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
+import requests
 
 from fixture import request, run, token
 
@@ -39,9 +40,11 @@ def issuer(work, cert, key):
         url = f"https://{run.IP}:{server.server_port}"
         # Establish trust before the disposable Harbor database has any robots.
         anchor = dict(username="wi-anchor", issuer=url, jwks_url=url + "/keys",
-                      ca_bundle=cert.read_text(), audience="urn:harbor-test", subject="ci",
-                      robot_id=1, robot_name="robot$private+anchor", disabled=True)
-        policy = dict(allow_system_robots=True, secretless_system_prefix="federated-", bindings=[anchor])
+                      ca_bundle=cert.read_text(), audience="urn:harbor-test", subject="anchor",
+                      robot_id=999998, robot_name="robot$private+anchor",
+                      api_access=True, federated_only=True, disabled=True)
+        policy = dict(allow_system_robots=True, secretless_system_prefix="federated-",
+                      secretless_prefix="federated-", bindings=[anchor])
         path = run.local_file(work / "workload.json", json.dumps(policy))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -52,19 +55,58 @@ def issuer(work, cert, key):
             thread.join()
 
 
+def check_session_isolation(origin, admin, valid, invalid):
+    # Browser cookies must never supply extra rights for explicit workload credentials.
+    with requests.Session() as browser:
+        browser.trust_env = False
+        browser.verify = run.session.verify
+        run.call(browser, "POST", origin + "/c/login", data={"principal": "admin", "password": admin},
+                 headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"})
+        endpoint = origin + "/api/v2.0/configurations"
+        run.call(browser, "GET", endpoint)
+        run.call(browser, "GET", endpoint, 403, headers={"Authorization": "Bearer " + valid})
+        run.call(browser, "GET", endpoint, 401, headers={"Authorization": "Bearer " + invalid})
+        run.call(browser, "GET", endpoint, 401, auth=("wi-builder", invalid))
+        for path in ("/api/cp/v1/features", "/service/token?service=harbor-registry"):
+            run.call(browser, "GET", origin + path, 401, headers={"Authorization": "Bearer " + valid})
+        run.call(browser, "GET", endpoint)
+
+
+def check_permissions(api, item, credentials, read_basic):
+    raw, read_jwt = credentials[1], read_basic[1]
+    for auth in (credentials, raw, read_jwt, read_basic):
+        run.check(api("GET", item, auth=auth).json()["name"] == "private/app",
+                  "workload read the wrong repository")
+        api("GET", "v2.0/configurations", 403, auth=auth)
+    api("GET", "v2.0/auditlog-exts/events", auth=raw)
+    api("GET", "v2.0/auditlog-exts/events", 403, auth=read_jwt)
+    api("GET", "v2.0/projects/unassigned/repositories", 403, auth=raw)
+    api("GET", "v2.0/projects/second/repositories", auth=credentials)
+    api("PUT", item, body={"description": "published by workload"}, auth=raw)
+    api("PUT", item, 403, {"description": "unauthorized"}, auth=read_basic)
+    run.check(api("GET", item, auth=read_jwt).json()["description"] == "published by workload",
+              "repository write did not respect robot permissions")
+
+
 def exercise(origin, admin, public, signing):
-    def api(method, path, expected=200, body=None):
+    def api(method, path, expected=200, body=None, *, auth=("admin", admin)):
+        # Never carry an administrator session over to a workload request.
         run.session.cookies.clear()
+        headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin"}
+        if isinstance(auth, str):
+            headers["Authorization"] = "Bearer " + auth
+            auth = None
         return run.call(run.session, method, origin + "/api/" + path, expected,
-                        auth=("admin", admin), json=body,
-                        headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"})
+                        auth=auth, json=body, headers=headers)
 
     for project in ("second", "unassigned"):
         api("POST", "v2.0/projects", 201, {"project_name": project, "metadata": {"public": "false"}})
     role = dict(name="federated-builder", level="system", duration=1, permissions=[
         dict(kind="project", namespace="private",
-             access=[dict(resource="repository", action=a) for a in ("pull", "push")]),
-        dict(kind="project", namespace="second", access=[dict(resource="repository", action="pull")]),
+             access=[dict(resource="repository", action=a) for a in ("pull", "push", "read", "update")]),
+        dict(kind="project", namespace="second",
+             access=[dict(resource="repository", action=a) for a in ("pull", "list")]),
+        dict(kind="system", namespace="/", access=[dict(resource="audit-log", action="list")]),
     ])
     robot = api("POST", "v2.0/robots", 201, role).json()
     run.check(not robot.get("secret"), "system robot received a static secret")
@@ -75,22 +117,33 @@ def exercise(origin, admin, public, signing):
     run.session.cookies.clear()
     request(origin, token(origin, native, "private/app"), "GET", "private/app/manifests/latest")
     policy = api("GET", "cp/v1/identity").json()["config"]
-    binding = dict(policy["bindings"][0], username="wi-builder", level="system", federated_only=True,
-                   robot_id=robot["id"], robot_name=robot["name"], disabled=False)
+    anchor = policy["bindings"][0]
+    binding = dict(anchor, username="wi-builder", level="system", subject="ci", api_access=False,
+                   claims={"pipeline": "verified"}, robot_id=robot["id"], robot_name=robot["name"],
+                   disabled=False)
     # Disabled bindings must block previously valid passwords too.
     locked = dict(binding, username="wi-existing", disabled=True,
                   robot_id=existing["id"], robot_name=existing["name"])
     # An incorrect non-robot name cannot lock the administrator out of Basic login.
     typo = dict(locked, username="wi-typo", robot_id=999999, robot_name="admin")
-    policy["bindings"] = [binding, locked, typo]
-    revision = api("GET", "cp/v1/features").json()["revision"]
-    api("POST", "cp/v1/features", body=dict(action="bindings", revision=revision, bindings=policy))
+
+    def edit(**change):
+        revision = api("GET", "cp/v1/features").json()["revision"]
+        api("POST", "cp/v1/features", body=dict(revision=revision, **change))
+
+    policy["bindings"].extend([binding, locked, typo])
+    edit(action="bindings", bindings=policy)
     api("PATCH", path, 403, {})
 
     api("PATCH", f"v2.0/robots/{existing['id']}", 403, {})
     now = int(time.time())
-    raw = jwt.encode(dict(iat=now - 1, exp=now + 150, iss=binding["issuer"], aud=binding["audience"],
-                          sub=binding["subject"]), signing, algorithm="RS256", headers={"kid": "test"})
+
+    def issue(**overrides):
+        claims = dict(iat=now - 1, exp=now + 150, iss=binding["issuer"], aud=binding["audience"],
+                      sub=binding["subject"], pipeline="verified")
+        return jwt.encode({**claims, **overrides}, signing, algorithm="RS256", headers={"kid": "test"})
+
+    raw = issue()
     credentials = (binding["username"], raw)
 
     def exchange(project, actions, allowed, auth=credentials, status=200):
@@ -112,8 +165,9 @@ def exercise(origin, admin, public, signing):
     exchange("private", "pull", [], (robot["name"], "invalid"), 401)
     exchange("private", "pull", [], native, 401)
     exchange("private", "pull", [], (locked["username"], raw), 401)
-    run.session.cookies.clear()
-    run.call(run.session, "GET", origin + "/api/v2.0/projects", 401, auth=credentials)
+    item = "v2.0/projects/private/repositories/app"
+    api("GET", item, 401, auth=credentials)
+    api("GET", item, 401, auth=raw)
     run.session.cookies.clear()
     login = run.call(run.session, "GET", origin + "/service/token", auth=credentials,
                      params={"service": "harbor-registry"}).json()["token"]
@@ -130,13 +184,54 @@ def exercise(origin, admin, public, signing):
     exchange("private", "scanner-pull", [])
     print("PASS federated system robot login, password blocks, expiry and repository scopes")
 
+    # Reuse these same JWTs throughout the changes below. Authorization must
+    # follow the current binding and native robot grants on every request.
+    inspector = api("POST", "v2.0/robots", 201, dict(
+        name="federated-reader", level="project", duration=1, permissions=[
+            dict(kind="project", namespace="private", access=[dict(resource="repository", action="read")]),
+        ])).json()
+    run.check(not inspector.get("secret"), "project robot received a static secret")
+    inspection = dict(binding, username="wi-reader", level="project", subject="inspector", api_access=True,
+                      robot_id=inspector["id"], robot_name=inspector["name"])
+    binding["api_access"] = True
+    policy["bindings"].append(inspection)
+    edit(action="bindings", bindings=policy)
+    read_jwt = issue(sub=inspection["subject"])
+    read_basic = (inspection["username"], read_jwt)
+    check_permissions(api, item, credentials, read_basic)
+
+    for invalid in (issue(pipeline="other"), issue(sub="unmapped"), issue(aud="urn:wrong"),
+                    issue(iat=now - 40, exp=now - 10)):
+        api("GET", item, 401, auth=invalid)
+        api("GET", item, 401, auth=(binding["username"], invalid))
+    api("GET", item, 401, auth=(binding["username"], read_jwt))
+    check_session_isolation(origin, admin, raw, issue(pipeline="other"))
+    print("PASS REST Basic and Bearer grants, cross-project denial, claims, expiry and session isolation")
+
+    edit(action="toggle", key="exchange", enabled=False)
+    api("GET", item, 401, auth=credentials)
+    api("GET", item, 401, auth=read_jwt)
+    exchange("private", "pull", [], status=401)
+    edit(action="toggle", key="exchange", enabled=True)
+    api("GET", item, auth=read_jwt)
+    exchange("private", "pull", ["pull"])
+    inspection["disabled"] = True
+    edit(action="bindings", bindings=policy)
+    api("GET", item, 401, auth=read_jwt)
+    api("GET", item, 401, auth=read_basic)
+    print("PASS live pause, resume and individual REST binding revocation")
+
     live = api("GET", path).json()
     live["permissions"] = role["permissions"][1:]
     api("PUT", path, body=live)
     exchange("private", "pull", [])
+    api("GET", item, 403, auth=raw)
+    api("GET", "v2.0/projects/second/repositories", auth=credentials)
     live["disable"] = True
     api("PUT", path, body=live)
     exchange("second", "pull", [], status=401)
+    api("GET", "v2.0/projects/second/repositories", 401, auth=raw)
     api("DELETE", path)
     exchange("second", "pull", [], status=401)
-    print("PASS permission changes, disabled and deleted system robots enforced on next exchange")
+    api("GET", "v2.0/projects/second/repositories", 401, auth=credentials)
+    print("PASS permission changes, disabled and deleted system robots enforced on next REST call and exchange")

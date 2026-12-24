@@ -27,7 +27,7 @@ func TestCachePyPI(t *testing.T) {
 	repo := cacheMetadataFixture(t, "pypi")
 	route, ok := repo.pypiCache("simple/Demo_Pkg")
 	require.True(t, ok)
-	require.Equal(t, pypiMedia, route.accept)
+	require.Equal(t, pypiAccept, route.accept)
 	require.Equal(t, "simple/demo-pkg/", route.path)
 	file, ok := repo.pypiCache("packages/demo-pkg/" + pypiTestWheel)
 	require.True(t, ok)
@@ -79,15 +79,27 @@ func TestCachePyPIClient(t *testing.T) {
 	if os.Getenv("HARBOR_PACKAGE_CLIENT_TESTS") != "1" {
 		t.Skip("set HARBOR_PACKAGE_CLIENT_TESTS=1 for pip")
 	}
+	for _, media := range []string{pypiMedia, "text/html"} {
+		t.Run(media, func(t *testing.T) { cachePyPIClient(t, media) })
+	}
+}
+
+func cachePyPIClient(t *testing.T, media string) {
 	wheel := pypiWheel(t)
 	root, stop := cacheTestServer(t, "pypi", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/simple/demo-pkg/":
-			if r.Header.Get("Accept") != pypiMedia {
+			if r.Header.Get("Accept") != pypiAccept {
 				t.Errorf("unexpected PyPI Accept header %q", r.Header.Get("Accept"))
 			}
-			w.Header().Set("Content-Type", pypiMedia)
-			_, _ = io.WriteString(w, cachePyPIJSON(pypiTestWheel, sha256.Sum256(wheel)))
+			w.Header().Set("Content-Type", media)
+			if media == pypiMedia {
+				_, _ = io.WriteString(w, cachePyPIWithMetadata(wheel))
+			} else {
+				_, _ = io.WriteString(w, cachePyPIHTML(pypiTestWheel, sha256.Sum256(wheel)))
+			}
+		case "/simple/demo-pkg/" + pypiTestWheel + ".metadata":
+			_, _ = io.WriteString(w, pypiTestMetadata)
 		case "/simple/demo-pkg/" + pypiTestWheel:
 			_, _ = w.Write(wheel)
 		default:

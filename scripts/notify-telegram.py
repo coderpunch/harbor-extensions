@@ -9,6 +9,8 @@ import sys
 
 FAILURES = {"failure", "timed_out", "startup_failure", "action_required"}
 JOBS = {
+    "rehearse": "load or recovery drill",
+    "lines": "release line selection",
     "scan": "daily image scan",
     "Integrations and release tooling": "integration tests",
     "version": "version selection",
@@ -56,8 +58,9 @@ def message(env, event):
             return None
         run_id, attempt = int(run["id"]), int(run["run_attempt"])
         title = {"Harbor extensions": "Harbor build or regression check failed",
+                 "Harbor release rehearsal": "Harbor load or recovery rehearsal failed",
                  "Scan signed Harbor release": "Harbor signed image scan failed"}[run["name"]]
-        trigger = {"schedule": "scheduled scan", "workflow_dispatch": "manual run",
+        trigger = {"schedule": "scheduled run", "workflow_dispatch": "manual run",
                    "push": "main", "pull_request": "pull request"}.get(run["event"], "workflow")
         text = f"{title}\n{trigger} · attempt {attempt}"
         labels = failed_jobs(repo, run_id, attempt)

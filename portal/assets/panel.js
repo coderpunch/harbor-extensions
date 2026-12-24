@@ -151,7 +151,8 @@ async function identityView(box, get, run, administration) {
             return 'Verified ' + result.usable_keys + ' issuer keys for ' + binding.username;
         })));
         row.append(el('span', binding.username + ' / ' + binding.robot_name +
-            (binding.level === 'system' ? ' · System robot' : '') + (binding.disabled ? ' · Paused' : '')), controls);
+            (binding.level === 'system' ? ' · System robot' : '') +
+            (binding.api_access === true ? ' · REST API enabled' : '') + (binding.disabled ? ' · Paused' : '')), controls);
         list.append(row);
     }
     editor.addEventListener('input', () => {
@@ -193,6 +194,8 @@ async function identityView(box, get, run, administration) {
         const result = await get(identity, {override:bindings});
         if (!result.valid || source !== editor.value) throw Error('Validate the current draft again.');
         review(box, 'Replace live bindings?',
+            (bindings.bindings.some(binding => binding.api_access && !binding.disabled)
+                ? 'This policy grants Harbor REST API access under the assigned robot roles. ' : '') +
             'System robots may grant access across projects. Review the robot IDs, subjects, claims and static login restrictions before continuing.',
             () => run(async () => {
                 if (source !== editor.value) throw Error('Validate the current draft again.');

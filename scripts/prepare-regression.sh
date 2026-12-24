@@ -2,6 +2,8 @@
 # Prepare dependencies on a fresh ubuntu-24.04 hosted runner before removing networking.
 set -euo pipefail
 dest=${1:?destination}
+mode=${2:-all}
+[[ $mode == all || $mode == core ]]
 mkdir -p "$dest"/{bin,portal,keycloak,node_modules/playwright-core}
 sudo apt-get -qq update
 sudo apt-get -qq install -y --no-install-recommends postgresql-16 redis-server skopeo \
@@ -15,28 +17,35 @@ sudo apt-get -qq install -y --no-install-recommends postgresql-16 redis-server s
   install -m 755 bind/usr/sbin/{named,tsig-keygen} bin/
   bin/named -v
 )
-command -v google-chrome
-command -v node
-test -x "$JAVA_HOME_21_X64/bin/java"
+if [[ $mode == all ]]; then
+  command -v google-chrome
+  command -v node
+  test -x "$JAVA_HOME_21_X64/bin/java"
 
-# Fetch only public binaries. Verify each archive before extracting it.
-curl -fsSL --retry 3 --proto '=https' \
-  https://github.com/keycloak/keycloak/releases/download/26.8.4/keycloak-26.8.4.tar.gz -o "$dest/keycloak.tgz"
-echo "2668ac3b86df262d3ee1356ab90610606d2648ef7f0cce7b718d62be52e9f9cd  $dest/keycloak.tgz" | sha256sum -c -
-tar -xzf "$dest/keycloak.tgz" --strip-components=1 -C "$dest/keycloak"
+  # Fetch only public binaries. Verify each archive before extracting it.
+  curl -fsSL --retry 3 --proto '=https' \
+    https://github.com/keycloak/keycloak/releases/download/26.8.4/keycloak-26.8.4.tar.gz -o "$dest/keycloak.tgz"
+  echo "2668ac3b86df262d3ee1356ab90610606d2648ef7f0cce7b718d62be52e9f9cd  $dest/keycloak.tgz" | sha256sum -c -
+  tar -xzf "$dest/keycloak.tgz" --strip-components=1 -C "$dest/keycloak"
+fi
 curl -fsSL --retry 3 --proto '=https' \
   https://github.com/distribution/distribution/releases/download/v3.1.5/registry_3.1.5_linux_amd64.tar.gz -o "$dest/registry.tgz"
 echo "7f3a513972b879e16d3dda6f95699b71504c953f27516894c76c025472c1808b  $dest/registry.tgz" | sha256sum -c -
 tar -xzOf "$dest/registry.tgz" registry > "$dest/bin/docker-registry"
 chmod 755 "$dest/bin/docker-registry"
-curl -fsSL --retry 3 --proto '=https' \
-  https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.1.tgz -o "$dest/playwright.tgz"
-expected='lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg=='
-[[ $(openssl dgst -sha512 -binary "$dest/playwright.tgz" | base64 -w0) == "$expected" ]]
-tar -xzf "$dest/playwright.tgz" --strip-components=1 -C "$dest/node_modules/playwright-core"
+if [[ $mode == all ]]; then
+  curl -fsSL --retry 3 --proto '=https' \
+    https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.1.tgz -o "$dest/playwright.tgz"
+  expected='lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg=='
+  [[ $(openssl dgst -sha512 -binary "$dest/playwright.tgz" | base64 -w0) == "$expected" ]]
+  tar -xzf "$dest/playwright.tgz" --strip-components=1 -C "$dest/node_modules/playwright-core"
+
+fi
 
 # Copy the actual packaged assets without running image entrypoints on the host.
-for component in core jobservice portal; do
+components=(core)
+if [[ $mode == all ]]; then components+=(jobservice portal); fi
+for component in "${components[@]}"; do
   dir="release-out/$component"
   archive="oci-archive:$dir/image.tar"
   skopeo inspect --raw "$archive" > "$dest/$component.index"
@@ -56,4 +65,5 @@ for component in core jobservice portal; do
   docker rm -fv "$id" >/dev/null
   trap - EXIT
 done
-sha256sum "$dest/core" "$dest/jobservice" "$dest/portal/index.html"
+sha256sum "$dest/core"
+if [[ $mode == all ]]; then sha256sum "$dest/jobservice" "$dest/portal/index.html"; fi

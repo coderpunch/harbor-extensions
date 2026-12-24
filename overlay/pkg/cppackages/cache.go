@@ -12,6 +12,7 @@ import (
 // Paths are decoded, relative to the configured repository or assets base.
 // A linked payload gets its location and integrity from the index only.
 type cacheRoute struct {
+	digest   string                           // required content digest for a directly addressed object
 	path     string                           // optional canonical upstream path, defaults to requested path
 	parent   string                           // local index path for linked payload
 	accept   string                           // optional trusted upstream Accept
@@ -33,10 +34,11 @@ type cacheFile struct {
 }
 
 type upstream struct {
-	URL           string `json:"url"`
-	AssetsURL     string `json:"assets_url"`
-	AuthFile      string `json:"authorization_file"`
-	Refresh       int    `json:"refresh_seconds"`
+	SumDB         *checksumDB `json:"sumdb,omitempty"`
+	URL           string      `json:"url"`
+	AssetsURL     string      `json:"assets_url"`
+	AuthFile      string      `json:"authorization_file"`
+	Refresh       int         `json:"refresh_seconds"`
 	base, assets  *url.URL
 	authorization string
 }
@@ -60,6 +62,14 @@ func (repo repository) configureCache() error {
 	u.base, err = repositoryBase(u.URL)
 	if err != nil {
 		return err
+	}
+	if u.SumDB != nil {
+		if repo.Format != "go" {
+			return errors.New("sumdb requires a Go module cache")
+		}
+		if err := u.SumDB.configure(); err != nil {
+			return err
+		}
 	}
 	u.assets = u.base
 	if u.AssetsURL != "" {

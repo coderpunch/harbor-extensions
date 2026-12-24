@@ -137,7 +137,7 @@ class Fake:
         return [sub for tool, sub, *_ in self.commands if tool == "helm" and sub in ("upgrade", "rollback")]
 
 
-class TestRollout(unittest.TestCase):
+class Harness(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -183,6 +183,8 @@ class TestRollout(unittest.TestCase):
         self.args.rollback_compatible = True
         self.fake = Fake()
 
+
+class TestRollout(Harness):
     def test_preview_offline(self):
         plan = self.invoke()
         self.assertTrue(plan["dry_run"])

@@ -60,6 +60,36 @@ try {
     await page.goto(origin + '/account/sign-in');
     await page.locator('#login_username').waitFor();
     assert.ok([401, 403].includes(await current()));
+    const inherit = dialog.getByLabel('Inherited project policy');
+    const controls = ['Scan images on push', 'Generate SBOMs on push', 'Require Cosign signatures'];
+    const severity = dialog.getByLabel('Block pulls at or above');
+    async function checkPolicy(active) {
+        for (const label of controls) assert.equal(await dialog.getByLabel(label).isChecked(), active);
+        assert.equal(await severity.inputValue(), active ? 'high' : '');
+    }
+    async function saveOrg() {
+        await button('Review changes').click();
+        const [saved] = await Promise.all([
+            page.waitForResponse(r => r.url() === origin + '/api/cp/v1/organizations' && r.request().method() === 'POST'),
+            button('Confirm').click(),
+        ]);
+        assert.equal(saved.status(), 200);
+        await dialog.getByText('north saved.', {exact: true}).waitFor();
+    }
+    stage = 'administrator sets inherited controls';
+    await page.setViewportSize({width: 1300, height: 1100});
+    await login(admin);
+    await trigger.click();
+    await button('Organizations').click();
+    await button('Open north').click();
+    assert.equal(await dialog.getByLabel('Require Cosign signatures').isChecked(), true);
+    for (const label of controls) await dialog.getByLabel(label).check();
+    await severity.selectOption('high');
+    await saveOrg();
+    await button('Open north').click();
+    await checkPolicy(true);
+    console.log('PASS: organization administrator set four inherited controls');
+    await logout();
     stage = 'ordinary login';
     await login(ordinary);
     assert.equal(await current(), 403);
@@ -72,6 +102,10 @@ try {
     await button('Open north').waitFor();
     assert.equal(await button('New organization').count(), 0);
     await button('Open north').click();
+    assert.equal(await dialog.getByRole('checkbox', {name:'Require Cosign signatures'}).count(), 0);
+    await inherit.getByText(/Scan images on push.*Require Cosign signatures.*High/).waitFor();
+    assert.equal(await inherit.getByRole('checkbox').count(), 0);
+    assert.equal(await severity.count(), 0);
     await dialog.getByLabel('Quota (GiB)').fill('2');
     await button('Review changes').click();
     await button('Confirm').click();
@@ -88,6 +122,15 @@ try {
     await button('New organization').waitFor();
     await button('Open north').click();
     assert.equal(await dialog.getByLabel('Quota (GiB)').inputValue(), '2');
+    assert.equal(await dialog.getByRole('checkbox', {name:'Require Cosign signatures'}).isChecked(), true);
+    stage = 'confirm delegate preserved policy';
+    await checkPolicy(true);
+    for (const label of controls) await dialog.getByLabel(label).uncheck();
+    await severity.selectOption('');
+    await saveOrg();
+    await button('Open north').click();
+    await checkPolicy(false);
+    console.log('PASS: delegate preserved policy and system administrator released all controls');
     stage = 'scan coverage';
     await button('Reports').click();
     await button('Coverage CSV').waitFor();

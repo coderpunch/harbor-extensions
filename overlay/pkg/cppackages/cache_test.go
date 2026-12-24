@@ -70,7 +70,7 @@ func TestCacheConfigurationAndAdmin(t *testing.T) {
 		blocked bool
 		want    int
 	}{
-		{"GET", true, 404}, {"PUT", false, 405}, {"GET", false, 403},
+		{"GET", true, 404}, {"PUT", false, 403}, {"GET", false, 403},
 	} {
 		r := request(tc.method, "npm/demo/fixture", rbac.ActionPush)
 		r = r.WithContext(WithDisabledRoutes(r.Context(), map[string]bool{repo.routeKey(): tc.blocked}))
@@ -116,7 +116,7 @@ func TestCacheCredentialIsolation(t *testing.T) {
 		w.Header().Set("Set-Cookie", "internal")
 		switch r.URL.Path {
 		case "/index/simple/fixture/":
-			if r.Header.Get("Authorization") != "Bearer source" || r.Header.Get("Accept") != pypiMedia {
+			if r.Header.Get("Authorization") != "Bearer source" || r.Header.Get("Accept") != pypiAccept {
 				t.Error("wrong index credentials or media")
 			}
 			_, _ = fmt.Fprintf(w, `{"meta":{"api-version":"1.0"},"name":"fixture","files":[{"filename":%q,"url":"/files/%s","hashes":{"sha256":"%x"}}]}`, name, name, sha256.Sum256([]byte(payload)))

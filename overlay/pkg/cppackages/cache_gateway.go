@@ -15,7 +15,7 @@ import (
 )
 
 func (repo repository) cacheRoute(path string) (cacheRoute, bool) {
-	if path == "" || len(path) > 3900 || !validPath(path) {
+	if path == "" || len(path) > 3900 || !repo.validCachePath(path) {
 		return cacheRoute{}, false
 	}
 	var route cacheRoute
@@ -62,6 +62,9 @@ func (repo repository) serveCache(w http.ResponseWriter, r *http.Request, path s
 func (c *packageCache) serve(w http.ResponseWriter, r *http.Request, route cacheRoute) error {
 	ctx := r.Context()
 	if route.local != nil || route.index != nil {
+		if c.repo.Format == "pypi" && route.index != nil {
+			return c.servePyPIIndex(w, r, route)
+		}
 		data, status := route.local, "local"
 		if route.index != nil {
 			idx, result, err := c.index(ctx, route)
@@ -73,7 +76,7 @@ func (c *packageCache) serve(w http.ResponseWriter, r *http.Request, route cache
 		serveCachedContent(w, r, status, route.media, fmt.Sprintf("sha256:%x", sha256.Sum256(data)), bytes.NewReader(data))
 		return nil
 	}
-	var want cacheFile
+	want := cacheFile{digest: route.digest}
 	if route.parent != "" {
 		parent, ok := c.repo.cacheRoute(route.parent)
 		if !ok || parent.index == nil {

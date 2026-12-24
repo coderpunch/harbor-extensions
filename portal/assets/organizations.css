@@ -22,6 +22,20 @@
   height: 18px;
   accent-color: var(--accent);
 }
+.cp-organizations .cp-org-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+  gap: 10px 16px;
+  margin: 12px 0;
+}
+.cp-dialog .cp-organizations .cp-check input { flex: none; }
+.cp-organizations .cp-org-policy > strong + p { margin-top: 4px; }
+.cp-organizations .cp-org-policy-hint {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.cp-organizations .cp-org-policy select { max-width: 100%; }
 .cp-dialog .cp-organizations .cp-card > label { margin-top: 0; }
 .cp-dialog .cp-organizations .cp-card p,
 .cp-dialog .cp-organizations .cp-org-item p,

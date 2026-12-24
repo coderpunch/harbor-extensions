@@ -314,11 +314,24 @@ func pypiPublish(w http.ResponseWriter, r *http.Request, store packageStore) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// The Simple API v1 subset shared by hosted and cached indexes. Only
+// advertise metadata sidecars tied to a known SHA-256 digest.
+type pypiProject struct {
+	Meta struct {
+		APIVersion string `json:"api-version"`
+	} `json:"meta"`
+	Name  string     `json:"name"`
+	Files []pypiFile `json:"files"`
+}
+
 type pypiFile struct {
+	Metadata       pypiSidecar       `json:"core-metadata,omitempty"`
+	LegacyMetadata pypiSidecar       `json:"dist-info-metadata,omitempty"`
 	Filename       string            `json:"filename"`
 	URL            string            `json:"url"`
 	Hashes         map[string]string `json:"hashes"`
 	RequiresPython string            `json:"requires-python,omitempty"`
+	Yanked         any               `json:"yanked,omitempty"`
 }
 
 func servePyPI(w http.ResponseWriter, r *http.Request, path, baseURL string, store packageStore) bool {
@@ -337,6 +350,10 @@ func servePyPI(w http.ResponseWriter, r *http.Request, path, baseURL string, sto
 	if name != "" && !pypiName.MatchString(name) {
 		return false
 	}
+	media := pypiIndexMedia(w, r)
+	if media == "" {
+		return true
+	}
 	name = pypiNormalized(name)
 	index, err := pypiLoad(r.Context(), store)
 	if err != nil {
@@ -346,7 +363,7 @@ func servePyPI(w http.ResponseWriter, r *http.Request, path, baseURL string, sto
 	if len(index) == 0 || name != "" && len(index[name]) == 0 {
 		return false
 	}
-	response := map[string]any{"meta": map[string]string{"api-version": "1.0"}}
+	var data []byte
 	if name == "" {
 		names := make([]string, 0, len(index))
 		for n := range index {
@@ -357,11 +374,7 @@ func servePyPI(w http.ResponseWriter, r *http.Request, path, baseURL string, sto
 			names = append(names, n)
 		}
 		sort.Strings(names)
-		projects := make([]map[string]string, 0, len(names))
-		for _, n := range names {
-			projects = append(projects, map[string]string{"name": n})
-		}
-		response["projects"] = projects
+		data, err = renderPyPIRoot(names, baseURL, media)
 	} else {
 		files := make([]pypiFile, 0, len(index[name]))
 		for filename, record := range index[name] {
@@ -376,15 +389,15 @@ func servePyPI(w http.ResponseWriter, r *http.Request, path, baseURL string, sto
 			files = append(files, pypiFile{Filename: filename, URL: baseURL + pypiFilePath(name, filename), Hashes: map[string]string{"sha256": record.SHA256}, RequiresPython: record.RequiresPython})
 		}
 		sort.Slice(files, func(i, j int) bool { return files[i].Filename < files[j].Filename })
-		response["name"] = name
-		response["files"] = files
+		pkg := pypiProject{Name: name, Files: files}
+		pkg.Meta.APIVersion = "1.0"
+		data, err = pkg.render(media)
 	}
-	data, err := json.Marshal(response)
 	if err != nil {
 		http.Error(w, "invalid index", 502)
 		return true
 	}
-	w.Header().Set("Content-Type", pypiMedia)
+	w.Header().Set("Content-Type", media)
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(200)

@@ -22,12 +22,24 @@ var (
 // Fetch only a complete representation. No client headers, proxy settings,
 // redirects, cookies, query parameters or remote authorization challenges.
 func (c *packageCache) fetch(ctx context.Context, path, accept string, asset bool, dst io.Writer, limit int64, want cacheFile) (blobInfo, error) {
-	if path == "" || len(path) > 4096 || !validPath(path) {
+	if path == "" || len(path) > 4096 || !c.repo.validCachePath(path) {
 		return blobInfo{}, errIntegrity
 	}
 	up := c.repo.Upstream
 	target, auth := *up.base, up.authorization
-	if asset {
+	if c.repo.Format == "go" && strings.HasPrefix(path, "sumdb/") {
+		// Only use the configured checksum server. Never forward the module
+		// source credential, even when the two endpoints share an origin.
+		if up.SumDB == nil || asset {
+			return blobInfo{}, errIntegrity
+		}
+		var matched bool
+		path, matched = strings.CutPrefix(path, up.SumDB.prefix)
+		if !matched || path == "" {
+			return blobInfo{}, errIntegrity
+		}
+		target, auth = *up.SumDB.base, ""
+	} else if asset {
 		target = *up.assets
 		// An explicit asset base is always anonymous, even on the same host.
 		if up.AssetsURL != "" {

@@ -9,14 +9,16 @@ does not by itself grant permission to merge a pull request.
 
 | Scenario | What fails the check |
 | --- | --- |
-| [Registry and latency](registry/README.md) | Anonymous reads, a push by a read-only robot, a failed authenticated push or pull, incorrect federated system robot scopes or password restrictions, wrong OCI bytes, or p95 above 500 ms over 20 warm local pulls of a 64 KiB payload. |
+| [Registry and latency](registry/README.md) | Anonymous reads, a push by a read-only robot, a failed authenticated push or pull, incorrect federated registry or REST permissions, password restrictions or revocation, wrong OCI bytes, or p95 above 500 ms over 20 warm local pulls of a 64 KiB payload. |
+| [Concurrent clients](scale/README.md) | Incorrect private image bytes, cross-project access, incomplete work, excessive latency or a throughput regression in the bounded workload. |
+| [Schema change](../upgrades/drill_schema.md) | The packaged SQL fails the pinned 2.15.5 or 2.16.0 checksum, loses seeded data, fails a migration probe or cannot restore a pre-upgrade dump. |
 | [Jobservice](jobs/check.py) | A scheduling or revision error, failed pinned SFTP export or import, or an archive or restored image digest mismatch. |
 | [Portal controls](../../portal/test/browser.mjs) | The packaged Portal fails to render or edit bindings, branding, settings, organization controls or reports against simulated responses. |
 | [Portal](browser/session.mjs) | A delegate sees system controls or cannot update quotas, a report download fails, branding and change history disagree, or logout fails to revoke access. Playwright serves the packaged Angular files and uses the real Core API. |
-| [Organizations and reports](tenancy/check.py) | Membership leaks across projects, a quota exceeds the shared budget, a stale write succeeds, a missing scan counts as passing or a scoped CSV differs from the pushed image. |
+| [Organizations and reports](tenancy/check.py) | Membership leaks across projects, a quota exceeds the shared budget, inherited policy permits an unsigned or unscanned pull, a stale write succeeds, a missing scan counts as passing or a scoped CSV differs from the pushed image. |
 | [Identity](../access/acceptance/README.md) | Keycloak OIDC sign-in with PKCE, onboarding, role changes, tenant isolation, quota updates or revocation on new grants fail. |
 | [Availability](availability/check.py) | Two isolated sites disagree on the test artifact, the write fence fails, promotion or rollback fails, or rollback proceeds after divergence. The trial supplies three auxiliary health endpoints. This scenario leaves DNS unchanged. |
-| [Regional recovery](../availability/drill.py) | Signed DNS switching or reversal fails, or a backup of the fenced registry fails to restore into an empty destination. |
+| [Regional recovery](../availability/drill.py) | Signed DNS switching or reversal fails, a corrupt archive passes verification, or a fresh installation fails to enforce permissions and serve the private image after losing both sites. |
 
 The latency ceiling catches large slowdowns on one runner. It does not
 measure production capacity. The integration scenarios run on Linux amd64.
@@ -37,7 +39,7 @@ Run from the repository root.
 set -euo pipefail
 trial=$(mktemp -d)
 scripts/prepare-regression.sh "$trial"
-for scenario in registry jobs portal browser tenancy identity availability recovery; do
+for scenario in registry scale schema jobs portal browser tenancy identity availability recovery; do
   scripts/run-regression.sh "$trial" "$scenario"
 done
 ```
@@ -47,17 +49,28 @@ loopback, drops privileges, clears inherited environment variables and runs
 the packaged executable with generated credentials and temporary storage.
 Destroy the VM after testing. Never use production passwords or services.
 
+## Weekly rehearsal
+
+Every Sunday at 05:17 UTC, the [rehearsal workflow](../../.github/workflows/rehearsal.yml)
+authenticates the current signed release inventory and checks the Core archive
+digest before running `scale-stress` and `recovery`. You can also dispatch it
+on main. Review `weekly-drills` for the release identity, workload timings
+and restore measurements. Results expire after 90 days. The candidate job
+retains `release-drills` with the smoke and recovery reports for 30 days.
+Treat timings as comparisons on the same runner with synthetic data. Measure
+recovery objectives separately on a representative backup.
+
 ## Scans and notifications
 
 Before signing, the [candidate scan](../../scripts/scan-candidate.sh) checks
 each platform of all four components. The [daily scan](../../.github/workflows/scan.yml)
-checks the latest signed release by digest at 03:23 UTC. Both fail for any
+checks the latest signed release on each [supported line](../../SECURITY.md) by digest at 03:23 UTC. Both fail for any
 High or Critical finding, including an unfixed one, or for a failed or
 incomplete scan. Review lower-severity findings in the JSON reports.
 A failed daily scan leaves existing releases and deployments intact.
 
 The [notification workflow](../../.github/workflows/notify.yml) reports
-failed builds, regression checks, publication and daily scans. It sends one
+failed builds, regression checks, publication, weekly rehearsals and daily scans. It sends one
 message per failed run attempt with a link to GitHub. Successful and canceled
 runs are silent. The workflow runs trusted main code and reads job metadata
 only. It never executes a PR checkout or opens artifacts from the failed run.

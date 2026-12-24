@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -317,9 +318,116 @@ func cargoUpload(w http.ResponseWriter, r *http.Request, store packageStore) {
 	_, _ = io.WriteString(w, `{"warnings":{"invalid_categories":[],"invalid_badges":[],"other":[]}}`)
 }
 
+// A yank edits the mutable sparse index only. As for publication, the
+// gateway checks push access and serveNative holds the repository lease.
+func parseCargoYank(suffix string) (name, version, method string) {
+	rest, ok := strings.CutPrefix(suffix, "api/v1/crates/")
+	if !ok {
+		return "", "", ""
+	}
+	name, rest, _ = strings.Cut(rest, "/")
+	version, action, _ := strings.Cut(rest, "/")
+	if !cargoName.MatchString(name) || !cargoCacheVersion(version) {
+		return "", "", ""
+	}
+	switch action {
+	case "yank":
+		return name, version, http.MethodDelete
+	case "unyank":
+		return name, version, http.MethodPut
+	}
+	return "", "", ""
+}
+
+func cargoYankMethod(suffix string) string {
+	_, _, method := parseCargoYank(suffix)
+	return method
+}
+
+func cargoYank(w http.ResponseWriter, r *http.Request, name, version string, store packageStore) {
+	if r.ContentLength != 0 {
+		cargoError(w, 400, "expected an empty Cargo yank request")
+		return
+	}
+	ctx := r.Context()
+	shard := cargoIndexPath(name)
+	key := ".meta/" + shard
+	index, err := store.Load(ctx, key, cargoMaxIndex)
+	if errors.Is(err, errMissing) {
+		cargoError(w, 404, "crate version not found")
+		return
+	}
+	if err != nil || len(index) == 0 || index[len(index)-1] != '\n' {
+		cargoError(w, 502, "cannot load Cargo index")
+		return
+	}
+
+	// Preserve every other release byte for byte. Never turn an ambiguous
+	// version or malformed index into a partial update.
+	yank := r.Method == http.MethodDelete
+	seen := make(map[string]bool)
+	found := false
+	var updated []byte
+	var publishedName string
+	end := 0
+	for row := range bytes.Lines(index) {
+		end += len(row)
+		var e struct {
+			Name     string `json:"name"`
+			Version  string `json:"vers"`
+			Yanked   *bool  `json:"yanked"`
+			Checksum string `json:"cksum"`
+		}
+		problems, err := strict.UnmarshalStrict(row, &e, strict.DisallowDuplicateFields)
+		release, _, _ := strings.Cut(e.Version, "+")
+		if err != nil || len(problems) != 0 || e.Yanked == nil || cargoIndexPath(e.Name) != shard ||
+			publishedName != "" && publishedName != e.Name || !cargoCacheVersion(e.Version) ||
+			!ociDigest.MatchString("sha256:"+e.Checksum) || seen[release] {
+			cargoError(w, 502, "invalid Cargo index")
+			return
+		}
+		publishedName, seen[release] = e.Name, true
+		if e.Version != version || e.Name != name {
+			continue
+		}
+		found = true
+		if *e.Yanked == yank {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(row, &fields); err != nil {
+			cargoError(w, 502, "invalid Cargo index")
+			return
+		}
+		fields["yanked"] = json.RawMessage(strconv.FormatBool(yank))
+		next, err := json.Marshal(fields)
+		if err != nil || len(index)-len(row)+len(next)+1 > cargoMaxIndex {
+			cargoError(w, 413, "Cargo index too large")
+			return
+		}
+		updated = bytes.Join([][]byte{index[:end-len(row)], append(next, '\n'), index[end:]}, nil)
+	}
+	if !found {
+		cargoError(w, 404, "crate version not found")
+		return
+	}
+	if updated != nil {
+		if err := store.Save(ctx, key, updated, true); err != nil {
+			cargoError(w, 502, "cannot update Cargo index")
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, `{"ok":true}`)
+}
+
 func serveCargo(w http.ResponseWriter, r *http.Request, suffix, baseURL string, store packageStore) bool {
 	if r.Method == "PUT" && suffix == "api/v1/crates/new" {
 		cargoUpload(w, r, store)
+		return true
+	}
+	if name, version, method := parseCargoYank(suffix); method != "" && r.Method == method {
+		cargoYank(w, r, name, version, store)
 		return true
 	}
 	if r.Method != "GET" && r.Method != "HEAD" {
