@@ -7,19 +7,21 @@ registry and other unmodified services keep their matching upstream images.
 
 | Image under `ghcr.io/coderpunch/` | Role |
 | --- | --- |
-| `harbor-core` | Registry access rules, package gateway, workload identity, audit and database extensions |
+| `harbor-core` | Registry access, package caching, organizations, scan reports, federation, audit and database extensions |
 | `harbor-jobservice` | Native SFTP and model transfers, periodic scheduling and database extensions |
-| `harbor-portal` | Portal branding, bookmarks and administrator tools |
+| `harbor-portal` | Branding, bookmarks, delegated administration and security dashboards |
 | `harbor-events` | Optional standalone event delivery service |
 
 ## Choose a feature
 
 | Guide | What changes when enabled |
 | --- | --- |
-| [Feature administration](features/administration/README.md) | Manage live changes, ranked project links, robot bindings and transfer schedules across Core replicas. |
-| [Federated robot accounts](features/workload-identity/README.md) | Exchange workload tokens for scoped registry access. Create secretless project robots and optionally block static credentials. |
+| [Feature administration](features/administration/README.md) | Manage branding, package routes, cache freshness, ranked project links, robot bindings and transfer schedules. Review change history. |
+| [Organizations](features/organizations/README.md) | Allocate a shared storage budget to private projects. Delegate quota and member role changes and enforce allocations in PostgreSQL. |
+| [Security reports](features/reporting/README.md) | Inspect scan coverage, stale results, CVEs and project policy settings. Filter by organization or project and export findings or coverage. |
+| [Federated robot accounts](features/workload-identity/README.md) | Exchange workload tokens for scoped registry access. Create secretless project robots or opt in to federated system robots with mandatory password locks. |
 | [Linked projects](features/linked-projects/README.md) | Search up to four links deep, honoring permissions and policies along each path. Proxy destinations serve cached content only. Writes stay local. |
-| [Package repositories](features/packages/README.md) | Store npm, PyPI, Maven, Cargo, Nix, Go and Homebrew objects as Harbor OCI artifacts with project inventory and quotas, or route requests to existing external backends. Client operations vary by format. |
+| [Package repositories](features/packages/README.md) | Cache npm, PyPI, Maven, Cargo, Nix, Go and Homebrew packages on demand as Harbor OCI artifacts. Hosted and external routes remain available. Client operations vary by format. |
 | [Pull policy](features/policy/README.md) and [admission policy](deploy/policy/README.md) | Check scan freshness, severity and fix availability in Core. Verify signatures, provenance and SBOMs at Kubernetes admission with Kyverno. |
 | [Conditional immutability](features/conditional-immutability/README.md) | Protect tags by recent push, last recorded pull or count per repository. |
 | [Audit export](features/audit/README.md) | Add client IP and user agent, JSON logs and OTLP export. Keep native audit storage because the bounded export queue can drop records. |
@@ -30,11 +32,27 @@ registry and other unmodified services keep their matching upstream images.
 | [Events and search](integrations/events/README.md) | Filter and retry webhook deliveries to HTTPS, Kafka, SQS, Pub/Sub, Splunk HEC and OpenSearch or Elasticsearch. |
 | [SFTP replication](features/sftp/README.md) | Export or restore OCI archives using native Jobservice profiles with pinned SSH host keys and digest verification. A [standalone exporter](integrations/sftp/README.md) is also available. |
 | [Model sync](features/model-sync/README.md) | Queue or schedule licensed, commit-pinned Hugging Face imports through Jobservice. A [standalone importer](integrations/model-sync/README.md) is also available. |
-| [Regional availability](integrations/availability/README.md) | Render HA Helm values, replicate asynchronously and coordinate fenced switchover and rollback after checking both sites. Operators supply data services and control traffic routing. |
+| [Regional availability](integrations/availability/README.md) | Render HA Helm values, replicate content, restore encrypted backups and switch an RFC 2136 DNS alias after fencing and checking both regions. |
+| [Guarded upgrades](integrations/upgrades/README.md) | Plan a signed image update for the HA Helm configuration. Require a recovery receipt and explicit approval. Roll back a known failed revision while writes stay blocked. |
 
 These are independent implementations. Some functions run as companion
 services, client tools or deployment policies. No managed service or support
 agreement is included.
+
+## Choose a rollout order
+
+1. **Inspect first.** Enable reporting on a disposable registry with a scanner.
+   Check a known finding and an unscanned image. The dashboard reads Harbor's
+   existing results. Release image scans run independently in GitHub Actions.
+2. **Test access and storage.** Start with empty private projects and disposable
+   accounts. Check both allowed and denied access. Enabling organizations
+   installs PostgreSQL triggers that remain in place when the API is disabled.
+   Review the organization rollback procedure before assigning any projects.
+3. **Rehearse recovery before updates.** Use a separate restore target and
+   isolated DNS. The HA tools require operator-provided infrastructure. A
+   regional switch needs both administrative endpoints available. Automatic
+   rollback covers compatible image-only updates on the same upstream version
+   and chart. It cannot undo data migrations.
 
 ## Enable administration
 
@@ -73,7 +91,7 @@ the signed release inventory.
 The [image workflow](.github/workflows/image.yml) tests pull requests. On
 main it publishes the tested archives, signs each index, its SLSA provenance
 and SPDX SBOM, then publishes the signed inventory. A tag such as
-`v2.16.0-cp.6` identifies the upstream release and workflow run. A full rerun
+`v2.16.0-cp.9` identifies the upstream release and workflow run. A full rerun
 appends the attempt number. A [daily scan](.github/workflows/scan.yml)
 checks the latest signed release at 03:23 UTC and retains reports for 30 days.
 The [regression checks](integrations/regression/README.md) run disposable

@@ -1,0 +1,13 @@
+{
+  "zone": "example.org",
+  "alias": "registry.example.org",
+  "primary": "192.0.2.53",
+  "port": 53,
+  "ttl": 30,
+  "key_name": "registry-cutover",
+  "key_file": "/etc/harbor/registry-cutover.key",
+  "certificates": {
+    "harbor-east.example.org": "1111111111111111111111111111111111111111111111111111111111111111",
+    "harbor-west.example.org": "2222222222222222222222222222222222222222222222222222222222222222"
+  }
+}

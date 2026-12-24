@@ -14,6 +14,7 @@ import (
 
 	"github.com/goharbor/harbor/src/common/utils"
 	"github.com/goharbor/harbor/src/pkg/cplinks"
+	"github.com/goharbor/harbor/src/pkg/cppackages"
 	"github.com/goharbor/harbor/src/pkg/cptransfer"
 	"github.com/goharbor/harbor/src/pkg/workloadidentity"
 )
@@ -30,14 +31,16 @@ type feature struct {
 }
 
 type change struct {
-	Action   string          `json:"action"`
-	Revision string          `json:"revision"`
-	Key      string          `json:"key,omitempty"`
-	Enabled  *bool           `json:"enabled,omitempty"`
-	Links    json.RawMessage `json:"links,omitempty"`
-	Bindings json.RawMessage `json:"bindings,omitempty"`
-	Profile  string          `json:"profile,omitempty"`
-	Schedule string          `json:"schedule,omitempty"`
+	RefreshSeconds *int            `json:"refreshSeconds,omitempty"`
+	Theme          theme           `json:"theme,omitempty"`
+	Action         string          `json:"action"`
+	Revision       string          `json:"revision"`
+	Key            string          `json:"key,omitempty"`
+	Enabled        *bool           `json:"enabled,omitempty"`
+	Links          json.RawMessage `json:"links,omitempty"`
+	Bindings       json.RawMessage `json:"bindings,omitempty"`
+	Profile        string          `json:"profile,omitempty"`
+	Schedule       string          `json:"schedule,omitempty"`
 }
 
 type transfer struct {
@@ -50,11 +53,15 @@ type transfer struct {
 }
 
 type view struct {
-	Revision string          `json:"revision"`
-	Writable bool            `json:"writable"`
-	Features []feature       `json:"features"`
-	Links    json.RawMessage `json:"links"`
-	Profiles []transfer      `json:"profiles"`
+	RouteOverrides int             `json:"routeOverrides"`
+	Theme          theme           `json:"theme"`
+	Routes         []packageRoute  `json:"routes"`
+	History        []entry         `json:"history"`
+	Revision       string          `json:"revision"`
+	Writable       bool            `json:"writable"`
+	Features       []feature       `json:"features"`
+	Links          json.RawMessage `json:"links"`
+	Profiles       []transfer      `json:"profiles"`
 }
 
 func (s snapshot) links() json.RawMessage {
@@ -82,7 +89,7 @@ func (r *repository) portal(s snapshot) map[string]bool {
 func (r *repository) features(s snapshot) []feature {
 	portal := r.portal(s)
 	f := []feature{
-		{"branding", "Portal branding", portal["branding"], true, true, "Use the configured product name as the browser title. The mounted Harbor theme stays active."},
+		{"branding", "Portal branding", portal["branding"], true, true, "Apply live branding and use the product name as the browser title. Turning this off keeps saved overrides for later."},
 		{"bookmarks", "Bookmarks", portal["bookmarks"], true, true, "Show saved views and tag shortcuts for each browser account."},
 		{"workloadIdentity", "Robot editor", portal["workloadIdentity"], true, true, "Show the administrator's workload identity editor."},
 	}
@@ -90,6 +97,13 @@ func (r *repository) features(s snapshot) []feature {
 		f = append(f, feature{key, title, configured && (!managed || s.enabled(key, true)), configured, managed, desc})
 	}
 	add("exchange", "Federated robot sign-in", "Control new token exchanges. Existing tokens expire normally and blocked passwords stay blocked.", workloadidentity.Active() != nil, true)
+	add("systemRobots", "System robot federation", "The mounted identity policy must allow system robot bindings. These require federated sign-in.", workloadidentity.Active().AllowsSystemRobots(), false)
+	add("organizations", "Organizations", "Manage private projects, membership and storage budgets through Organizations.", os.Getenv("HARBOR_ORGANIZATIONS") == "true", false)
+	hours := os.Getenv("HARBOR_REPORT_MAX_AGE_HOURS")
+	if hours == "" {
+		hours = "24"
+	}
+	add("reports", "Security reports", "Review scan coverage and findings. Scans older than "+hours+" hours are stale.", os.Getenv("HARBOR_SECURITY_REPORTS") == "true", false)
 	add("links", "Linked projects", "Use ranked links for authorized pulls. Pushes always target the named repository.", hasLinks(s.links()), true)
 	add("packages", "Package repositories", "Allow authenticated reads and authorized writes on the configured package routes.", os.Getenv("HARBOR_PACKAGE_REPOSITORIES_CONFIG") != "", true)
 	add("transfers", "Transfer profiles", "Use the Transfers tab to run jobs and manage recurring schedules.", os.Getenv("HARBOR_TRANSFER_CONFIG") != "", false)
@@ -109,7 +123,14 @@ func list(ctx context.Context) ([]cptransfer.Profile, error) {
 }
 
 func (r *repository) overview(ctx context.Context, s snapshot, writable bool) (view, error) {
-	result := view{s.Revision, writable, r.features(s), s.links(), []transfer{}}
+	result := view{
+		Revision: s.Revision, Writable: writable, Features: r.features(s),
+		Links: s.links(), Profiles: []transfer{}, Theme: s.Theme,
+		Routes: s.routes(cppackages.Routes()), RouteOverrides: s.routeOverrides(),
+	}
+	if result.Theme == nil {
+		result.Theme = theme{}
+	}
 	profiles, err := list(ctx)
 	if err != nil {
 		return result, unavailable
@@ -153,9 +174,19 @@ func (c change) validShape() bool {
 	}
 	toggle := c.Key != "" || c.Enabled != nil
 	task := c.Profile != "" || c.Schedule != ""
+	if c.RefreshSeconds != nil {
+		return c.Action == "refresh" && (*c.RefreshSeconds == 0 || validRefresh(*c.RefreshSeconds)) &&
+			routeKey.MatchString(c.Key) && c.Enabled == nil && !task && c.Links == nil && c.Bindings == nil && c.Theme == nil
+	}
+	if c.Theme != nil {
+		return c.Action == "theme" && !toggle && !task && c.Links == nil && c.Bindings == nil
+	}
 	switch c.Action {
-	case "toggle":
-		return c.Enabled != nil && c.Key != "" && !task && c.Links == nil && c.Bindings == nil
+	case "resetRoutes":
+		return !toggle && !task && c.Links == nil && c.Bindings == nil
+	case "toggle", "route":
+		return c.Enabled != nil && c.Key != "" && !task && c.Links == nil && c.Bindings == nil &&
+			(c.Action != "route" || routeKey.MatchString(c.Key))
 	case "links":
 		return !toggle && !task && c.Links != nil && c.Bindings == nil
 	case "bindings":
@@ -183,6 +214,18 @@ func (r *repository) apply(ctx context.Context, s *snapshot, c change) (string, 
 		return "", invalid
 	}
 	switch c.Action {
+	case "theme":
+		s.Theme = c.Theme
+		if len(s.Theme) > 0 {
+			s.Flags["branding"] = true
+		}
+		return "", nil
+	case "resetRoutes":
+		s.DisabledRoutes = nil
+		s.RefreshSeconds = nil
+		return "", nil
+	case "route", "refresh":
+		return "", s.setRoute(cppackages.Routes(), c)
 	case "toggle":
 		for _, f := range r.features(*s) {
 			if f.Key == c.Key && f.Managed && f.Configured {

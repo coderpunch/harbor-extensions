@@ -81,7 +81,7 @@ func ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			fail(w, 405, "Expected GET")
 			return
 		}
-		reply(w, 200, active.portal(s))
+		reply(w, 200, active.publicPreferences(s))
 		return
 	}
 	user, ok := security.FromContext(ctx)
@@ -124,7 +124,7 @@ func ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			case errors.Is(err, conflict):
 				fail(w, 409, conflict.Error())
 			case errors.Is(err, invalid):
-				fail(w, 400, "Check feature availability, project links, issuer restrictions or transfer settings")
+				fail(w, 400, "Check feature availability, package routes, project links, issuer restrictions or transfer settings")
 			case errors.Is(err, unavailable):
 				fail(w, 503, "Check Jobservice and the configured transfer profile")
 			default:
@@ -142,5 +142,6 @@ func ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		fail(w, 503, "Unable to load transfer profiles. Refresh before retrying.")
 		return
 	}
+	data.History = active.history(ctx, s.Revision)
 	reply(w, 200, data)
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {adminEnabled, artifactLink, artifactURL, parsePolicy, portalFlags, readBookmarks, record, repository, viewPath} from './model.js';
+import {applyBranding, robotPicker} from './settings.js';
 import {action, el, input, review} from './ui.js';
 
 const features = '/api/cp/v1/features';
@@ -8,8 +9,8 @@ const currentUser = '/api/v2.0/users/current';
 const api = '/api/v2.0/projects';
 const page = () => location.pathname + location.search;
 
-async function request(path, signal, body) {
-    const headers = new Headers({ Accept: 'application/json' });
+async function request(path, {signal, body, csv = false} = {}) {
+    const headers = new Headers({ Accept: csv ? 'text/csv' : 'application/json' });
     if (body) {
         // Core checks browser origin and Fetch Metadata. Mirror the upstream
         // Angular client when a legacy CSRF token is present in this browser.
@@ -22,6 +23,12 @@ async function request(path, signal, body) {
         redirect: 'error', headers, method: body ? 'POST' : 'GET',
         body: body ? JSON.stringify(body) : undefined,
     });
+    if (csv && res.ok) {
+        if (res.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'text/csv') {
+            throw Error('Harbor did not return a CSV file.');
+        }
+        return res.blob();
+    }
     const data = await res.json().catch(() => null);
     if (!res.ok || !data) {
         const detail = typeof data?.error === 'string' ? data.error : data?.errors?.[0]?.message;
@@ -143,7 +150,8 @@ async function identityView(box, get, run, administration) {
             if (!result.valid) throw Error('No usable issuer keys.');
             return 'Verified ' + result.usable_keys + ' issuer keys for ' + binding.username;
         })));
-        row.append(el('span', binding.username + ' / ' + binding.robot_name + (binding.disabled ? ' · Paused' : '')), controls);
+        row.append(el('span', binding.username + ' / ' + binding.robot_name +
+            (binding.level === 'system' ? ' · System robot' : '') + (binding.disabled ? ' · Paused' : '')), controls);
         list.append(row);
     }
     editor.addEventListener('input', () => {
@@ -155,11 +163,8 @@ async function identityView(box, get, run, administration) {
             pause.checked = draft.get(key)?.disabled === true;
         }
     });
-    const project = input(box, 'Project ID for robot lookup', 'e.g. 27', 18);
-    project.value = /^\/harbor\/projects\/(\d+)/.exec(location.pathname)?.[1] || '';
     const toolbar = el('div', '', 'cp-buttons');
-    const choices = el('ul');
-    box.append(toolbar, choices);
+    robotPicker(box, editor, toolbar, get, run, cfg);
 
     async function validate(download) {
         const source = editor.value;
@@ -188,7 +193,7 @@ async function identityView(box, get, run, administration) {
         const result = await get(identity, {override:bindings});
         if (!result.valid || source !== editor.value) throw Error('Validate the current draft again.');
         review(box, 'Replace live bindings?',
-            'These changes affect registry access. Review the robot IDs, subjects, claims and static login restrictions before continuing.',
+            'System robots may grant access across projects. Review the robot IDs, subjects, claims and static login restrictions before continuing.',
             () => run(async () => {
                 if (source !== editor.value) throw Error('Validate the current draft again.');
                 try {
@@ -201,38 +206,7 @@ async function identityView(box, get, run, administration) {
             }));
     }
 
-    function add(robot) {
-        const current = parsePolicy(editor.value);
-        current.bindings.push({
-            username: 'wi-' + robot.id, issuer: '', jwks_url: '', subject: '', audience: location.origin,
-            robot_id: robot.id, robot_name: robot.name, federated_only: true,
-        });
-        editor.value = format(current);
-        choices.replaceChildren();
-        editor.focus();
-        editor.scrollTop = editor.scrollHeight;
-        return 'Fill in the issuer, key URL, exact subject and claim rules. Review the static login restriction before rollout.';
-    }
-
-    async function discover(index = 1) {
-        if (!/^[1-9]\d*$/.test(project.value)) throw Error('Enter a project ID or open a project first.');
-        const q = 'Level=project,ProjectID=' + project.value;
-        const robots = await get('/api/v2.0/robots?' + new URLSearchParams({q, page_size: 20, page: index}));
-        choices.replaceChildren();
-        for (const robot of robots) {
-            if (robot.level !== 'project' || robot.disable || robot.disabled ||
-                robot.editable === false || (robot.expires_at > 0 && robot.expires_at * 1000 <= Date.now())) continue;
-            const row = el('li');
-            row.append(el('span', robot.name + ' · #' + robot.id), action('Add binding', () => run(() => add(robot))));
-            choices.append(row);
-        }
-        if (!choices.children.length) choices.append(el('li', 'No available project robots on this page.'));
-        if (index > 1) choices.append(action('Previous', () => run(() => discover(index - 1))));
-        if (robots.length === 20) choices.append(action('Next', () => run(() => discover(index + 1))));
-    }
-
-    toolbar.append(action('Find robots', () => run(() => discover())),
-        action('Validate', () => run(() => validate(false))),
+    toolbar.append(action('Validate', () => run(() => validate(false))),
         action('Validate and download', () => run(() => validate(true)), live ? '' : 'cp-primary'));
     if (live) toolbar.append(action('Save live bindings', () => run(saveBindings), 'cp-primary'));
 }
@@ -250,7 +224,8 @@ function panel(flags, closePanel) {
     const header = el('header'), body = el('section'), status = el('p', '', 'cp-status');
     status.setAttribute('role', 'status');
     const controller = new AbortController();
-    const get = (path, value) => request(path, controller.signal, value);
+    const fetchPanel = (path, options) => request(path, {...options, signal:controller.signal});
+    const get = (path, body) => fetchPanel(path, {body});
     const run = async task => {
         if (body.inert) return;
         try {
@@ -284,6 +259,17 @@ function panel(flags, closePanel) {
                 try { bookmarkView(box, user, get, run); }
                 catch { box.append(el('p', 'Browser storage is unavailable. Bookmarks are disabled.')); }
             });
+        }
+        const mount = (display, box) => {
+            if (controller.signal.aborted) return;
+            const dispose = display(box, {request:fetchPanel, isAdmin:user.sysadmin_flag === true});
+            if (typeof dispose === 'function') controller.signal.addEventListener('abort', dispose, {once:true});
+        };
+        if (flags.organizations === true) {
+            add('Organizations', async box => mount((await import('./organizations.js')).mountOrganizations, box));
+        }
+        if (adminEnabled(flags, user, 'reports')) {
+            add('Reports', async box => mount((await import('./reports.js')).mountReports, box));
         }
         if (adminEnabled(flags, user, 'workloadIdentity')) {
             add('Workload identity', box => identityView(box, get, run, flags.administration === true));
@@ -323,14 +309,14 @@ function panel(flags, closePanel) {
 
 async function init() {
     const local = await request('/cp/features.json');
-    const flags = portalFlags(local, local.administration === true
-        ? await request('/api/cp/v1/portal').catch(() => null) : null);
+    const preferences = local.administration === true
+        ? await request('/api/cp/v1/portal').catch(() => null) : null;
+    const flags = portalFlags(local, preferences);
     if (flags.branding === true) {
         const settings = await request('/setting.json').catch(() => null);
-        const title = settings?.product?.name;
-        if (typeof title === 'string' && title.trim()) document.title = title;
+        applyBranding(preferences, settings);
     }
-    if (flags.bookmarks !== true && flags.workloadIdentity !== true && flags.administration !== true) return;
+    if (!['bookmarks', 'organizations', 'reports', 'workloadIdentity', 'administration'].some(key => flags[key] === true)) return;
     let modal, account, name;
     const trigger = action('Registry tools', () => {
         if (!modal) modal = panel(flags, () => { modal = null; });

@@ -5,6 +5,9 @@ client endpoint. Choose one backend for each project and format.
 
 * **Harbor storage** publishes OCI artifacts through the local Harbor Core
   distribution API. Use [native.json](native.json) as a starting point.
+* **Harbor pull-through cache** uses Harbor storage to fill read-only package
+  routes from approved HTTPS repositories. See [configuration and limits](cache.md)
+  and [cache.json](cache.json).
 * **External storage** connects an existing repository manager or a caching
   proxy. Use [example.json](example.json). Omitting `storage` keeps this mode.
   The external manager owns inventory, quotas, retention and upstream caching.
@@ -35,12 +38,12 @@ or make its upload Location match the origin exactly. Disable redirects to
 object storage. Keep authentication on all endpoints.
 
 Create a dedicated project robot for storage with repository pull and, if
-publishing or seeding, push. Mount a secret file containing one HTTP
+publishing, seeding or caching, push. Mount a secret file containing one HTTP
 `Basic <base64(username:secret)>` value at `authorization_file`. Use the
 current full project robot name, for example `robot$demo+storage`. Keep this
 credential separate from client credentials. Rotation requires a restart
-because Core reads this file at startup. A read-only route can use a
-pull-only storage robot. Each operation first checks the client's normal
+because Core reads this file at startup. A read-only route without upstream caching
+can use a pull-only storage robot. Each operation first checks the client's normal
 Harbor project permissions.
 
 Each object lives in `<project>/cp-packages/<format>`. The OCI manifest
@@ -100,7 +103,7 @@ therefore consume space. Account for incomplete uploads during cleanup.
 | Cargo | Publish and fetch via a sparse index, generated authenticated config and checksum. Dependencies can reference the current registry or crates.io. Maximum 1 MiB metadata, 32 MiB compressed crate, 128 MiB unpacked and 4 MiB index per crate. |
 | Maven | PUT releases, POMs, checksums and repository metadata. `maven-metadata.xml` and its common checksum files are mutable. Replacing an existing snapshot payload at a fixed path is unavailable. |
 | Nix | PUT NAR files and narinfo objects. Seed `nix-cache-info` separately. Use signed cache metadata and verify signatures in Nix. |
-| Go and Homebrew | Seed a complete module proxy tree or bottle tree and exact metadata. Clients read the stored bytes. Go version lists and latest metadata and Homebrew JSON metadata can advance. There is no automatic upstream lookup. |
+| Go and Homebrew | Seed a complete module proxy tree or bottle tree and exact metadata. Clients read the stored bytes. Go version lists and latest metadata and Homebrew JSON metadata can advance. For on-demand fetching, configure a [cache route](cache.md) separately. |
 
 ### Seeding a native tree
 
@@ -173,6 +176,10 @@ Uploads need a Content-Length and allow up to 256 MiB with no HTTP content
 encoding. For external writes the timeout is 90 seconds and the receipt limit is 1 MiB. Downloads
 have a ten-minute timeout. An external write may have succeeded even if Core
 returns an error. Check the package manager before retrying.
+
+For native caches the [supported upstream layouts](cache.md#supported-layouts)
+are narrower. The same project authorization and storage limits apply on hits,
+refreshes and initial downloads.
 
 ## Run the external example backends
 

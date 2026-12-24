@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package workloadidentity exchanges an issuer-signed identity for a pinned
-// project robot. Harbor still owns the robot and all authorization decisions.
+// Harbor robot. Harbor still owns the robot and all authorization decisions.
 package workloadidentity
 
 import (
@@ -38,6 +38,7 @@ type binding struct {
 	CABundle         string            `json:"ca_bundle,omitempty"`
 	Disabled         bool              `json:"disabled,omitempty"`
 	FederatedOnly    bool              `json:"federated_only,omitempty"`
+	Level            string            `json:"level,omitempty"`
 	RobotID          int64             `json:"robot_id"`
 	RobotName        string            `json:"robot_name"`
 	keys             *rotatingKeys
@@ -45,8 +46,10 @@ type binding struct {
 }
 
 type configuration struct {
-	SecretlessPrefix string    `json:"secretless_prefix,omitempty"`
-	Bindings         []binding `json:"bindings"`
+	AllowSystemRobots      bool      `json:"allow_system_robots,omitempty"`
+	SecretlessSystemPrefix string    `json:"secretless_system_prefix,omitempty"`
+	SecretlessPrefix       string    `json:"secretless_prefix,omitempty"`
+	Bindings               []binding `json:"bindings"`
 }
 
 // Keep each issuer's entire trust policy together. Checking URLs, roots,
@@ -84,6 +87,7 @@ func Active() *Verifier { return active }
 
 type Target struct {
 	ID     int64
+	System bool
 	Name   string
 	Expiry time.Time
 }
@@ -120,14 +124,19 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 	if problems, err := strict.UnmarshalStrict(data, &cfg); err != nil || len(problems) > 0 || cfg.Bindings == nil {
 		return nil, errors.New("expected strict JSON with a bindings array")
 	}
-	if len(cfg.Bindings) == 0 && cfg.SecretlessPrefix == "" {
-		return nil, errors.New("expected at least one binding or a secretless_prefix")
+	if len(cfg.Bindings) == 0 && cfg.SecretlessPrefix == "" && cfg.SecretlessSystemPrefix == "" {
+		return nil, errors.New("expected at least one binding or a secretless robot prefix")
 	}
 	if cfg.SecretlessPrefix != "" && !prefixPattern.MatchString(cfg.SecretlessPrefix) {
 		return nil, errors.New("secretless_prefix must be a lowercase name ending in a hyphen")
 	}
-	if base != nil && cfg.SecretlessPrefix != base.config.SecretlessPrefix {
-		return nil, errors.New("secretless_prefix is controlled by the mounted file")
+	if cfg.SecretlessSystemPrefix != "" && (!cfg.AllowSystemRobots || !prefixPattern.MatchString(cfg.SecretlessSystemPrefix)) {
+		return nil, errors.New("secretless_system_prefix requires allow_system_robots and a lowercase name ending in a hyphen")
+	}
+	if base != nil && (cfg.SecretlessPrefix != base.config.SecretlessPrefix ||
+		cfg.AllowSystemRobots != base.config.AllowSystemRobots ||
+		cfg.SecretlessSystemPrefix != base.config.SecretlessSystemPrefix) {
+		return nil, errors.New("robot prefixes and allow_system_robots are controlled by the mounted file")
 	}
 	v := &Verifier{
 		config:        cfg,
@@ -146,6 +155,16 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 			strings.TrimSpace(b.Subject) == "" || strings.TrimSpace(b.Audience) == "" ||
 			b.RobotID <= 0 || strings.TrimSpace(b.RobotName) == "" {
 			return nil, fmt.Errorf("binding %d has a duplicate username or invalid required fields", i+1)
+		}
+		switch b.Level {
+		case "", "project":
+			// Keep the original default for every pre-existing binding.
+		case "system":
+			if !cfg.AllowSystemRobots || !b.FederatedOnly || strings.Contains(b.RobotName, "+") {
+				return nil, fmt.Errorf("binding %d requires allow_system_robots, federated_only and a full system robot name", i+1)
+			}
+		default:
+			return nil, fmt.Errorf("binding %d requires level project or system", i+1)
 		}
 		for key, value := range b.Claims {
 			if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
@@ -184,7 +203,7 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 		v.bindings[b.Username] = b
 		if b.FederatedOnly {
 			project, name, found := strings.Cut(b.RobotName, "+")
-			if !found || project == "" || name == "" {
+			if b.Level != "system" && (!found || project == "" || name == "") {
 				return nil, fmt.Errorf("binding %d requires the full project robot name", i+1)
 			}
 			v.locked[robotIdentity{b.RobotID, b.RobotName}] = true
@@ -248,5 +267,5 @@ func (v *Verifier) Verify(ctx context.Context, username, rawJWT string) (Target,
 			return Target{}, false
 		}
 	}
-	return Target{ID: b.RobotID, Name: b.RobotName, Expiry: token.Expiry}, true
+	return Target{ID: b.RobotID, System: b.Level == "system", Name: b.RobotName, Expiry: token.Expiry}, true
 }

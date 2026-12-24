@@ -1,0 +1,60 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.cp-dialog .cp-lookup { padding-block: 12px; }
+.cp-dialog .cp-lookup p { margin: 4px 0 8px; font-size: 13px; }
+.cp-dialog .cp-lookup > label[hidden] { display: none; }
+.cp-admin > .cp-row { flex-wrap: wrap; }
+.cp-admin > .cp-row .cp-sections { flex: 1 1 auto; }
+.cp-admin .cp-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 14px;
+}
+.cp-admin .cp-theme-grid label { position: relative; }
+.cp-admin .cp-theme-grid input:read-only { background: var(--soft); }
+.cp-admin .cp-theme-grid .cp-full { grid-column: 1 / -1; }
+.cp-admin .cp-swatch {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  inset-inline-end: 10px;
+  bottom: 10px;
+  pointer-events: none;
+}
+.cp-admin .cp-theme-grid label:has(.cp-swatch) input { padding-inline-end: 34px; }
+.cp-admin .cp-row time { color: var(--muted); font-size: 13px; }
+.cp-admin .cp-row > .cp-pill { flex-shrink: 0; }
+.cp-admin .cp-pill + p { margin-top: 8px; }
+@media (max-width: 550px) {
+  .cp-admin .cp-theme-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Limit custom product names and logos in the native Portal header. */
+harbor-app.cp-themed clr-header .branding img[src^="/images/"] { object-fit: contain; max-height: 40px; max-width: 48px; }
+harbor-app.cp-themed clr-header .branding .title { max-width: min(220px, 20vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+harbor-app.cp-themed about-dialog .cp-intro { overflow-wrap: anywhere; }
+harbor-app.cp-themed .login-body > .title,
+harbor-app.cp-themed about-dialog .dialog-body .content { overflow-wrap: anywhere; }
+
+.cp-admin .cp-preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.cp-admin .cp-preview-header, .cp-admin .cp-preview-title { display: flex; align-items: center; gap: 10px; }
+.cp-admin .cp-preview-header, .cp-admin .cp-preview-login { color: #fff; border-radius: 6px; padding: 12px; }
+.cp-admin .cp-preview-header { min-height: 54px; }
+.cp-admin .cp-preview-title { margin-bottom: 6px; }
+.cp-admin .cp-preview-title img { height: 16px; width: 16px; }
+.cp-admin .cp-preview-header img { width: 32px; height: 30px; object-fit: contain; }
+.cp-admin .cp-preview-login {
+  display: flex;
+  align-items: center;
+  position: relative;
+  margin: 12px 0;
+  min-height: 110px;
+  overflow: hidden;
+  background: var(--soft);
+}
+.cp-admin .cp-preview-login img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cp-admin .cp-preview-login strong { position: relative; background: var(--pane); color: var(--ink); padding: 12px; border-radius: 4px; }
+@media (max-width: 550px) {
+  .cp-admin .cp-preview { grid-template-columns: minmax(0, 1fr); }
+}

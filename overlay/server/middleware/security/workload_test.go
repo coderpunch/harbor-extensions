@@ -23,14 +23,18 @@ import (
 
 const tokenURL = "/service/token?service=harbor-registry&scope=repository:demo/app:pull"
 
-type testVerifier struct{}
+type testVerifier struct{ system bool }
 
 func (testVerifier) StaticBlocked(_ int64, name string, _ string) bool {
 	return name == "robot$demo+locked"
 }
 
-func (testVerifier) Verify(_ context.Context, username, password string) (workloadidentity.Target, bool) {
-	return workloadidentity.Target{ID: 7, Name: "robot$demo+ci"}, username == "wi-ci" && password == "valid-jwt"
+func (v testVerifier) Verify(_ context.Context, username, password string) (workloadidentity.Target, bool) {
+	target := workloadidentity.Target{ID: 7, Name: "robot$demo+ci", System: v.system}
+	if v.system {
+		target.Name = "robot$global-ci"
+	}
+	return target, username == "wi-ci" && password == "valid-jwt"
 }
 
 func TestWorkloadPassThrough(t *testing.T) {
@@ -129,6 +133,54 @@ func TestWorkloadRobot(t *testing.T) {
 			})
 			require.True(t, handleWorkload(w, req, next, testVerifier{}, robots))
 			if tc.allow {
+				require.Equal(t, http.StatusNoContent, w.Code)
+			} else {
+				require.Equal(t, http.StatusUnauthorized, w.Code)
+			}
+		})
+	}
+}
+
+func TestWorkloadSystemRobot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*robotctl.Robot)
+	}{
+		{"active", nil},
+		{"project instead", func(r *robotctl.Robot) { r.Level = robotctl.LEVELPROJECT; r.ProjectID = 3 }},
+		{"project reference", func(r *robotctl.Robot) { r.ProjectID = 3 }},
+		{"different ID", func(r *robotctl.Robot) { r.ID++ }},
+		{"changed prefix", func(r *robotctl.Robot) { r.Name = "bot$global-ci" }},
+		{"hidden", func(r *robotctl.Robot) { r.Visible = false }},
+		{"legacy", func(r *robotctl.Robot) { r.Editable = false }},
+		{"disabled", func(r *robotctl.Robot) { r.Disabled = true }},
+		{"expired", func(r *robotctl.Robot) { r.ExpiresAt = time.Now().Unix() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			robot := &robotctl.Robot{
+				Robot: model.Robot{ID: 7, Name: "robot$global-ci", ExpiresAt: -1, Visible: true},
+				Level: robotctl.LEVELSYSTEM, Editable: true,
+			}
+			if tc.edit != nil {
+				tc.edit(robot)
+			}
+			robots := mockrobot.NewController(t)
+			robots.On("Get", mock.Anything, int64(7), &robotctl.Option{WithPermission: true}).Return(robot, nil).Once()
+			req := httptest.NewRequest("GET", tokenURL, nil)
+			req.SetBasicAuth("wi-ci", "valid-jwt")
+			w := httptest.NewRecorder()
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.True(t, workloadidentity.SystemExchange(r.Context()))
+				require.Empty(t, r.Header.Get("Authorization"))
+				sc, ok := security.FromContext(r.Context())
+				require.True(t, ok)
+				require.Equal(t, robot.Name, sc.GetUsername())
+				require.False(t, sc.IsSysAdmin())
+				require.False(t, sc.IsSolutionUser())
+				w.WriteHeader(http.StatusNoContent)
+			})
+			require.True(t, handleWorkload(w, req, next, testVerifier{system: true}, robots))
+			if tc.edit == nil {
 				require.Equal(t, http.StatusNoContent, w.Code)
 			} else {
 				require.Equal(t, http.StatusUnauthorized, w.Code)

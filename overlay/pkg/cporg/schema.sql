@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: Apache-2.0
+CREATE TABLE IF NOT EXISTS public.cp_org_changes_v1 (
+    revision bigserial PRIMARY KEY,
+    actor_id integer NOT NULL,
+    actor text NOT NULL,
+    organization text NOT NULL,
+    action text NOT NULL CHECK (action IN ('save','delete')),
+    previous jsonb,
+    current_state jsonb,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE IF NOT EXISTS public.cp_orgs_v1 (
+    name text PRIMARY KEY CHECK (name ~ '^[a-z][a-z0-9-]{0,62}$'),
+    revision bigint NOT NULL REFERENCES public.cp_org_changes_v1(revision),
+    budget_gib bigint NOT NULL CHECK (budget_gib BETWEEN 1 AND 104857600)
+);
+CREATE TABLE IF NOT EXISTS public.cp_org_projects_v1 (
+    project_id integer PRIMARY KEY REFERENCES public.project(project_id),
+    organization text NOT NULL REFERENCES public.cp_orgs_v1(name),
+    name text NOT NULL UNIQUE,
+    quota_gib bigint NOT NULL CHECK (quota_gib BETWEEN 1 AND 1048576)
+);
+CREATE INDEX IF NOT EXISTS cp_org_project_reference_v1 ON public.cp_org_projects_v1 ((project_id::text));
+CREATE INDEX IF NOT EXISTS cp_org_project_owner_v1 ON public.cp_org_projects_v1 (organization);
+CREATE TABLE IF NOT EXISTS public.cp_org_members_v1 (
+    organization text NOT NULL REFERENCES public.cp_orgs_v1(name),
+    user_id integer NOT NULL REFERENCES public.harbor_user(user_id),
+    username text NOT NULL,
+    role text NOT NULL CHECK (role IN ('admin','developer','guest','limited_guest','none')),
+    PRIMARY KEY (organization,user_id),
+    UNIQUE (organization,username)
+);
+
+-- Both native Harbor APIs and background jobs write these tables. The managing
+-- transaction removes the association under locks and reinstates it before
+-- commit. There is no session flag that can accidentally leak into the pool.
+CREATE OR REPLACE FUNCTION public.cp_org_guard_v1() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+    blocked boolean := false;
+    allocation bigint;
+BEGIN
+    CASE TG_TABLE_NAME
+    WHEN 'properties' THEN
+        IF NEW.k = 'quota_per_project_enable' AND lower(NEW.v) NOT IN ('true','1') THEN
+            blocked := EXISTS (SELECT FROM public.cp_org_projects_v1);
+        END IF;
+    WHEN 'harbor_user' THEN
+        IF TG_OP = 'DELETE' OR NEW.deleted OR NOT NEW.sysadmin_flag THEN
+            blocked := EXISTS (SELECT FROM public.cp_org_projects_v1 a
+                               JOIN public.project p USING(project_id) WHERE p.owner_id = OLD.user_id);
+        END IF;
+    WHEN 'quota' THEN
+        blocked := OLD.reference = 'project' AND EXISTS (
+            SELECT FROM public.cp_org_projects_v1 WHERE project_id::text = OLD.reference_id);
+    WHEN 'quota_usage' THEN
+        IF OLD.reference = 'project' THEN
+            SELECT quota_gib * 1073741824 INTO allocation
+            FROM public.cp_org_projects_v1 WHERE project_id::text = OLD.reference_id;
+            IF FOUND THEN
+                -- A reservation can read an old hard limit and a new usage
+                -- version in separate queries. Recheck against the allocation.
+                blocked := TG_OP = 'DELETE' OR OLD.reference IS DISTINCT FROM NEW.reference
+                    OR OLD.reference_id IS DISTINCT FROM NEW.reference_id
+                    OR OLD.id IS DISTINCT FROM NEW.id
+                    OR (NEW.used->>'storage') IS NULL
+                    OR (NEW.used->>'storage')::bigint NOT BETWEEN 0 AND allocation;
+            END IF;
+        END IF;
+    WHEN 'project_metadata' THEN
+        IF TG_OP = 'UPDATE' AND OLD.project_id = NEW.project_id AND OLD.name = NEW.name
+           AND OLD.value IS NOT DISTINCT FROM NEW.value THEN
+            RETURN NEW;
+        END IF;
+        blocked := EXISTS (SELECT FROM public.cp_org_projects_v1
+                            WHERE (OLD.name = 'public' AND project_id = OLD.project_id)
+                               OR (NEW.name = 'public' AND project_id = NEW.project_id));
+    WHEN 'project' THEN
+        IF TG_OP = 'UPDATE' AND OLD.owner_id = NEW.owner_id AND OLD.deleted = NEW.deleted
+           AND OLD.name = NEW.name AND OLD.project_id = NEW.project_id
+           AND OLD.registry_id IS NOT DISTINCT FROM NEW.registry_id THEN
+            RETURN NEW;
+        END IF;
+        blocked := EXISTS (SELECT FROM public.cp_org_projects_v1 WHERE project_id = OLD.project_id);
+    WHEN 'robot' THEN
+        -- Harbor creates hidden, short-lived credentials for each scan.
+        -- The public robot API always sets visible and a real creator ID.
+        IF TG_OP = 'INSERT' AND NOT NEW.visible AND NEW.creator_type = 'local'
+           AND NEW.creator_ref = 0 AND NEW.description = 'for scan' AND NEW.duration = -1 THEN
+            RETURN NEW;
+        END IF;
+        blocked := EXISTS (SELECT FROM public.cp_org_projects_v1
+                            WHERE project_id IN (OLD.project_id, NEW.project_id));
+    WHEN 'project_member' THEN
+        blocked := EXISTS (SELECT FROM public.cp_org_projects_v1
+                            WHERE project_id IN (OLD.project_id, NEW.project_id));
+    END CASE;
+    IF blocked THEN
+        RAISE EXCEPTION 'organization controls this project' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS cp_org_guard_v1 ON public.project;
+CREATE TRIGGER cp_org_guard_v1 BEFORE UPDATE OR DELETE ON public.project
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_guard_v1 ON public.project_metadata;
+CREATE TRIGGER cp_org_guard_v1 BEFORE INSERT OR UPDATE OR DELETE ON public.project_metadata
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_guard_v1 ON public.project_member;
+CREATE TRIGGER cp_org_guard_v1 BEFORE INSERT OR UPDATE OR DELETE ON public.project_member
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_guard_v1 ON public.robot;
+CREATE TRIGGER cp_org_guard_v1 BEFORE INSERT OR UPDATE ON public.robot
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_guard_v1 ON public.quota;
+CREATE TRIGGER cp_org_guard_v1 BEFORE UPDATE OR DELETE ON public.quota
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_guard_v1 ON public.quota_usage;
+CREATE TRIGGER cp_org_guard_v1 BEFORE UPDATE OR DELETE ON public.quota_usage
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_guard_v1 ON public.harbor_user;
+CREATE TRIGGER cp_org_guard_v1 BEFORE UPDATE OF sysadmin_flag,deleted OR DELETE ON public.harbor_user
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_guard_v1 ON public.properties;
+CREATE TRIGGER cp_org_guard_v1 BEFORE INSERT OR UPDATE ON public.properties
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_guard_v1();

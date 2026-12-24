@@ -39,7 +39,12 @@ case $component in
       nginx -t
       cd /usr/share/nginx/html
       grep -q /cp/panel.js index.html
-      test -s cp/panel.js && test -s cp/panel.css && test -s cp/features.json
+      for module in panel organizations reports settings; do
+        test -s "cp/$module.js"
+        test -s "cp/$module.css"
+      done
+      test -s cp/features.json
+      test -s cp/administration.js
     '
     exit 0
     ;;

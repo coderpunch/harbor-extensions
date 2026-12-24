@@ -57,7 +57,7 @@ export function parsePolicy(raw) {
 }
 
 export function adminEnabled(flags, user, feature) {
-    return (feature === 'workloadIdentity' || feature === 'administration') &&
+    return ['workloadIdentity', 'administration', 'reports'].includes(feature) &&
         flags?.[feature] === true && user?.sysadmin_flag === true;
 }
 
@@ -96,4 +96,70 @@ export function cronExpression(text) {
         throw Error('Enter six cron fields with seconds set to 0. Example for daily at 02:30 UTC is 0 30 2 * * *.');
     }
     return fields.join(' ');
+}
+
+export const themeFields = [
+    ['name', 'Product name', 80, 'Registry'],
+    ['loginTitle', 'Sign-in title', 160, 'Welcome'],
+    ['introduction', 'About introduction', 512, 'Tell people about the registry'],
+    ['logoLight', 'Light logo', 256, '/images/logo.svg', 'image'],
+    ['logoDark', 'Dark logo', 256, '/images/logo-dark.svg', 'image'],
+    ['faviconLight', 'Light browser icon', 256, '/images/icon.png', 'image'],
+    ['faviconDark', 'Dark browser icon', 256, '/images/icon-dark.png', 'image'],
+    ['headerLight', 'Light header', 7, '#103344', 'color'],
+    ['headerDark', 'Dark header', 7, '#0C2736', 'color'],
+    ['loginImage', 'Sign-in background image', 256, '/images/cover.jpg', 'image'],
+    ['loginBackground', 'Sign-in background color', 7, '#173546', 'color'],
+];
+
+// The public preference response and the editor use the same allowlist.
+// Only trusted static files may be used as CSS backgrounds, icons or logos.
+export function themeOverrides(input) {
+    const theme = {};
+    for (const [key, title, limit, , type] of themeFields) {
+        const value = input?.[key];
+        if (value === undefined || value === '') continue;
+        if (typeof value !== 'string' || value.trim() !== value || /\p{Cc}/u.test(value) || [...value].length > limit) {
+            throw Error(title + ' must have up to ' + limit + ' characters without controls or surrounding spaces.');
+        }
+        if (type === 'color' && !/^#[0-9a-fA-F]{6}$/.test(value)) {
+            throw Error(title + ' must be a six-digit hex color such as #103344.');
+        }
+        if (type === 'image' && !/^\/images\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.(?:svg|png|jpe?g|webp|ico)$/.test(value)) {
+            throw Error(title + ' must be a local image path such as /images/registry.svg.');
+        }
+        theme[key] = value;
+    }
+    return theme;
+}
+
+export function availableRobot(robot, level) {
+    return ['project', 'system'].includes(level) && robot?.level === level &&
+        Number.isSafeInteger(robot.id) && robot.id > 0 && typeof robot.name === 'string' &&
+        robot.name.trim() !== '' && !(level === 'system' && robot.name.includes('+')) &&
+        !robot.disable && !robot.disabled && robot.editable !== false &&
+        !(robot.expires_at > 0 && robot.expires_at * 1000 <= Date.now());
+}
+
+export function robotBinding(robot, level, policy, audience) {
+    if (!availableRobot(robot, level)) throw Error('Find an active robot for the selected level.');
+    if (level === 'system' && policy.allow_system_robots !== true) {
+        throw Error('System robots require allow_system_robots in the mounted policy and the draft.');
+    }
+    const username = 'wi-' + robot.id;
+    if (policy.bindings.some(binding => binding.username === username)) {
+        throw Error('The draft already has an account named ' + username + '. Review it before adding another.');
+    }
+    return {
+        username, issuer: '', jwks_url: '', subject: '', audience,
+        robot_id: robot.id, robot_name: robot.name, federated_only: true,
+        ...(level === 'system' ? {level} : {}),
+    };
+}
+
+export function refreshSeconds(value) {
+    if (!/^[1-9]\d*$/.test(value) || Number(value) < 60 || Number(value) > 86400) {
+        throw Error('Enter a whole number of seconds from 60 to 86400.');
+    }
+    return Number(value);
 }

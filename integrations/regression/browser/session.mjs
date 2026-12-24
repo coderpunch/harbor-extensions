@@ -8,7 +8,7 @@ const {origin, admin, ordinary, portal, pin} = JSON.parse(fs.readFileSync(0, 'ut
 assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
 const root = fs.realpathSync(portal);
 const flags = JSON.parse(fs.readFileSync(path.join(root, 'cp/features.json'), 'utf8'));
-assert.equal(flags.administration, false);
+for (const key of ['administration', 'organizations', 'reports']) assert.equal(flags[key], false);
 
 let stage = 'launch';
 let browser;
@@ -27,7 +27,7 @@ try {
         if (url.origin !== origin) return route.abort();
         const p = url.pathname;
         if (p.startsWith('/api/') || p.startsWith('/c/')) return route.continue();
-        if (p === '/cp/features.json') return route.fulfill({json: {...flags, administration: true}});
+        if (p === '/cp/features.json') return route.fulfill({json: {...flags, administration: true, organizations: true, reports: true}});
         const file = path.join(root, /^\/(?:harbor|account|$)/.test(p) ? 'index.html' : p);
         if (!fs.existsSync(file) || !fs.realpathSync(file).startsWith(root + '/') || !fs.statSync(file).isFile()) {
             return route.fulfill({status: 404});
@@ -66,13 +66,38 @@ try {
     await trigger.click();
     await dialog.getByLabel('Name', {exact: true}).waitFor();
     assert.equal(await button('Features').count(), 0);
+    assert.equal(await button('Reports').count(), 0);
+    stage = 'organization delegate';
+    await button('Organizations').click();
+    await button('Open north').waitFor();
+    assert.equal(await button('New organization').count(), 0);
+    await button('Open north').click();
+    await dialog.getByLabel('Quota (GiB)').fill('2');
+    await button('Review changes').click();
+    await button('Confirm').click();
+    await dialog.getByText('north saved.', {exact: true}).waitFor();
     await logout();
-    console.log('PASS: ordinary account cannot access feature administration');
+    console.log('PASS: delegate changed an assigned quota without system administration controls');
 
     stage = 'administrator login';
     await login(admin);
     assert.equal(await current(), 200);
     await trigger.click();
+    stage = 'system administrator organization directory';
+    await button('Organizations').click();
+    await button('New organization').waitFor();
+    await button('Open north').click();
+    assert.equal(await dialog.getByLabel('Quota (GiB)').inputValue(), '2');
+    stage = 'scan coverage';
+    await button('Reports').click();
+    await button('Coverage CSV').waitFor();
+    const [download] = await Promise.all([page.waitForEvent('download'), button('Coverage CSV').click()]);
+    assert.equal(download.suggestedFilename(), 'harbor-coverage.csv');
+    const csv = fs.readFileSync(await download.path(), 'utf8');
+    assert.match(csv, /demo/);
+    assert.match(csv, /missing/);
+    await download.delete();
+    console.log('PASS: administrator downloaded real scan coverage for the unscanned image');
     await button('Features').click();
     stage = 'save';
     await branding.waitFor();
@@ -85,12 +110,20 @@ try {
     assert.equal(saved.status(), 200);
     assert.equal((await saved.request().allHeaders()).origin, origin);
     await dialog.getByText('Request accepted.', {exact: false}).waitFor();
+    stage = 'branding and change history';
+    await button('Branding').click();
+    await dialog.getByLabel('Product name').fill('North registry');
+    await button('Save branding').click();
+    await button('Confirm').click();
+    await button('History').click();
+    await dialog.getByText('admin · theme', {exact: true}).waitFor();
     stage = 'reload';
     await page.reload();
     await trigger.click();
     await button('Features').click();
     await branding.waitFor();
     assert.equal(await branding.getAttribute('aria-checked'), 'true');
+    await page.waitForFunction(() => document.title === 'North registry');
     stage = 'administrator logout';
     await logout();
     assert.deepEqual(errors, []);

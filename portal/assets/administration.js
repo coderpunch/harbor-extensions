@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 import {action, el, input, review} from './ui.js';
-import {cronExpression, projectLinks} from './model.js';
+import {cronExpression, projectLinks, refreshSeconds, themeFields, themeOverrides} from './model.js';
 
 const endpoint = '/api/cp/v1/features';
 const group = () => el('div', '', 'cp-buttons');
 const row = () => el('div', '', 'cp-row');
 const card = () => el('div', '', 'cp-card');
 const pill = (label, active) => el('span', label, active ? 'cp-pill cp-on' : 'cp-pill');
+
+function switchControl(name, enabled, change) {
+    const control = action(enabled ? 'On' : 'Off', change, 'cp-switch');
+    control.setAttribute('role', 'switch');
+    control.setAttribute('aria-checked', String(enabled));
+    control.setAttribute('aria-label', name);
+    return control;
+}
 
 function modules(box, state, confirm) {
     box.append(el('p', 'Changes apply to the registry. Reload Portal pages to pick up new display settings.'));
@@ -16,14 +24,10 @@ function modules(box, state, confirm) {
         const enabled = item.enabled === true;
         if (state.writable === true && item.managed === true && (enabled || item.configured === true)) {
             const verb = enabled ? 'Disable' : 'Enable';
-            const control = action(enabled ? 'On' : 'Off', () => confirm(
+            line.append(text, switchControl(item.title, enabled, () => confirm(
                 verb + ' ' + item.title + '?', item.description,
                 {action:'toggle', key:item.key, enabled:!enabled}
-            ), 'cp-switch');
-            control.setAttribute('role', 'switch');
-            control.setAttribute('aria-checked', String(enabled));
-            control.setAttribute('aria-label', item.title);
-            line.append(text, control);
+            )));
         } else {
             if (!item.managed) text.append(el('small', 'Managed by deployment'));
             line.append(text, pill(enabled ? 'On' : item.configured ? 'Off' : 'Unconfigured', enabled));
@@ -151,9 +155,141 @@ function transfers(box, state, confirm, run) {
     }
 }
 
+// Fetch only validated, locally mounted images and only on explicit preview.
+function previewBranding(preview, theme) {
+    const columns = el('div', '', 'cp-preview');
+    preview.replaceChildren(el('h3', 'Branding preview'),
+        el('p', 'Blank fields use sample values here. The live Portal uses the mounted defaults.'), columns);
+    function picture(path, title) {
+        const img = el('img');
+        img.alt = title;
+        img.addEventListener('error', () => {
+            if (img.isConnected) preview.append(el('p', 'Could not load ' + path, 'cp-notice'));
+        });
+        img.src = path;
+        return img;
+    }
+    for (const mode of ['Light', 'Dark']) {
+        const column = el('div'), bar = el('div', '', 'cp-preview-header'), title = el('div', '', 'cp-preview-title');
+        title.append(el('strong', mode));
+        if (theme['favicon' + mode]) title.append(picture(theme['favicon' + mode], mode + ' browser icon'));
+        if (theme['logo' + mode]) bar.append(picture(theme['logo' + mode], mode + ' logo'));
+        bar.style.backgroundColor = theme['header' + mode] || (mode === 'Dark' ? '#10232e' : '#1e4156');
+        bar.append(el('strong', theme.name || 'Registry'));
+        column.append(title, bar);
+        columns.append(column);
+    }
+    const signIn = el('div', '', 'cp-preview-login');
+    if (theme.loginBackground) signIn.style.backgroundColor = theme.loginBackground;
+    if (theme.loginImage) signIn.append(picture(theme.loginImage, 'Sign-in background'));
+    signIn.append(el('strong', theme.loginTitle || 'Welcome'));
+    preview.append(signIn);
+    if (theme.introduction) preview.append(el('p', theme.introduction));
+    preview.scrollIntoView({block:'nearest'});
+}
+
+function branding(box, state, confirm, run) {
+    const active = state.features.some(item => item.key === 'branding' && item.enabled === true);
+    const fields = new Map(), grid = el('div', '', 'cp-theme-grid');
+    box.append(pill(active ? 'Branding enabled' : 'Branding disabled', active),
+        el('p', 'These settings are public, including on the sign-in page. Use plain text, hex colors and files already mounted under /images/. Leave fields blank for the Portal defaults.'),
+        grid);
+    for (const [key, label, limit, placeholder, type] of themeFields) {
+        const field = input(grid, label, placeholder, type ? limit : limit * 2);
+        field.value = state.theme[key] || '';
+        field.readOnly = state.writable !== true;
+        if (type === 'color') {
+            const swatch = el('span', '', 'cp-swatch');
+            field.parentElement.append(swatch);
+            const update = () => {
+                swatch.style.backgroundColor = /^#[0-9a-fA-F]{6}$/.test(field.value) ? field.value : '';
+            };
+            field.addEventListener('input', update);
+            update();
+        }
+        if (key === 'introduction') field.parentElement.classList.add('cp-full');
+        fields.set(key, field);
+    }
+    box.append(el('p', 'A sign-in color without an image replaces the background with a solid color. Check header contrast against white text in both themes.'));
+    if (state.writable !== true) return;
+    function save(theme) {
+        const reset = !Object.keys(theme).length;
+        confirm(reset ? 'Restore Portal defaults?' : 'Publish registry branding?',
+            reset ? 'Remove all overrides and keep the current branding switch. Reload Portal to use the mounted theme.' :
+                'Enable branding and replace the public theme. Reload Portal to check the header, sign-in page and About dialog.',
+            {action:'theme', theme});
+    }
+    const buttons = group(), preview = el('div');
+    const draft = () => themeOverrides(Object.fromEntries([...fields].map(([key, field]) => [key, field.value])));
+    grid.addEventListener('input', () => preview.replaceChildren());
+    buttons.append(action('Save branding', () => run(() => save(draft())), 'cp-primary'),
+        action('Preview', () => run(() => previewBranding(preview, draft()))));
+    if (Object.keys(state.theme).length) buttons.append(action('Restore defaults', () => save({})));
+    box.append(buttons, preview);
+}
+
+function routes(box, state, confirm, run) {
+    const available = state.features.some(item => item.key === 'packages' && item.enabled === true);
+    if (state.routeOverrides > 0) {
+        const reset = row();
+        reset.append(el('strong', 'Routes with overrides, including retired routes · ' + state.routeOverrides));
+        if (state.writable === true) reset.append(action('Reset route overrides', () => confirm(
+            'Reset all package route overrides?',
+            'Paused routes may resume. Cache freshness returns to deployment defaults. This also clears overrides for retired routes and leaves the package service switch unchanged.',
+            {action:'resetRoutes'}
+        )));
+        box.append(reset);
+    }
+    if (!state.routes.length) {
+        box.append(el('p', 'No package routes. Configure repositories in the deployment.'));
+        return;
+    }
+    box.append(pill(available ? 'Package service enabled' : 'Package service disabled', available),
+        el('p', 'Each route uses a deployment-approved project and package format. Access also requires the package service and project permissions.'));
+    for (const route of state.routes) {
+        const {key, format, project, enabled, defaultRefreshSeconds} = route;
+        const title = project + ' · ' + format;
+        const entry = card(), head = row();
+        head.append(el('strong', title));
+        entry.append(head);
+        box.append(entry);
+        if (state.writable === true) {
+            head.append(switchControl(title, enabled, () => confirm(
+                (enabled ? 'Disable ' : 'Enable ') + title + '?',
+                enabled ? 'Clients using this route will lose access.' : 'Allow authorized clients to use this route when the package service is enabled.',
+                {action:'route', key, enabled:!enabled}
+            )));
+        } else head.append(pill(enabled ? 'On' : 'Off', enabled));
+        if (!defaultRefreshSeconds) continue;
+        entry.append(el('p', 'Cached data can be reused for ' + route.refreshSeconds + ' seconds. The deployment default is ' + defaultRefreshSeconds + ' seconds.'));
+        if (state.writable !== true) continue;
+        const value = input(entry, 'Cache freshness in seconds for ' + title, '60–86400', 5);
+        value.value = String(route.refreshSeconds);
+        value.inputMode = 'numeric';
+        const change = seconds => confirm('Change cache freshness for ' + title + '?',
+            'Reuse cached data for up to ' + (seconds || defaultRefreshSeconds) + ' seconds before checking upstream. Shorter periods can increase traffic.',
+            {action:'refresh', key, refreshSeconds:seconds});
+        const buttons = group();
+        buttons.append(action('Save freshness', () => run(() => change(refreshSeconds(value.value))), 'cp-primary'),
+            action('Use deployment default', () => change(0)));
+        entry.append(buttons);
+    }
+}
+
+function historyView(box, state) {
+    box.append(el('p', state.history.length ? 'Up to 50 registry settings changes, newest first. Times are in UTC.' : 'No registry settings changes recorded.'));
+    for (const {revision, at, actor, action, target} of state.history) {
+        const line = row(), detail = el('div');
+        const time = el('time', at.replace('T', ' ').replace(/(?:\.\d+)?Z$/, ' UTC'));
+        time.dateTime = at;
+        detail.append(el('strong', actor + ' · ' + action), el('p', target), time);
+        line.append(detail, pill('Revision ' + revision));
+        box.append(line);
+    }
+}
+
 export async function administration(box, get, run) {
-    const sections = ['Controls', 'Project links', 'Transfers'];
-    let current = sections[0], state, dirty;
+    let current = 'Controls', state, dirty;
     const changed = () => { dirty = true; };
     box.classList.add('cp-admin');
     box.addEventListener('input', changed);
@@ -180,6 +316,11 @@ export async function administration(box, get, run) {
         }));
         box.replaceChildren(top);
         if (state.writable !== true) box.append(el('p', 'Read only. Live changes are disabled in this deployment.', 'cp-notice'));
+        const views = new Map([['Controls', modules], ['Project links', links], ['Transfers', transfers]]);
+        if (state.theme) views.set('Branding', branding);
+        if (Array.isArray(state.routes)) views.set('Package routes', routes);
+        if (Array.isArray(state.history)) views.set('History', historyView);
+        const sections = [...views.keys()];
         const panes = sections.map(() => el('div'));
         const select = name => {
             current = name;
@@ -189,12 +330,10 @@ export async function administration(box, get, run) {
                 panes[index].hidden = !visible;
             }
         };
-        for (const name of sections) tabs.append(action(name, () => select(name)));
+        for (const name of sections) tabs.append(action(name, () => run(() => select(name))));
         box.append(...panes);
-        select(current);
-        modules(panes[0], state, confirm);
-        links(panes[1], state, confirm, run, changed);
-        transfers(panes[2], state, confirm, run);
+        select(views.has(current) ? current : sections[0]);
+        sections.forEach((name, i) => views.get(name)(panes[i], state, confirm, run, changed));
     }
     render(await get(endpoint));
 }

@@ -13,8 +13,10 @@ Mount this individual file, leaving the scripts in the same directory intact.
 
 | Flag | Behavior |
 | --- | --- |
-| `branding` | Use the configured product name as the browser tab title. |
+| `branding` | Use the configured title and any published branding overrides. |
 | `bookmarks` | Show Registry tools in the signed-in header and allow local favorites. |
+| `organizations` | Offer the organization directory to system administrators and authorized delegates. Requires `HARBOR_ORGANIZATIONS=true`. |
+| `reports` | Show scan coverage, project policies and findings to system administrators. Requires `HARBOR_SECURITY_REPORTS=true`. |
 | `workloadIdentity` | Show workload identity administration in Registry tools to system administrators. Requires the matching Core extension. |
 | `administration` | Show the **Features** tab to system administrators and read Portal preferences from Core. Requires the matching Core feature management API. |
 
@@ -37,8 +39,9 @@ HARBOR_PORTAL_DEFAULTS='{"branding":true,"bookmarks":true,"workloadIdentity":tru
 With administration enabled, Portal reads the three public preferences
 from `GET /api/cp/v1/portal` on page load. Core defaults each preference to
 false unless configured. The mounted flags serve as fallback if the API is
-unavailable. Only the deployment controls the administration flag itself.
-The native Harbor theme remains independent of the browser title preference.
+unavailable. The deployment controls the administration, organizations and reports
+flags. A published theme overrides individual fields of the mounted theme
+when branding is enabled. Keep secrets out of public theme values.
 
 Sign in as a Harbor system administrator and open **Registry tools → Features**.
 With only administration enabled, the controls open directly. The management
@@ -49,6 +52,14 @@ shows current settings and hides mutation controls.
   and confirm to apply it. Deployment-managed settings and features that
   still need configuration display their status. Reload open Portal pages
   after changing a public preference.
+* **Branding** lets you preview and publish public text, colors and image paths
+  under `/images/`. Upload assets separately. Reload the sign-in page and
+  check light and dark modes. **Restore defaults** removes the overrides.
+* **Package routes** pauses or resumes individual mounted routes. For a
+  caching route, set freshness in seconds or use the deployment default.
+  Changing the upstream URL, permissions or credentials requires deployment.
+* **History** shows up to 50 recent settings changes when Core can read its
+  change journal. Organization changes use a separate database history.
 * **Project links** edits the full set of [ranked pull paths](../features/linked-projects/README.md).
   Add a source and 1–16 distinct hosted destinations. Use the arrow controls
   to reorder them. **Save links** enables lookup when there are links.
@@ -70,6 +81,34 @@ If another administrator saved first, refresh and review the current state
 before editing again. Refreshing and successful writes replace unsaved edits
 in the Features tab. If a request times out, check the current state and
 Jobservice before retrying, especially for transfers.
+
+## Delegate project administration
+
+Read the [organization guide](../features/organizations/README.md) before
+enabling organization management. Open **Registry tools → Organizations**.
+As a system administrator, select **New organization**, set a shared storage
+budget in GiB and assign eligible private projects. Enter the usernames
+and IDs of approved accounts. Select **No access** to make an account
+available for a later role assignment. Review every grant before confirming.
+
+A delegated administrator can reallocate that budget and assign non-admin
+roles to approved accounts. Project membership and quota changes affect
+the native registry. Check access using newly issued credentials. A stale
+revision requires a reload and review of the new state.
+
+## Review scan coverage
+
+Open **Registry tools → Reports** as a system administrator. Select a project
+or, when configured, an organization. Check missing, pending, failed and
+stale scans before interpreting the finding count. Expand **Project controls
+and scan coverage** to inspect scanner and pull settings. Select a severity
+to filter findings and follow a digest to the artifact.
+
+**Coverage CSV** includes the scan state of each image. **CSV · all matches**
+exports matching findings. Each CSV is limited to 10,000 rows. **JSON · this
+page** saves the displayed page and filters. Protect exported data as registry
+inventory. See [report semantics](../features/reporting/README.md) for scope,
+freshness and limits. These results alone cannot establish compliance.
 
 ## Brand the login screen and portal
 
@@ -118,7 +157,9 @@ administrator's session on every request.
 1. Start from a dedicated project robot. For secretless creation, first
    configure the [Core prefix and rollout](../features/workload-identity/README.md).
 2. Enter the project ID or open a project first. Choose **Find robots** then
-   **Add binding**. The draft pins the robot ID and name and sets
+   **Add binding**. With `allow_system_robots` enabled in Core, choose
+   **Find system robots** to search across projects instead. Check every
+   project grant and confirm the robot can lose password access. The draft pins the robot ID and name and sets
    `federated_only` to true. Review this carefully for an existing account.
 3. Complete issuer, signing key URL, audience, subject and required claim
    restrictions in the JSON editor. Use only public CA certificates.
@@ -154,6 +195,10 @@ a system administrator can see and validate bindings. Test the toolbar with
 the configured Portal theme after upstream upgrades.
 
 Before rollback, stop any unwanted schedules and review saved settings in Core.
+Before reverting Core to cp.8, use **Restore defaults** for any live theme and
+**Reset route overrides** to clear new settings, including retired routes.
+Follow the individual Core rollback guides for organizations and system
+robots. A Portal rollback alone leaves registry restrictions in place.
 To roll back Portal, remove the feature and branding mounts and use the matching
 official Portal image. Roll back Core separately if needed.
 
@@ -163,7 +208,8 @@ The [browser check](test/browser.mjs) loads the compiled Portal from an
 extracted image in Chromium. It intercepts HTTP requests, substitutes sample
 branding and simulates Core API responses. It exercises the visible controls,
 saved views, tag links, administrator-only binding editor, JSON download,
-live save conflicts, feature switches, ranked links, transfer schedules,
+live save conflicts, system robot lookup, theme overrides, package controls,
+change history, feature switches, ranked links, transfer schedules,
 read-only mode, signed-out login page and disabled settings. This check uses no real account.
 Install Chromium locally and set `CHROMIUM_PATH` to its executable.
 

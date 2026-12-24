@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the prepared Harbor snapshot job during a daily maintenance window
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 UTC
+AccuracySec=1min
+Persistent=no
+Unit=harbor-backup.service
+
+[Install]
+WantedBy=timers.target

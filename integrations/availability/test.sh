@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# No kubeconfig or Harbor credentials needed.
+# No kubeconfig or Harbor credentials needed. Optional drills stay on loopback.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
@@ -13,3 +13,6 @@ fi
 export HARBOR_TEST_CHART="$tmp/harbor.tgz"
 "$python" -B "$here/test_availability.py"
 "$python" -B "$here/test_switchover.py"
+"$python" -B "$here/test_failover.py"
+"$python" -B "$here/test_dns.py"
+"$python" -B "$here/test_backup.py"

@@ -7,36 +7,51 @@ import (
 	"strings"
 
 	"github.com/goharbor/harbor/src/pkg/cpadmin"
+	"github.com/goharbor/harbor/src/pkg/cporg"
 	"github.com/goharbor/harbor/src/pkg/cppackages"
+	"github.com/goharbor/harbor/src/pkg/cpreports"
 	"github.com/goharbor/harbor/src/server/middleware/security"
 )
 
-const (
-	identityPath  = "/api/cp/v1/identity"
-	packagePrefix = "/api/cp/v1/pkg/"
-)
-
-func isExtensionRequest(r *http.Request) bool {
-	return r.URL.Path == cpadmin.FeaturesPath || r.URL.Path == cpadmin.PortalPath || r.URL.Path == identityPath || strings.HasPrefix(r.URL.Path, packagePrefix)
+// Match once for both transaction selection and authenticated dispatch.
+// Do not exempt neighboring Harbor routes from the transaction middleware.
+func extensionHandler(path string) http.HandlerFunc {
+	switch {
+	case path == cpadmin.FeaturesPath || path == cpadmin.PortalPath:
+		return cpadmin.ServeHTTP
+	case path == cporg.Path || strings.HasPrefix(path, cporg.Path+"/"):
+		return cporg.ServeHTTP
+	case path == cpreports.Path || strings.HasPrefix(path, cpreports.Path+"/"):
+		return cpreports.ServeHTTP
+	case path == "/api/cp/v1/identity":
+		return security.WorkloadIdentityAdmin
+	case strings.HasPrefix(path, "/api/cp/v1/pkg/"):
+		return servePackages
+	default:
+		return nil
+	}
 }
 
-// Harbor authentication and read-only checks precede dispatch. Settings writes
-// and native package uploads manage their own transaction boundaries.
+func servePackages(w http.ResponseWriter, r *http.Request) {
+	if !cpadmin.PackagesAllowed(r.Context()) {
+		http.NotFound(w, r)
+		return
+	}
+	cppackages.ServeHTTP(w, r)
+}
+
+func isExtensionRequest(r *http.Request) bool {
+	return extensionHandler(r.URL.Path) != nil
+}
+
+// Harbor authentication and read-only checks precede dispatch. Each
+// extension manages its own transaction boundaries.
 func extensions(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == cpadmin.FeaturesPath || r.URL.Path == cpadmin.PortalPath:
-			cpadmin.ServeHTTP(w, r)
-		case r.URL.Path == identityPath:
-			security.WorkloadIdentityAdmin(w, r)
-		case strings.HasPrefix(r.URL.Path, packagePrefix):
-			if !cpadmin.PackagesAllowed(r.Context()) {
-				http.NotFound(w, r)
-				return
-			}
-			cppackages.ServeHTTP(w, r)
-		default:
-			next.ServeHTTP(w, r)
+		if handler := extensionHandler(r.URL.Path); handler != nil {
+			handler(w, r)
+			return
 		}
+		next.ServeHTTP(w, r)
 	})
 }

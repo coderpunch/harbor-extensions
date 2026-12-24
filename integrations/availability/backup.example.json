@@ -1,0 +1,14 @@
+{
+  "source": "harbor-east.example.org",
+  "revision": "7",
+  "registry": "/srv/harbor/registry-v2",
+  "configuration": "/srv/harbor/configuration",
+  "postgres": {
+    "serviceFile": "/etc/harbor/pg_service.conf",
+    "service": "capture",
+    "database": "registry"
+  },
+  "recipient": "/etc/harbor/backup-recipient.asc",
+  "scratch": "/var/lib/harbor-backup/scratch",
+  "output": "/var/lib/harbor-backup/archives"
+}

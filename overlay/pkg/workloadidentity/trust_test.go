@@ -26,7 +26,7 @@ import (
 
 func TestSecretlessPolicy(t *testing.T) {
 	disabled := (*Verifier)(nil)
-	require.False(t, disabled.SecretlessCreation(true, "federated-ci"))
+	require.False(t, disabled.SecretlessCreation(true, "project", "federated-ci"))
 	require.False(t, disabled.StaticBlocked(7, "robot$proj+deploy", "hash"))
 	require.True(t, disabled.StaticBlocked(7, "robot$proj+deploy", NoSecret))
 
@@ -39,9 +39,9 @@ func TestSecretlessPolicy(t *testing.T) {
 	cfg = strings.Replace(cfg, `"username":`, `"federated_only":true,"username":`, 1)
 	policy, err := parse(strings.NewReader(cfg), http.DefaultClient)
 	require.NoError(t, err)
-	require.True(t, policy.SecretlessCreation(true, "federated-ci"))
-	require.False(t, policy.SecretlessCreation(false, "federated-ci"))
-	require.False(t, policy.SecretlessCreation(true, "ci"))
+	require.True(t, policy.SecretlessCreation(true, "project", "federated-ci"))
+	require.False(t, policy.SecretlessCreation(true, "system", "federated-ci"))
+	require.False(t, policy.SecretlessCreation(true, "project", "ci"))
 	require.True(t, policy.StaticBlocked(7, "another-prefix", "hash"))
 	require.True(t, policy.StaticBlocked(8, "robot$proj+deploy", "hash"))
 	require.False(t, policy.StaticBlocked(9, "robot$proj+other", "hash"))
@@ -211,7 +211,7 @@ func TestRuntimePolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ExchangeDisabled(ctx))
 	require.True(t, ForContext(ctx).StaticBlocked(0, added.RobotName, ""))
-	require.True(t, ForContext(ctx).SecretlessCreation(true, "ci-new"))
+	require.True(t, ForContext(ctx).SecretlessCreation(true, "project", "ci-new"))
 	require.True(t, ForContext(ctx).bindings[added.Username].Disabled)
 
 	// Readers keep their own immutable snapshot while a new one replaces

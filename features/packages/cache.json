@@ -1,0 +1,85 @@
+{
+  "repositories": [
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "npm",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "upstream": {
+        "url": "https://packages.example.org/npm/",
+        "authorization_file": "/run/secrets/npm-read-only",
+        "refresh_seconds": 300
+      }
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "maven",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "upstream": {
+        "url": "https://packages.example.org/maven/"
+      }
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "pypi",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "upstream": {
+        "url": "https://packages.example.org/pypi/",
+        "assets_url": "https://files.example.org/packages/"
+      }
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "cargo",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "upstream": {
+        "url": "https://packages.example.org/cargo/",
+        "assets_url": "https://files.example.org/crates/"
+      }
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "nix",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "upstream": {
+        "url": "https://packages.example.org/nix/"
+      }
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "go",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "upstream": {
+        "url": "https://packages.example.org/go/"
+      }
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "homebrew",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "upstream": {
+        "url": "https://packages.example.org/homebrew/"
+      }
+    }
+  ]
+}

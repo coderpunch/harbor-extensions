@@ -132,12 +132,18 @@ jobs:
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" registry
       - name: Jobservice scheduling and SFTP round trip
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" jobs
+      - name: Portal editor and reporting controls in Chromium
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" portal
       - name: Chromium sign-in, permissions, preferences and logout
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" browser
+      - name: Verify organization boundaries, quotas and security reports
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" tenancy
       - name: Keycloak OIDC, group changes and revocation
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" identity
       - name: Two-site write fencing, promotion and rollback
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" availability
+      - name: Rehearse signed DNS switching and encrypted backup restoration
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" recovery
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

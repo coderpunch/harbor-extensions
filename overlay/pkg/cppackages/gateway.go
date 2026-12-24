@@ -88,7 +88,7 @@ func (repos repositories) serve(w http.ResponseWriter, r *http.Request, lookup p
 	format, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, prefix), "/")
 	name, path, trailing := strings.Cut(rest, "/")
 	repo, found := repos[format+"/"+name]
-	if !found || !trailing {
+	if !found || !trailing || repo.disabled(ctx) {
 		http.Error(w, "repository unavailable", 404)
 		return
 	}

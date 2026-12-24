@@ -18,6 +18,14 @@ must be able to resolve the tag, download the manifest by digest and verify
 the bytes of every referenced object. The same robot must fail to start an
 upload. Credentials and temporary storage are local to the trial.
 
+A temporary HTTPS issuer signs a workload token for a system robot that has
+different grants in two private projects. The test verifies the Harbor
+signature, token expiry, a successful pull, scoped uploads and denial in a
+third project. It also checks empty secrets on creation, blocking a previously
+valid password and secret refresh, and revocation on the next exchange after
+permission changes, disablement or deletion. The issuer uses only loopback
+and a new in-memory signing key for each run.
+
 The performance check times 20 warm pulls through the local TLS frontend.
 Each pull includes a tag lookup and verification of the configuration and
 layer containing 64 KiB of random data. Authentication is outside the timed

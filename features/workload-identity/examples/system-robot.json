@@ -1,0 +1,17 @@
+{
+  "allow_system_robots": true,
+  "secretless_system_prefix": "federated-",
+  "bindings": [
+    {
+      "username": "wi-global-reader",
+      "issuer": "https://kubernetes.default.svc.cluster.local",
+      "jwks_url": "https://kubernetes.default.svc/openid/v1/jwks",
+      "audience": "https://harbor.example.org",
+      "subject": "system:serviceaccount:build:reader",
+      "level": "system",
+      "robot_id": 17,
+      "robot_name": "robot$federated-reader",
+      "federated_only": true
+    }
+  ]
+}

@@ -13,8 +13,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1] / "access/acceptance"))
-import run as harness  # noqa: E402
+sys.path.insert(0, str(HERE.parent / "registry"))
+from fixture import registry, push, run as harness  # noqa: E402
 
 
 def exercise(env, ca, portal, origin, admin):
@@ -24,11 +24,23 @@ def exercise(env, ca, portal, origin, admin):
     with requests.Session() as client:
         client.trust_env = False
         client.verify = str(ca)
-        harness.call(client, "POST", origin + "/api/v2.0/users", 201, auth=auth,
-                     headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"}, json={
-                         "username": ordinary[0], "password": ordinary[1],
-                         "email": "viewer@example.test", "realname": "Test Viewer"
-                     })
+        def create(path, data, status=201):
+            client.cookies.clear()
+            return harness.call(client, "POST", origin + path, status, auth=auth, json=data,
+                                headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"})
+
+        user = create("/api/v2.0/users", {"username": ordinary[0], "password": ordinary[1],
+                      "email": "viewer@example.test", "realname": "Test Viewer"})
+        project = create("/api/v2.0/projects", {"project_name": "demo", "storage_limit": 1 << 30,
+                                                "metadata": {"public": "false"}})
+        create("/api/cp/v1/organizations", {"action": "save", "organization": {
+            "name": "north", "revision": "0", "budget_gib": 2,
+            "projects": [{"name": "demo", "project_id": int(project.headers["Location"].split("/")[-1]),
+                          "quota_gib": 1}],
+            "members": [{"username": ordinary[0], "user_id": int(user.headers["Location"].split("/")[-1]),
+                         "role": "admin"}],
+        }}, 200)
+    push(origin, admin, repo="demo/app")
     # Trust only the fixture's TLS key. Do not pass credentials in argv or env.
     public = x509.load_pem_x509_certificate(ca.read_bytes()).public_key()
     spki = public.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -55,10 +67,11 @@ def exercise(env, ca, portal, origin, admin):
 
 def main():
     args = harness.arguments("portal")
-    options = {"HARBOR_FEATURE_MANAGEMENT": "true",
+    options = {"HARBOR_FEATURE_MANAGEMENT": "true", "HARBOR_ORGANIZATIONS": "true",
+               "HARBOR_SECURITY_REPORTS": "true", "QUOTA_UPDATE_PROVIDER": "db",
                "HARBOR_PORTAL_DEFAULTS": json.dumps({"branding": False, "bookmarks": True})}
     with harness.fixture() as (work, env, ca, key):
-        with harness.services(work, args, env, ca, key, core_overrides=options) as harbor:
+        with registry(work, args, env, ca, key, **options) as harbor:
             exercise(env, ca, args.portal, *harbor[:2])
 
 

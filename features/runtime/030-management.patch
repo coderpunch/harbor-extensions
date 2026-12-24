@@ -2,18 +2,26 @@ diff --git a/src/core/main.go b/src/core/main.go
 index 78e912a..3eea965 100644
 --- a/src/core/main.go
 +++ b/src/core/main.go
-@@ -74,6 +74,7 @@ import (
+@@ -74,6 +74,9 @@ import (
  	_ "github.com/goharbor/harbor/src/pkg/auditext/event/user"
  	dbCfg "github.com/goharbor/harbor/src/pkg/config/db"
  	_ "github.com/goharbor/harbor/src/pkg/config/inmemory"
 +	"github.com/goharbor/harbor/src/pkg/cpadmin"
++	"github.com/goharbor/harbor/src/pkg/cporg"
++	"github.com/goharbor/harbor/src/pkg/cpreports"
  	"github.com/goharbor/harbor/src/pkg/notification"
  	_ "github.com/goharbor/harbor/src/pkg/notifier/topic"
  	"github.com/goharbor/harbor/src/pkg/oidc"
-@@ -240,6 +241,9 @@ func main() {
+@@ -240,6 +243,15 @@ func main() {
  	if err := initSkipAuditDBbyEnv(ctx); err != nil {
  		log.Errorf("Failed to initialize SkipAuditDB by ENV: %v", err)
  	}
++	if err := cporg.Initialize(ctx); err != nil {
++		log.Fatalf("cannot initialize organizations: %v", err)
++	}
++	if err := cpreports.Initialize(ctx); err != nil {
++		log.Fatalf("cannot initialize security reports: %v", err)
++	}
 +	if err := cpadmin.Initialize(ctx); err != nil {
 +		log.Fatalf("cannot initialize extension settings: %v", err)
 +	}

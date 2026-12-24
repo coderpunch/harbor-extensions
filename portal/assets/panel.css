@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+@import url('./settings.css');
+@import url('./organizations.css');
+@import url('./reports.css');
 .cp-trigger {
   background: transparent;
   border: 0;
@@ -94,7 +97,7 @@
 
 .cp-dialog section { min-height: 0; }
 .cp-dialog header, .cp-dialog .cp-status { flex-shrink: 0; }
-.cp-dialog nav { display: flex; gap: 14px; border-bottom: 1px solid var(--line); margin: 0 -22px 15px; padding: 0 22px; }
+.cp-dialog nav { display: flex; flex-wrap: wrap; gap: 0 14px; border-bottom: 1px solid var(--line); margin: 0 -22px 15px; padding: 0 22px; }
 .cp-dialog nav button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 12px 4px 10px; color: var(--muted); }
 .cp-dialog nav button[aria-pressed="true"] { color: var(--accent); border-bottom-color: var(--accent); }
 .cp-dialog nav + div h3:first-child { display: none; }
@@ -133,7 +136,7 @@
 .cp-admin .cp-switch[aria-checked=true] { flex-direction: row-reverse; padding: 4px 4px 4px 9px; }
 @media (max-width: 550px) {
   .cp-dialog section { padding: 0 12px 14px; }
-  .cp-dialog nav { margin: 0 -12px 10px; padding: 0 12px; gap: 8px; }
+  .cp-dialog nav { margin: 0 -12px 10px; padding: 0 12px; gap: 0 8px; }
   .cp-dialog nav button { font-size: 13px; padding-inline: 0; }
   .cp-admin .cp-row { gap: 8px; }
   .cp-admin > .cp-row { flex-wrap: wrap; }

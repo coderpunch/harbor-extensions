@@ -198,6 +198,39 @@ def set_mode(site, frozen):
         confirm_fence(site)
 
 
+def fence(source, target):
+    # The standby usually receives pushes from the source. Close it first.
+    failed = []
+    for site in (target, source):
+        try:
+            set_mode(site, True)
+        except Exception:
+            failed.append(site.host)
+    require(not failed, "Keep traffic isolated. Fence unconfirmed on " + ", ".join(failed))
+
+
+def assert_fenced(sites):
+    for site in sites:
+        require(preflight(site), "A site became writable during parity verification")
+        confirm_fence(site)
+
+
+def open_writer(writer, standby, check_route=None):
+    try:
+        set_mode(writer, False)
+        confirm_fence(standby)
+        require(not status(writer), "New writer state is inconsistent")
+        if check_route:
+            check_route()
+    except BaseException:
+        # A timeout could have occurred after Harbor accepted the write.
+        try:
+            set_mode(writer, True)
+        except Exception:
+            raise Refused("Writer state uncertain. Keep both sites isolated and verify manually") from None
+        raise Refused("Transition failed. Re-fenced the candidate. Check both sites before resuming") from None
+
+
 def switch(source, target, action, apply=None):
     sites = [source, target]
     require(source.host != target.host and action in ("verify", "fence", "promote", "rollback"),
@@ -217,31 +250,28 @@ def switch(source, target, action, apply=None):
         return {**summary, "dry_run": True, "approval": fingerprint}
     require(apply == fingerprint, "Plan changed or incorrect approval. Run the read-only plan again")
     if action == "fence":
-        # The standby usually receives pushes from the source. Close it first.
-        failed = []
-        for site in (target, source):
-            try:
-                set_mode(site, True)
-            except Exception:
-                failed.append(site.host)
-        require(not failed, "Keep traffic isolated. Fence unconfirmed on " + ", ".join(failed))
+        fence(source, target)
         return {**summary, "dry_run": False, "read_only": [True, True]}
     writer, standby = (target, source) if action == "promote" else (source, target)
-    for site in sites:
-        require(preflight(site), "A site became writable during parity verification")
-        confirm_fence(site)
-    try:
-        set_mode(writer, False)
-        confirm_fence(standby)
-        require(not status(writer), "New writer state is inconsistent")
-    except BaseException:
-        # A timeout could have occurred after Harbor accepted the write.
-        try:
-            set_mode(writer, True)
-        except Exception:
-            raise Refused("Writer state uncertain. Keep both sites isolated and verify manually") from None
-        raise Refused("Transition failed. Re-fenced the candidate. Check both sites before resuming") from None
+    assert_fenced(sites)
+    open_writer(writer, standby)
     return {**summary, "dry_run": False, "read_only": [site is standby for site in sites], "writer": writer.host}
+
+
+def connection(role, host):
+    return Site(host, os.environ[f"HARBOR_{role}_USER"], Path(os.environ[f"HARBOR_{role}_PASSWORD_FILE"]))
+
+
+@contextmanager
+def transition_lock(apply):
+    # Both CLIs share the same inode on the designated maintenance host.
+    with open(__file__, "rb") as lock:
+        if apply is not None:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refused("Another transition is running from this installation") from None
+        yield
 
 
 def main():
@@ -252,17 +282,8 @@ def main():
     parser.add_argument("--apply", metavar="PLAN_APPROVAL", help="explicitly authorize this exact reviewed plan")
     args = parser.parse_args()
 
-    def connection(role, host):
-        return Site(host, os.environ[f"HARBOR_{role}_USER"], Path(os.environ[f"HARBOR_{role}_PASSWORD_FILE"]))
-
     try:
-        # Serialize CLI transitions on the designated maintenance host.
-        with open(__file__, "rb") as lock:
-            if args.apply is not None:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise Refused("Another transition is running from this installation") from None
+        with transition_lock(args.apply):
             result = switch(connection("SOURCE", args.source), connection("TARGET", args.target),
                             args.action, args.apply)
     except Refused as exc:

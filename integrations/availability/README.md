@@ -4,16 +4,20 @@ Deploy one independent [Harbor HA installation](https://goharbor.io/docs/2.16.0/
 per region. Keep a **single writable origin per project** and replicate its
 immutable releases to one or more standby sites. A standby accepts writes
 from the replication account only. Route clients to a regional DNS name.
-The [guarded switchover](#guarded-switchover) can change which installation
-accepts writes. Cluster deployment, traffic isolation and routing remain
-operator actions.
+Choose the [guarded switchover](#guarded-switchover) for manual routing
+or [regional failover](#regional-failover-with-dns) to move the writer and
+a signed DNS record together. Prepare [scheduled encrypted backups](#scheduled-encrypted-backups)
+before a cut. Operators provide the infrastructure, isolate client writes
+and approve the recovery point.
 
 This directory targets [Harbor Helm 1.20.0](https://github.com/goharbor/harbor-helm/tree/v1.20.0)
 and Harbor 2.16.0. Run the examples from `integrations/availability` with
 Python 3.11+, Helm 3 or 4, Bash, curl and sha256sum. The tests also use
 PyYAML. `./test.sh` verifies the official package checksum, renders it
-locally and exercises the API logic with mock responses. For offline use,
-set `HARBOR_CHART_TGZ` to an existing archive. The checksum still applies.
+locally and exercises the API logic with mock responses. It also runs
+[loopback drills](#regional-drills) when the local tools and unprivileged
+account are available. For offline use, set `HARBOR_CHART_TGZ` to an
+existing archive. The checksum still applies.
 
 ## Prepare each site
 
@@ -324,6 +328,186 @@ flag must be cleared there by the administrator before accepting mirrored
 pushes. Metadata verification cannot establish parity of users, policies,
 permissions, external package backends, orphaned storage objects or traffic
 routing. Check those independently.
+
+## Scheduled encrypted backups
+
+The [capture and recovery guide](backup.md) covers PostgreSQL, mounted
+registry data, deployment configuration, key handling and an isolated
+restore that issues a receipt for the [upgrade tool](../upgrades/README.md).
+The [service](systemd/harbor-backup.service) and [timer](systemd/harbor-backup.timer)
+opt into a daily capture at 02:00 UTC. No units run on checkout or install.
+
+Prepare and test the capture manually first. Stage the reviewed source at
+`/opt/harbor-extensions` and provide an unprivileged `harbor-backup` user
+and group. Match [the example paths](backup.example.json) or edit the unit.
+Keep the code and parent directories under trusted administration. Grant
+the service account read access to the two frozen mounts, PostgreSQL
+service and passfile, configuration and verified public key. Grant write
+access only to private scratch and output directories. Use encrypted
+storage. The system manager reads the root-only Harbor password at
+`/etc/harbor/harbor.password` into a per-unit credential. Adjust
+`HARBOR_USER` for the dedicated administrator account.
+
+Choose the schedule to fit an existing quiesced maintenance window.
+The timer never freezes a running site. Refresh both mounts, confirm the
+Helm revision and isolate all writers before the job. Active replication
+or missing read-only fences fail the job. Allow for the four-hour unit
+timeout or adjust it for archive size. A missed schedule is skipped.
+With a compatible systemd manager and credential support, install the
+reviewed units explicitly on the capture host.
+
+```bash
+systemd-analyze verify systemd/harbor-backup.{service,timer}
+sudo install -m 0644 systemd/harbor-backup.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now harbor-backup.timer
+systemctl list-timers harbor-backup.timer
+```
+
+Monitor service failures and missing recent backups. Protect journal
+access and forward the JSON record including the ciphertext digest to
+independent authenticated storage. Replicate the encrypted archive
+off-region and test recovery on a separate host. The timer neither
+decrypts nor removes earlier captures. Stop future runs with
+`sudo systemctl disable --now harbor-backup.timer`. Check whether a
+running capture needs to finish before releasing the write fence.
+
+## Regional failover with DNS
+
+`failover.py` automates fencing, promotion, routing and failback between
+two reachable, healthy installations. It supports an optional bounded
+watch for public ingress failures. A network partition or loss of either
+administrative endpoint stops the operation. There is no force mode.
+
+1. Meet [the switchover requirements](#prepare-and-compare), including
+   exclusive access, matching content and separate admin credentials.
+   Isolate client writes externally and drain all background writers,
+   including replication. Keep these controls in place during planning,
+   watching and application. Verify independent recovery checkpoints.
+2. Keep both direct site hostnames working independently of the client
+   alias. Provision the **same alias** at both ingress controllers with
+   different trusted leaf certificates valid for the alias. Preserve
+   the Host header and route Harbor API, registry and token paths. The
+   values generator provisions only direct hostnames. Test client login,
+   push and pull over the alias on each side in staging before a cut.
+3. Start with a CNAME from the alias to the source and a TTL between
+   1 and 300 seconds. Wait out prior higher TTLs. Provide a dedicated
+   HMAC-SHA256 TSIG key authorized for that one CNAME on one primary.
+   For example, a BIND [update policy](https://bind9.readthedocs.io/en/stable/reference.html#dynamic-update-policies)
+   can grant `grant registry-cutover name registry.example.org. CNAME;`.
+   Keep the client key in BIND key-file format owned by the invoking
+   user with mode 0400 or 0600 in a protected directory.
+4. Install BIND 9.18 `dig` and `nsupdate` under the system path. Copy
+   [route.example.json](route.example.json) to a trusted location.
+   Supply the authoritative primary IP and TCP port, exact zone,
+   expected TTL, alias, key name and absolute key path. Use lowercase
+   names without trailing dots. Replace the two example pins with the
+   SHA-256 digests of the corresponding **alias** leaf certificates in
+   DER format. Derive each pin from the trusted deployment certificate,
+   for example with `openssl x509 -in east-leaf.pem -outform DER | sha256sum`
+   under `set -o pipefail`. Renewals require new pins and a fresh plan.
+
+### Reviewed cut and return
+
+```bash
+regions=(--source harbor-east.example.org --target harbor-west.example.org
+         --route /etc/harbor/route.json)
+./failover.py promote "${regions[@]}"
+# Review the DNS fields, destination, fences and content count first.
+./failover.py promote "${regions[@]}" --apply "$PROMOTION_APPROVAL"
+```
+
+Plan mode reads signed DNS data, checks both direct admin paths and runs
+full parity. The approval covers the direction, traffic configuration,
+fences and inventory. Like `switchover.py`, it is a deterministic change
+check. Restrict command access separately. Application repeats the checks,
+fences both sites, rechecks parity and confirms both fences. It submits
+one [conditional DNS update](https://www.rfc-editor.org/rfc/rfc2136.html)
+requiring the expected old CNAME value. It rereads the signed authoritative
+answer, then waits up to TTL plus 30 seconds between probe attempts for
+the local resolver to reach the new alias certificate, the expected
+anonymous registry challenge and healthy API. The certificate must also
+pass normal TLS hostname and trust checks. Admin credentials go only to
+the two direct hostnames. It verifies both fences again, opens just the
+destination and repeats the DNS and HTTPS checks. Failure at that last
+step triggers a best-effort re-fence.
+
+Confirm the returned writer, test from independent client networks and
+wait out caches before releasing isolation. DNS, Harbor and external
+traffic controls are separate systems. The primary answer cannot prove
+convergence of all replicas, load balancers or client caches. Verify
+permissions, issuer, pull and controlled push independently. Re-establish
+just one replication direction as described in [rollback](#failure-and-rollback).
+
+To return, pause writes and reconcile any new data to the original source
+under external isolation. Drain and disable replication again. Keep the
+same site order and review a separate plan.
+
+```bash
+./failover.py rollback "${regions[@]}"
+./failover.py rollback "${regions[@]}" --apply "$ROLLBACK_APPROVAL"
+```
+
+On any error, keep both sites isolated. Inspect the DNS primary and
+every Core replica before retrying. Uncertain updates never cause blind
+DNS reversals. If both sites are fenced and the CNAME already points to
+the intended writer, a fresh manual plan rechecks everything and can
+resume without a second DNS change. Do not reuse an earlier approval.
+Unreachable regions require independent fencing and recovery decisions.
+
+### Preapproved ingress failure watch
+
+Use this only for a bounded maintenance period with external write
+isolation, source writable internally, standby already read-only, both
+sites healthy and policies drained. Review the full plan before arming.
+The example uses a one-hour deadline. The maximum is 24 hours.
+
+```bash
+window=(--on-ingress-failure-until "$(( $(date +%s) + 3600 ))")
+./failover.py promote "${regions[@]}" "${window[@]}"
+./failover.py promote "${regions[@]}" "${window[@]}" --apply "$WATCH_APPROVAL" --watch
+```
+
+The watch polls once per minute. A cut requires three consecutive
+HTTP 502, 503 or 504 responses from the alias health endpoint five
+seconds apart with the pinned source certificate. It repeats that
+sequence after rechecking content and the approved plan. A healthy
+response before sustained failure leaves the writer alone. Transport
+errors, unexpected responses, missed deadlines, changed plans and
+failed checks stop processing. The watch exits after one promotion.
+Omit `--watch` to test the trigger once. Expiry after fencing can leave
+both sites closed. Always inspect state before lifting isolation.
+
+### Regional drills
+
+The deterministic tests run without DNS access. To require the local
+signed DNS drill, use an unprivileged disposable Linux account with
+BIND 9.18 `named`, `tsig-keygen`, `dig` and `nsupdate` on the path.
+For both DNS and [PostgreSQL recovery](backup.md) in the suite, run
+
+```bash
+HARBOR_DNS_DRILL=1 HARBOR_RECOVERY_DRILL=1 ./test.sh
+```
+
+For a combined trial, also prepare the Linux [regression tools](../regression/README.md)
+including a matching Core executable, migrations, PostgreSQL, Redis,
+Distribution, BIND and GnuPG. Use only disposable local binaries and generated data.
+
+```bash
+python3 -B drill.py --core "$CORE" --migrations "$MIGRATIONS"
+```
+
+This runs two independent Core and registry processes with a pushed
+OCI image, authenticated read-only probes, signed BIND promotion and
+rollback, anonymous TLS health and token challenges. The combined trial
+then captures the fenced Core's actual database, registry and sample
+configuration. It encrypts the archive with a disposable key, restores
+to a third socket-only PostgreSQL cluster and checks the receipt.
+The fixture maps
+test zone names to loopback ports and uses separate generated local
+certificates. It substitutes the absent Portal, registryctl and
+Jobservice health endpoints. Staging must cover real ingress, public
+DNS propagation, multi-node behavior, replication and object storage.
 
 ## Maintenance, failover and recovery
 

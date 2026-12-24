@@ -84,6 +84,15 @@ func (repo repository) serveNative(w http.ResponseWriter, r *http.Request, path 
 	defer cancel()
 	r = r.WithContext(ctx)
 	writing := r.Method != "GET" && r.Method != "HEAD"
+	if repo.Upstream != nil {
+		if writing || seeding {
+			http.Error(w, "read only cache", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Disposition", "attachment")
+		repo.serveCache(w, r, path, store, lock, backend)
+		return
+	}
 	if writing {
 		if r.ContentLength < 0 {
 			http.Error(w, "content length required", 411)
@@ -118,7 +127,7 @@ func (repo repository) serveNative(w http.ResponseWriter, r *http.Request, path 
 			return
 		}
 	} else {
-		root := strings.TrimSuffix(repo.URL, "/") + prefix + repo.Format + "/" + repo.Project + "/"
+		root := repo.root()
 		switch repo.Format {
 		case "npm":
 			if serveNPM(w, r, path, root, store) {

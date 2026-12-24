@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.cp-dialog .cp-organizations fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.cp-organizations select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--pane);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+.cp-organizations meter {
+  width: 100%;
+  height: 18px;
+  accent-color: var(--accent);
+}
+.cp-dialog .cp-organizations .cp-card > label { margin-top: 0; }
+.cp-dialog .cp-organizations .cp-card p,
+.cp-dialog .cp-organizations .cp-org-item p,
+.cp-dialog .cp-organizations .cp-org-item label { margin-bottom: 0; }
+.cp-organizations .cp-org-item {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.cp-organizations .cp-org-item > :first-child { flex: 2 1 135px; min-width: 0; }
+.cp-organizations .cp-org-item > label { flex: 1 1 105px; min-width: 0; }
+.cp-organizations .cp-org-item > label:has(select) { flex-basis: 155px; }
+.cp-organizations .cp-org-item > span { align-self: center; }
+.cp-organizations .cp-buttons { margin-top: 20px; padding-top: 15px; border-top: 1px solid var(--line); }
+.cp-dialog .cp-organizations fieldset > button + p { margin-top: 16px; }

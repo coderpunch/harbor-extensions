@@ -17,14 +17,18 @@ import (
 	strict "sigs.k8s.io/json"
 
 	"github.com/goharbor/harbor/src/pkg/cplinks"
+	"github.com/goharbor/harbor/src/pkg/cppackages"
 	"github.com/goharbor/harbor/src/pkg/workloadidentity"
 )
 
 type settings struct {
-	Flags    map[string]bool `json:"flags"`
-	Links    json.RawMessage `json:"links,omitempty"`
-	Bindings json.RawMessage `json:"bindings,omitempty"`
-	Jobs     map[string]runs `json:"jobs"`
+	RefreshSeconds map[string]int  `json:"refreshSeconds,omitempty"`
+	Theme          theme           `json:"theme,omitempty"`
+	DisabledRoutes map[string]bool `json:"disabledRoutes,omitempty"`
+	Flags          map[string]bool `json:"flags"`
+	Links          json.RawMessage `json:"links,omitempty"`
+	Bindings       json.RawMessage `json:"bindings,omitempty"`
+	Jobs           map[string]runs `json:"jobs"`
 }
 
 type runs struct {
@@ -165,7 +169,10 @@ func (s snapshot) enabled(key string, fallback bool) bool {
 }
 
 func (s snapshot) bind(ctx context.Context) (context.Context, error) {
-	var err error
+	ctx, err := s.bindRoutes(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if len(s.Bindings) > 0 {
 		ctx, err = workloadidentity.WithConfig(ctx, s.Bindings)
 		if err != nil {
@@ -228,6 +235,15 @@ func (r *repository) save(ctx context.Context, who string, c change) (snapshot, 
 		return zero, err
 	}
 	target := c.Key
+	if c.Action == "route" || c.Action == "refresh" {
+		target = c.routeTarget(cppackages.Routes())
+	}
+	if c.Action == "theme" {
+		target = "branding"
+		if len(c.Theme) == 0 {
+			target = "reset"
+		}
+	}
 	if c.Profile != "" {
 		target = c.Profile
 	}

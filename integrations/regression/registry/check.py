@@ -6,6 +6,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import system_robot  # noqa: E402
 from fixture import digest, push, registry, request, run, token  # noqa: E402
 
 REPO = "private/app"
@@ -69,8 +70,11 @@ def main():
     limit_ms = int(os.getenv("HARBOR_TEST_PULL_P95_MS", "500"))
     run.check(1 <= limit_ms <= 5000, "HARBOR_TEST_PULL_P95_MS must be between 1 and 5000")
     with run.fixture() as (work, env, ca, key):
-        with registry(work, args, env, ca, key) as (origin, admin, _):
-            exercise(origin, admin, limit_ms)
+        with system_robot.issuer(work, ca, key) as (policy, signing):
+            with registry(work, args, env, ca, key, HARBOR_FEATURE_MANAGEMENT="true",
+                          HARBOR_WORKLOAD_IDENTITY_CONFIG=str(policy)) as (origin, admin, public):
+                exercise(origin, admin, limit_ms)
+                system_robot.exercise(origin, admin, public, signing)
 
 
 if __name__ == "__main__":

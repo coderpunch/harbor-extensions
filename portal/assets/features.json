@@ -2,5 +2,7 @@
   "branding": false,
   "bookmarks": false,
   "workloadIdentity": false,
+  "organizations": false,
+  "reports": false,
   "administration": false
 }

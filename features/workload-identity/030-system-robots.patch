@@ -1,0 +1,37 @@
+diff --git a/src/controller/robot/controller.go b/src/controller/robot/controller.go
+index 18d1929..384fb2c 100644
+--- a/src/controller/robot/controller.go
++++ b/src/controller/robot/controller.go
+@@ -113,7 +113,7 @@ func (d *controller) Create(ctx context.Context, r *Robot) (int64, string, error
+ 	// Coderpunch: do not generate a static credential for a secretless robot.
+ 	var pwd, salt string
+ 	secret := workloadidentity.NoSecret
+-	if !workloadidentity.ForContext(ctx).SecretlessCreation(r.Visible && r.Level == LEVELPROJECT, r.Name) {
++	if !workloadidentity.ForContext(ctx).SecretlessCreation(r.Visible, r.Level, r.Name) {
+ 		var err error
+ 		secret, pwd, salt, err = CreateSec()
+ 		if err != nil {
+diff --git a/src/core/service/token/creator.go b/src/core/service/token/creator.go
+index e95749b..5052817 100644
+--- a/src/core/service/token/creator.go
++++ b/src/core/service/token/creator.go
+@@ -31,6 +31,7 @@ import (
+ 	"github.com/goharbor/harbor/src/lib/errors"
+ 	"github.com/goharbor/harbor/src/lib/log"
+ 	"github.com/goharbor/harbor/src/pkg/cplinks"
++	"github.com/goharbor/harbor/src/pkg/workloadidentity"
+ )
+ 
+ var creatorMap map[string]Creator
+@@ -220,6 +221,11 @@ func (g generalCreator) Create(r *http.Request) (*models.Token, error) {
+ 		return nil, err
+ 	}
+ 	requestCtx := r.Context()
++	// Harbor replaces the requested actions with the entire permission set.
++	// Scope a federated system robot token to this particular client request.
++	if workloadidentity.SystemExchange(requestCtx) {
++		workloadidentity.LimitSystemScopes(access, GetResourceActions(scopes))
++	}
+ 	if linkedPull {
+ 		requestCtx = context.WithValue(requestCtx, linkKey{}, cplinks.Grants(requestCtx, access))
+ 	}

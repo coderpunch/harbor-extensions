@@ -18,11 +18,27 @@ var prefixPattern = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*-$`)
 // field would make Harbor interpret the record as a legacy robot.
 const NoSecret = "!federated-only"
 
+// AllowsSystemRobots reports the mounted opt-in independently of any
+// temporary exchange pause or the presence of a particular robot binding.
+func (v *Verifier) AllowsSystemRobots() bool {
+	return v != nil && v.config.AllowSystemRobots
+}
+
 // SecretlessCreation is checked with the short account name before Harbor adds
-// the project and robot prefixes. Only project robots can use federation.
-func (v *Verifier) SecretlessCreation(project bool, shortName string) bool {
-	return project && v != nil && v.config.SecretlessPrefix != "" &&
-		strings.HasPrefix(shortName, v.config.SecretlessPrefix)
+// the project and robot prefixes. Hidden internal accounts are excluded.
+func (v *Verifier) SecretlessCreation(visible bool, level, shortName string) bool {
+	if !visible || v == nil {
+		return false
+	}
+	switch level {
+	case "project":
+		return v.config.SecretlessPrefix != "" && strings.HasPrefix(shortName, v.config.SecretlessPrefix)
+	case "system":
+		return v.AllowsSystemRobots() && v.config.SecretlessSystemPrefix != "" &&
+			strings.HasPrefix(shortName, v.config.SecretlessSystemPrefix)
+	default:
+		return false
+	}
 }
 
 // StaticBlocked covers both the configured name and the immutable account ID,

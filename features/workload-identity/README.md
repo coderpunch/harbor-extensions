@@ -1,10 +1,12 @@
 # Workload identity for Harbor Core
 
 A registry client can present a short-lived, signed identity token as the
-Docker password. Harbor uses the token to select a project robot and applies
-the robot's current permissions. GitHub Actions, GitLab CI, Kubernetes and
-Google Cloud service account examples are in [bindings.json](examples/bindings.json). Any issuer meeting
-the same token and public key requirements can be configured.
+Docker password. Harbor selects a project robot by default. A deployment
+can opt in to system robots for workloads that need several projects.
+Each exchange uses the robot's current Harbor permissions. See the
+[example bindings](examples/bindings.json) for GitHub Actions, GitLab CI,
+Kubernetes and Google Cloud service accounts. Other issuers can use the same
+token and public key requirements.
 
 The feature is off by default. Each Core replica reads a GitOps document
 from `HARBOR_WORKLOAD_IDENTITY_CONFIG` once at startup. Protect write access to
@@ -12,7 +14,7 @@ the document as permission to delegate registry access. An invalid file stops
 Core. The document must be strict JSON, at most 1 MiB. Keep private keys,
 passwords and tokens out of it.
 
-## Create a new robot without a password
+## Create a new project robot without a password
 
 1. Check that `wi-` does not collide with any existing Basic login. Reserve
    a separate short-name prefix for new federated project robots. To start
@@ -28,8 +30,8 @@ passwords and tokens out of it.
    Core skips password generation for new visible project robots matching
    the prefix. An empty returned secret is expected. A non-credential lock
    marker in the existing secret field keeps the robot editable while
-   preventing password login and secret refresh in this build. System and
-   internal robots keep their usual behavior.
+   preventing password login and secret refresh in this build. This prefix
+   does not apply to system or internal robots.
 3. Copy the appropriate [example binding](examples/bindings.json). Use the
    actual robot ID, full name including the configured Harbor prefix and
    project, exact audience, subject and claim values. Replace all placeholders
@@ -39,9 +41,47 @@ passwords and tokens out of it.
    and roll it out to every replica. Check the configured issuer's key set and
    exercise an allowed pull and a denied operation on an isolated registry.
 
-### Existing robots and upgrades
+## Opt in to system robots
 
-The prefix affects new creations only. To deny an existing mapped robot's
+Keep the default project level for single-project workloads. A system
+robot can carry independent grants for several projects. Choose specific
+projects in Harbor and grant only the necessary repository actions.
+A broad Harbor grant such as **Cover all projects** also applies to
+federated exchanges. Federation never creates or widens these permissions.
+
+1. Set `allow_system_robots` to `true` in the mounted policy and roll out
+   every Core replica. To create new system robots without passwords,
+   reserve a separate short-name prefix with `secretless_system_prefix`.
+   An initial policy with no trusted issuers can be as small as
+
+   ```json
+   {"allow_system_robots":true,"secretless_system_prefix":"federated-","bindings":[]}
+   ```
+
+2. Create a visible **system** robot named `federated-reader`. Confirm the
+   returned secret is empty. Internal accounts are excluded. The system and
+   project prefixes operate independently and each applies only to new robots.
+3. Adapt [the system binding](examples/system-robot.json). Set `level` to
+   `system`, `federated_only` to `true`, and pin the real ID and full name
+   including Harbor's robot prefix (for example `robot$federated-reader`).
+   System names containing `+` are unsupported. Omitting `level` always
+   selects a project robot. A level mismatch fails authentication.
+4. Install the binding and use the same registry login flow as for a project
+   robot. Check a pull on each intended project, denial on an unrelated
+   private project and denial of writes wherever pull-only was intended.
+   Test disabled and deleted accounts with a fresh exchange.
+
+System exchanges use the registry token endpoint only. A Docker login with
+no scope grants no repository access. For each requested repository, the
+token contains only the requested `pull`, `push` and `delete` actions allowed
+by Harbor. It cannot issue catalog access, internal scanner privileges or
+Harbor administrative API access. The system opt-in permits administrators
+with live binding access to delegate registry rights for system robots using
+any mounted trust policy. Review the trusted issuers before enabling it.
+
+## Existing robots and upgrades
+
+Both prefixes affect new creations only. To deny an existing mapped robot's
 ordinary password login and refresh, set `"federated_only": true` on a binding.
 This guards both the pinned ID and full name. If several bindings target one
 robot, any such binding blocks static authentication. Older configurations
@@ -84,9 +124,10 @@ requires a rollout to add the first trusted issuer.
    `writable` is true. Export the current policy with `GET /api/cp/v1/identity`.
 2. Edit the complete document. Each binding must use the exact issuer,
    JWKS URL, CA bundle, signing algorithm and audience from a single mounted
-   binding. The default algorithm is RS256. Keep `secretless_prefix`
-   unchanged. Administrators can change usernames, subjects, claim
-   restrictions and robot assignments, so review each access grant.
+   binding. The default algorithm is RS256. Keep `secretless_prefix`,
+   `secretless_system_prefix` and `allow_system_robots` unchanged.
+   Administrators can change usernames, subjects, claim restrictions and
+   robot assignments, so review each access grant.
 3. Retain every `federated_only` ID and full name together, including pairs
    added in previous saves. Set `"disabled": true` on a binding to stop
    exchanges through it while preserving the password block. Other bindings
@@ -190,3 +231,6 @@ The [registry integration](010-registry-auth.patch) and [robot lifecycle changes
 are tested by the [exchange suite](../../overlay/pkg/workloadidentity/exchange_test.go)
 using a temporary TLS issuer, Harbor's real middleware, access evaluator and
 signer, and simulated robot and project storage.
+The [registry regression](../../integrations/regression/registry/README.md)
+checks [system robot federation](030-system-robots.patch) with a disposable
+Core, PostgreSQL, Redis, Distribution and a local signing issuer.

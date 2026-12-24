@@ -9,16 +9,19 @@ does not by itself grant permission to merge a pull request.
 
 | Scenario | What fails the check |
 | --- | --- |
-| [Registry and latency](registry/README.md) | Anonymous reads, a push by a read-only robot, a failed authenticated push or pull, wrong OCI bytes, or p95 above 500 ms over 20 warm local pulls of a 64 KiB payload. |
+| [Registry and latency](registry/README.md) | Anonymous reads, a push by a read-only robot, a failed authenticated push or pull, incorrect federated system robot scopes or password restrictions, wrong OCI bytes, or p95 above 500 ms over 20 warm local pulls of a 64 KiB payload. |
 | [Jobservice](jobs/check.py) | A scheduling or revision error, failed pinned SFTP export or import, or an archive or restored image digest mismatch. |
-| [Portal](browser/session.mjs) | An ordinary account can administer features, the admin change fails to persist after reload, or logout fails to revoke access. Playwright serves the packaged Angular files and uses the real Core API. |
+| [Portal controls](../../portal/test/browser.mjs) | The packaged Portal fails to render or edit bindings, branding, settings, organization controls or reports against simulated responses. |
+| [Portal](browser/session.mjs) | A delegate sees system controls or cannot update quotas, a report download fails, branding and change history disagree, or logout fails to revoke access. Playwright serves the packaged Angular files and uses the real Core API. |
+| [Organizations and reports](tenancy/check.py) | Membership leaks across projects, a quota exceeds the shared budget, a stale write succeeds, a missing scan counts as passing or a scoped CSV differs from the pushed image. |
 | [Identity](../access/acceptance/README.md) | Keycloak OIDC sign-in with PKCE, onboarding, role changes, tenant isolation, quota updates or revocation on new grants fail. |
-| [Availability](availability/check.py) | Two isolated sites disagree on the test artifact, the write fence fails, promotion or rollback fails, or rollback proceeds after divergence. The trial supplies three auxiliary health endpoints. Operators still manage traffic routing. |
+| [Availability](availability/check.py) | Two isolated sites disagree on the test artifact, the write fence fails, promotion or rollback fails, or rollback proceeds after divergence. The trial supplies three auxiliary health endpoints. This scenario leaves DNS unchanged. |
+| [Regional recovery](../availability/drill.py) | Signed DNS switching or reversal fails, or a backup of the fenced registry fails to restore into an empty destination. |
 
 The latency ceiling catches large slowdowns on one runner. It does not
 measure production capacity. The integration scenarios run on Linux amd64.
 The build and image scans cover Linux amd64 and arm64. Live cloud accounts,
-external SAML providers, multi-node failover and real DNS changes are outside
+external SAML providers, multi-node failover and public DNS changes are outside
 these checks.
 
 ## Run the same scenarios
@@ -34,7 +37,7 @@ Run from the repository root.
 set -euo pipefail
 trial=$(mktemp -d)
 scripts/prepare-regression.sh "$trial"
-for scenario in registry jobs browser identity availability; do
+for scenario in registry jobs portal browser tenancy identity availability recovery; do
   scripts/run-regression.sh "$trial" "$scenario"
 done
 ```

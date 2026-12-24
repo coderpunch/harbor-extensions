@@ -19,8 +19,9 @@ import (
 )
 
 type repository struct {
-	Storage   string `json:"storage"`
-	Seed      bool   `json:"seed"`
+	Upstream  *upstream `json:"upstream"`
+	Storage   string    `json:"storage"`
+	Seed      bool      `json:"seed"`
 	robotName string
 	Format    string `json:"format"`
 	Project   string `json:"project"`
@@ -95,21 +96,18 @@ func load(path string) (repositories, error) {
 		if duplicate || !known || repo.Publish && method == "" || repo.ID <= 0 || !projectName.MatchString(repo.Project) {
 			return nil, errors.New("invalid or duplicate repository")
 		}
-		u, err := url.Parse(repo.URL)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-			strings.ContainsAny(repo.URL, "?#%") || !strings.HasSuffix(u.Path, "/") ||
-			!validPath(strings.TrimPrefix(u.Path, "/")) {
-			return nil, errors.New("expected an HTTPS repository base ending with /")
+		var err error
+		repo.base, err = repositoryBase(repo.URL)
+		if err != nil {
+			return nil, err
 		}
-		repo.base = u
-		if repo.AuthFile != "" {
-			data, err := readFile(repo.AuthFile, 8192)
-			if err != nil {
+		repo.authorization, err = readAuthorization(repo.AuthFile)
+		if err != nil {
+			return nil, err
+		}
+		if repo.Upstream != nil {
+			if err := repo.configureCache(); err != nil {
 				return nil, err
-			}
-			repo.authorization = strings.TrimSuffix(string(data), "\n")
-			if !authorization.MatchString(repo.authorization) {
-				return nil, errors.New("expected one Basic or Bearer authorization header value")
 			}
 		}
 		switch repo.Storage {
@@ -122,7 +120,7 @@ func load(path string) (repositories, error) {
 				return nil, errors.New("seeding is available only for Go, Homebrew and Nix trees")
 			}
 			user, pass, ok := strings.Cut(basicValue(repo.authorization), ":")
-			if !ok || pass == "" || u.Path != "/" || !strings.Contains(user, repo.Project+"+") ||
+			if !ok || pass == "" || repo.base.Path != "/" || !strings.Contains(user, repo.Project+"+") ||
 				!validPath(repo.Project) || len(repo.Project) > 200 {
 				return nil, errors.New("Harbor storage requires an HTTPS Core origin and a project robot Basic credential")
 			}
@@ -146,4 +144,29 @@ func basicValue(header string) string {
 		return ""
 	}
 	return string(b)
+}
+
+func repositoryBase(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		strings.ContainsAny(raw, "?#%") || !strings.HasSuffix(u.Path, "/") ||
+		!validPath(strings.TrimPrefix(u.Path, "/")) {
+		return nil, errors.New("expected an HTTPS repository base ending with /")
+	}
+	return u, nil
+}
+
+func readAuthorization(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	data, err := readFile(path, 8192)
+	if err != nil {
+		return "", err
+	}
+	value := strings.TrimSuffix(string(data), "\n")
+	if !authorization.MatchString(value) {
+		return "", errors.New("expected one Basic or Bearer authorization header value")
+	}
+	return value, nil
 }

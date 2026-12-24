@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Run manually against an extracted Portal image with a simulated same-origin Core.
 // No service credentials are used. The launched browser has no live API routes.
+import {testSettings} from './settings-browser.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -265,12 +266,15 @@ try {
     await button('Remove').click();
     await button('Close').click();
 
+    await testSettings(page, host);
     admin = false;
     calls.length = 0;
     await visit();
     await trigger.click();
     await dlg.getByLabel('Name', {exact:true}).waitFor();
     assert.equal(await button('Workload identity').count(), 0);
+    assert.equal(await button('Reports').count(), 0);
+    assert.equal(await button('Organizations').count(), 1);
     assert.equal(calls.includes('/api/cp/v1/identity'), false);
     assert.equal(await button('Features').count(), 0);
     assert.equal(calls.includes(management), false);

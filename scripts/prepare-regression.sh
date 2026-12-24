@@ -5,7 +5,16 @@ dest=${1:?destination}
 mkdir -p "$dest"/{bin,portal,keycloak,node_modules/playwright-core}
 sudo apt-get -qq update
 sudo apt-get -qq install -y --no-install-recommends postgresql-16 redis-server skopeo \
-  python3-requests python3-cryptography python3-jwt python3-bcrypt python3-paramiko
+  bind9-dnsutils bind9-utils gnupg python3-requests python3-cryptography python3-jwt python3-bcrypt python3-paramiko
+# Extract the runner's Ubuntu BIND binaries without starting a host DNS daemon.
+# Only the disposable loopback namespace runs named, on an unprivileged port.
+(
+  cd "$dest"
+  apt-get -qq download bind9
+  dpkg-deb -x bind9_*.deb bind
+  install -m 755 bind/usr/sbin/{named,tsig-keygen} bin/
+  bin/named -v
+)
 command -v google-chrome
 command -v node
 test -x "$JAVA_HOME_21_X64/bin/java"

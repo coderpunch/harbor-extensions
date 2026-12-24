@@ -1,0 +1,12 @@
+{
+  "source": "harbor-east.example.org",
+  "revision": "7",
+  "keyring": "/run/harbor-drill/gnupg",
+  "postgres": {
+    "serviceFile": "/etc/harbor/pg_service.conf",
+    "service": "recovery",
+    "database": "registry_recovery_7"
+  },
+  "scratch": "/var/lib/harbor-drill/scratch",
+  "target": "/var/lib/harbor-drill/recovery-7"
+}
