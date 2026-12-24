@@ -332,6 +332,11 @@ routing. Check those independently.
 
 ## Scheduled encrypted backups
 
+For a running site, the [automated capture guide](capture.md) covers
+preflight, approval, write coordination, encrypted capture and isolated
+verification. Select local registry files or a [versioned S3 source](s3_export.md).
+Use only one capture schedule for a site.
+
 The [capture and recovery guide](backup.md) covers PostgreSQL, mounted
 registry data, deployment configuration, key handling and an isolated
 restore that issues a receipt for the [upgrade tool](../upgrades/README.md).
@@ -486,6 +491,10 @@ standby with a stopped or unreachable source. Approval requires both sites
 while healthy. Activation requires fresh agreement from an independent
 fencing authority and a separate replication controller. Their [HTTPS
 adapters](evidence_server.md) cannot infer either fact from a timeout.
+The [Linux appliance example](region-controller.md) supplies independent
+observations for its supported disk layout. If the watcher stops during
+a switch, follow the [journal recovery procedure](recovery-journal.md)
+before retrying.
 With asynchronous Harbor replication alone, use the operator-led recovery
 procedure below.
 

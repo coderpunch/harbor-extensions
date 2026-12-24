@@ -180,8 +180,14 @@ jobs:
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" tenancy
       - name: Keycloak OIDC, group changes and revocation
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" identity
+      - name: Check native SAML sign-in and authorization
+        if: needs.version.outputs.line != '2.15'
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" saml
       - name: Two-site write fencing, promotion and rollback
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" availability
+      - name: Capture and verify a backup from a disposable running site
+        if: needs.version.outputs.line != '2.15'
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" capture
       - name: Rehearse signed DNS switching and encrypted backup restoration
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" recovery
 

@@ -9,7 +9,7 @@ const formats = {
     maven: ['Maven', 'org.example:fixture', /^[a-z0-9_][a-z0-9._-]*:[a-z0-9_][a-z0-9._-]*$/i],
     go: ['Go', 'example.org/fixture', /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._~-]*)*$/i],
     homebrew: ['Homebrew', 'openssl@3', /^[a-z0-9][a-z0-9.+_-]*(?:@[0-9.]+)?$/],
-    nix: ['Nix'],
+    nix: ['Nix', '0123456789abcdfghijklmnpqrsvwxyz', /^[0123456789abcdfghijklmnpqrsvwxyz]{32}$/],
 };
 const validProject = value => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,254}$/.test(value);
 const validVersion = value => typeof value === 'string' && /^[a-z0-9_][a-z0-9._+~-]{0,255}$/i.test(value);
@@ -20,7 +20,8 @@ export function packageURL(project, format, name, version) {
     if (!validProject(project)) throw Error('Enter the exact Harbor project name.');
     const query = new URLSearchParams({project});
     if (format !== undefined) {
-        if (!validName(format, name)) throw Error('Check the package name and format.');
+        if (!validName(format, name)) throw Error(format === 'nix' ?
+            'Enter the 32-character store hash without the file extension.' : 'Check the package name and format.');
         query.set('format', format);
         query.set('name', name);
     }
@@ -131,12 +132,36 @@ function snippet(label, value) {
     return wrapper;
 }
 
+// Nix identifies one immutable store object by hash. Keep the byte count
+// exact and display only plain text, even when a publisher supplies the path.
+export function nixDetails(hash, metadata) {
+    const {store_path:path, nar_hash:digest, nar_size:size} = metadata ?? {};
+    const parts = typeof path === 'string' && path.length <= 4096 ? path.split('/') : [];
+    const file = parts.pop();
+    if (!validName('nix', hash) || parts.length < 2 || parts.shift() !== '' ||
+        !parts.every(part => /^[a-zA-Z0-9@!_+,~-][a-zA-Z0-9@!_+,.~-]*$/.test(part) && !part.endsWith('.')) ||
+        !file.startsWith(hash + '-') || !/^[a-zA-Z0-9+._?=-]{1,211}$/.test(file.slice(33)) ||
+        typeof digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(digest) ||
+        typeof size !== 'string' || !/^[1-9][0-9]{0,19}$/.test(size) || BigInt(size) > 18446744073709551615n) {
+        throw Error('Invalid Nix metadata.');
+    }
+    return {path, digest, bytes:BigInt(size).toLocaleString()};
+}
+
 function detailPanel(container, route, requested, data, changeVersion) {
     const {format, versions, name} = data;
     if (format !== route.format || !Array.isArray(versions) || versions.length > 4096 || !packageMatches(format, requested, name) ||
         !versions.every(row => typeof row?.version === 'string' && row.version.length <= 256 &&
             (format !== 'cargo' || (typeof row.yanked === 'boolean' && validVersion(row.version))))) {
         throw Error('Invalid package metadata.');
+    }
+    if (format === 'nix') {
+        const {path, digest, bytes} = nixDetails(name, data.nix);
+        const heading = el('div', '', 'cp-pkg-row');
+        heading.append(el('h4', 'NAR size'), el('span', bytes + ' bytes'));
+        container.append(heading, snippet('Store path', path), snippet('NAR hash', digest),
+            el('p', 'These values come from local metadata. Verify the cache signature and archive with Nix.'));
+        return;
     }
     const top = el('div', '', 'cp-pkg-row');
     top.append(el('h4', name), el('span', versions.length + (versions.length === 1 ? ' version' : ' versions')));
@@ -254,7 +279,8 @@ function routePanel(project, route, request) {
         setup.append(show);
     }
     if (route.details === true && guide.placeholder) {
-        const search = searchForm(format === 'cargo' ? 'Crate name' : 'Package name', guide.placeholder, 512, {
+        const nameLabel = {cargo:'Crate name', nix:'Store hash'}[format] || 'Package name';
+        const search = searchForm(nameLabel, guide.placeholder, 512, {
             label: 'Look up',
             read: (name, version) => request(packageURL(project, format, name, version)),
             render(result, name, data, reload, version) {

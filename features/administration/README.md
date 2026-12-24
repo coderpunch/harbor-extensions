@@ -108,7 +108,7 @@ Examples below are independent requests with illustrative revision numbers.
 ```
 
 ```json
-{"revision":"3","action":"schedule","profile":"archive","schedule":"0 30 2 * * *"}
+{"revision":"3","action":"schedule","profile":"archive","profileFingerprint":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","schedule":"0 30 2 * * *"}
 ```
 
 ```json
@@ -124,8 +124,8 @@ Examples below are independent requests with illustrative revision numbers.
 | `resetRoutes` | Send just the action and revision to reset all route overrides, including retired ones. The global switch is unchanged. |
 | `links` | Supply the full [graph](../linked-projects/README.md). A nonempty graph enables lookup. An empty `projects` object clears the graph. |
 | `bindings` | Supply `bindings` containing a complete [robot policy](../workload-identity/README.md). Existing password locks and mounted issuer restrictions remain in force. |
-| `run` and `cancel` | Specify a provisioned `profile` to queue a run or request cancellation of the last manual job. |
-| `schedule` and `stop` | Specify the profile and, for scheduling, a six-field UTC `schedule` starting with zero. Stop the previous schedule before replacing it. |
+| `run` and `schedule` | Review the [transfer preview](../transfers/README.md#api-approval) and pass its `profile` name and `profileFingerprint`. For a schedule, also provide six UTC cron fields starting with zero in `schedule`. |
+| `cancel` and `stop` | Specify the `profile` name to cancel the last manual job or remove the recurring schedule, even if the profile was removed. Omit the fingerprint. Stop a schedule before replacing it. |
 
 Each successful write records an increasing revision, actor, operation,
 target and time in `public.cp_feature_changes_v1`. **History** shows up to

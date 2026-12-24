@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {clientGuide, packageURL, usage} from '../assets/packages.js';
+import {clientGuide, nixDetails, packageURL, usage} from '../assets/packages.js';
 
 const host = 'https://registry.test:8443';
 const guide = (format, mode = 'hosted', publish = true) => clientGuide(host, 'demo', {format, mode, publish});
@@ -52,6 +52,28 @@ test('client examples contain no references to unrelated endpoints or untrusted 
             assert.deepEqual(usage(format, bad, {version:read}), []);
             assert.deepEqual(usage(format, guide(format).placeholder, {version:bad}), []);
         }
+    }
+});
+
+test('Nix lookups bind one store hash to a safe path, digest and exact NAR size', () => {
+    const hash = guide('nix').placeholder;
+    const item = {
+        store_path:'/nix/store/' + hash + '-test-1.0',
+        nar_size:'9007199254740993', nar_hash:'sha256:' + 'a'.repeat(64),
+    };
+    assert.equal(packageURL('demo', 'nix', hash), '/api/cp/v1/packages?project=demo&format=nix&name=' + hash);
+    for (const invalid of [hash + '.narinfo', hash.slice(1), hash.toUpperCase(), 'e'.repeat(32), item.store_path]) {
+        assert.throws(() => packageURL('demo', 'nix', invalid), /store hash/);
+    }
+    assert.deepEqual(nixDetails(hash, item), {
+        path:item.store_path, digest:item.nar_hash, bytes:9007199254740993n.toLocaleString(),
+    });
+    assert.deepEqual(usage('nix', hash, {version:'1.0'}), []);
+    for (const invalid of [{store_path:item.store_path.replace(hash, '1'.repeat(32))},
+        {store_path:'/../store/' + hash + '-artifact'}, {store_path:item.store_path + '$(bad)'},
+        {store_path:item.store_path + '<img>'}, {store_path:'https://example.org/' + hash + '-file'},
+        {nar_hash:'sha256:BAD'}, {nar_size:'0'}, {nar_size:12}, {nar_size:'18446744073709551616'}]) {
+        assert.throws(() => nixDetails(hash, {...item, ...invalid}), /Invalid Nix metadata/);
     }
 });
 

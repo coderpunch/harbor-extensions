@@ -110,3 +110,33 @@ replicas, Helm writes, public ingress, object storage or production sizing.
 Rehearse on a restored copy of your site before approval. The separate
 [backup and recovery procedure](../availability/backup.md) produces the
 site-specific recovery receipt required by the transition tool.
+
+## Rehearse the reader route
+
+For stock 2.15, prepare the same binaries, SQL inputs and isolated account
+as above. Add the [regional drill dependencies](../availability/README.md#regional-drills)
+including Linux Distribution, BIND 9.18, `named`, `tsig-keygen`, `dig`,
+`nsupdate` and PyYAML. Use a private VM with external networking disabled,
+a writable temporary directory and loopback enabled. No production DNS
+configuration, Kubernetes credentials or live registry is needed.
+
+```bash
+python3 -I -B -u drill_reads.py --stock "$STOCK_CORE" \
+  --core "$CANDIDATE_CORE" --migrations "$migrations"
+```
+
+The [reader exercise](drill_reads.py) starts two independent local Harbor
+stacks, a private signed DNS zone and a continuous test client. Each pull
+resolves the authoritative alias, pins the chosen site for that pull,
+obtains fresh grants, checks anonymous denial and verifies the private
+manifest and blobs. The trial stops the original Core, verifies pulls
+while it is offline and starts the target Core on the original database.
+A simulated certificate mismatch tests reader rollback. A second handback
+must succeed with both write fences intact. The final JSON reports pull
+counts, denial checks, schema versions, candidate hash and maximum observed
+pull time.
+
+Loopback adapters map the signed CNAME to temporary TLS endpoints.
+The test uses auxiliary health responders and avoids resolver caches.
+It does not test public DNS propagation, real client retries, live load
+balancers, storage replication or Kubernetes changes.

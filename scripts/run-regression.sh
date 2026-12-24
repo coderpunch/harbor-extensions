@@ -6,6 +6,13 @@ scenario=${2:?scenario}
 case $scenario in
   registry|availability|tenancy) test_file="integrations/regression/$scenario/check.py"; extra=() ;;
   audit) test_file=integrations/regression/audit/check.py; extra=() ;;
+  saml) test_file=integrations/regression/saml/check.py; extra=(--keycloak "$dest/keycloak" --portal "$dest/portal") ;;
+  capture) test_file=integrations/availability/test_capture_live.py; extra=() ;;
+  catalog|catalog-extended)
+    test_file=integrations/regression/catalog/check.py
+    extra=(--report "$dest/$scenario.json")
+    if [[ $scenario == catalog-extended ]]; then extra+=(--profile extended); fi
+    ;;
   nodes|nodes-stress)
     test_file=integrations/regression/nodes/check.py
     extra=(--assets "$dest/nodes" --report "$dest/$scenario.json")

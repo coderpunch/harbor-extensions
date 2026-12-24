@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,8 @@ import (
 )
 
 const emptyLinks = `{"projects":{}}`
+
+var transferFingerprint = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type feature struct {
 	Key         string `json:"key"`
@@ -40,16 +43,19 @@ type change struct {
 	Links          json.RawMessage `json:"links,omitempty"`
 	Bindings       json.RawMessage `json:"bindings,omitempty"`
 	Profile        string          `json:"profile,omitempty"`
+	Fingerprint    string          `json:"profileFingerprint,omitempty"`
 	Schedule       string          `json:"schedule,omitempty"`
 }
 
 type transfer struct {
 	cptransfer.Profile
-	JobID          string `json:"job_id"`
-	Status         string `json:"status"`
-	ScheduleID     string `json:"schedule_id"`
-	Schedule       string `json:"schedule"`
-	ScheduleStatus string `json:"schedule_status"`
+	JobID           string `json:"job_id"`
+	Status          string `json:"status"`
+	ScheduleID      string `json:"schedule_id"`
+	Schedule        string `json:"schedule"`
+	ScheduleStatus  string `json:"schedule_status"`
+	ManualChanged   bool   `json:"manual_profile_changed,omitempty"`
+	ScheduleChanged bool   `json:"schedule_profile_changed,omitempty"`
 }
 
 type view struct {
@@ -150,20 +156,23 @@ func (r *repository) overview(ctx context.Context, s snapshot, writable bool) (v
 	defer cancel()
 	for _, p := range profiles {
 		rec := s.Jobs[p.Name]
-		status := func(id string) string {
+		status := func(id string) (string, bool) {
 			if id == "" {
-				return ""
+				return "", false
 			}
 			info, err := cptransfer.Status(probe, id)
 			if errors.Is(err, cptransfer.ErrMissing) {
-				return "Missing"
+				return "Missing", false
 			}
 			if err != nil || info == nil || info.Profile != p.Name {
-				return "Unavailable"
+				return "Unavailable", false
 			}
-			return info.Status
+			return info.Status, !info.Matches(p)
 		}
-		result.Profiles = append(result.Profiles, transfer{p, rec.Manual, status(rec.Manual), rec.Periodic, rec.Cron, status(rec.Periodic)})
+		item := transfer{Profile: p, JobID: rec.Manual, ScheduleID: rec.Periodic, Schedule: rec.Cron}
+		item.Status, item.ManualChanged = status(rec.Manual)
+		item.ScheduleStatus, item.ScheduleChanged = status(rec.Periodic)
+		result.Profiles = append(result.Profiles, item)
 	}
 	return result, nil
 }
@@ -173,7 +182,7 @@ func (c change) validShape() bool {
 		return false
 	}
 	toggle := c.Key != "" || c.Enabled != nil
-	task := c.Profile != "" || c.Schedule != ""
+	task := c.Profile != "" || c.Schedule != "" || c.Fingerprint != ""
 	if c.RefreshSeconds != nil {
 		return c.Action == "refresh" && (*c.RefreshSeconds == 0 || validRefresh(*c.RefreshSeconds)) &&
 			routeKey.MatchString(c.Key) && c.Enabled == nil && !task && c.Links == nil && c.Bindings == nil && c.Theme == nil
@@ -195,7 +204,13 @@ func (c change) validShape() bool {
 		if toggle || c.Profile == "" || c.Links != nil || c.Bindings != nil {
 			return false
 		}
-		if c.Action != "schedule" {
+		if c.Action == "stop" || c.Action == "cancel" {
+			return c.Fingerprint == "" && c.Schedule == ""
+		}
+		if !transferFingerprint.MatchString(c.Fingerprint) {
+			return false
+		}
+		if c.Action == "run" {
 			return c.Schedule == ""
 		}
 		fields := strings.Fields(c.Schedule)
@@ -276,20 +291,6 @@ func modifyJob(ctx context.Context, s *snapshot, c change) (string, error) {
 		s.Jobs[c.Profile] = rec
 		return "", nil
 	}
-	profiles, err := list(ctx)
-	if err != nil {
-		return "", unavailable
-	}
-	found := false
-	for _, p := range profiles {
-		if p.Name == c.Profile {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return "", invalid
-	}
 	if c.Action == "schedule" && rec.Periodic != "" {
 		return "", invalid
 	}
@@ -302,7 +303,10 @@ func modifyJob(ctx context.Context, s *snapshot, c change) (string, error) {
 			return "", invalid
 		}
 	}
-	id, err := cptransfer.Submit(ctx, c.Profile, c.Schedule)
+	id, err := cptransfer.Submit(ctx, c.Profile, c.Schedule, c.Fingerprint)
+	if errors.Is(err, cptransfer.ErrChanged) {
+		return "", conflict
+	}
 	if err != nil || id == "" {
 		return "", unavailable
 	}

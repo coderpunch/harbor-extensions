@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the approved Harbor capture during a daily maintenance interval
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 UTC
+AccuracySec=1min
+Persistent=no
+Unit=harbor-capture.service
+
+[Install]
+WantedBy=timers.target

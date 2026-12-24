@@ -32,7 +32,12 @@ func query(f filter) string {
                CASE
                  WHEN result.uuid IS NULL THEN 'missing'
                  WHEN result.status IN ('Running','Scheduled','Pending') THEN 'pending'
-                 WHEN result.status='Success' AND result.valid AND result.scanned_at <= $3::timestamptz THEN
+                 WHEN result.status='Success' AND result.scanned_at <= $3::timestamptz
+                      AND result.severity IS NOT NULL
+                      AND (result.critical_cnt IS NULL OR result.critical_cnt=risk.critical)
+                      AND (result.high_cnt IS NULL OR result.high_cnt=risk.high)
+                      AND (result.severity<>'critical' OR risk.critical>0)
+                      AND (result.severity<>'high' OR risk.high>0) THEN
                    CASE WHEN result.scanned_at < $3::timestamptz - $4::int * interval '1 hour'
                         THEN 'stale' ELSE 'fresh' END
                  ELSE 'failed'
@@ -40,18 +45,7 @@ func query(f filter) string {
         FROM projects p JOIN artifact a ON a.project_id=p.project_id
         LEFT JOIN LATERAL (
             SELECT s.uuid, t.status, t.end_time AT TIME ZONE 'UTC' AS scanned_at,
-                   -- Incomplete normalized data must not turn a known high-risk
-                   -- scan into a passing artifact with zero linked findings.
-                   nullif(trim(s.report->>'severity'),'') IS NOT NULL AND (
-                       (lower(s.report->>'severity') NOT IN ('critical','high')
-                        AND coalesce(s.critical_cnt,0)=0 AND coalesce(s.high_cnt,0)=0)
-                       OR EXISTS (
-                           SELECT 1 FROM report_vulnerability_record link
-                           JOIN vulnerability_record v ON v.id=link.vuln_record_id
-                           WHERE link.report_uuid=s.uuid AND v.registration_uuid=s.registration_uuid
-                             AND lower(v.severity) IN ('critical','high')
-                       )
-                   ) AS valid
+                   nullif(lower(trim(s.report->>'severity')),'') AS severity, s.critical_cnt, s.high_cnt
             FROM scan_report s
             LEFT JOIN LATERAL (
                 SELECT id,status,end_time FROM task
@@ -64,6 +58,16 @@ func query(f filter) string {
             ORDER BY t.id DESC NULLS LAST, s.mime_type LIKE '%version=1.1' DESC, s.id DESC
             LIMIT 1
         ) result ON true
+        -- Validate only the selected report, before the user's severity filter.
+        -- Older reports may lack counters, but a high or critical summary
+        -- still requires at least one finding of that severity from this scanner.
+        LEFT JOIN LATERAL (
+            SELECT count(*) FILTER (WHERE lower(v.severity)='critical') AS critical,
+                   count(*) FILTER (WHERE lower(v.severity)='high') AS high
+            FROM report_vulnerability_record link
+            JOIN vulnerability_record v ON v.id=link.vuln_record_id
+            WHERE result.status='Success' AND link.report_uuid=result.uuid AND v.registration_uuid=p.scanner
+        ) risk ON true
         WHERE a.type='IMAGE' AND a.manifest_media_type NOT IN (
             'application/vnd.oci.image.index.v1+json',
             'application/vnd.docker.distribution.manifest.list.v2+json')

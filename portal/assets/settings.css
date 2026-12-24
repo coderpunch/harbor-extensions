@@ -1,4 +1,57 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Preserve the upstream login layout and colors when SAML is unavailable. */
+sign-in .login-wrapper .login .login-group:has(> .cp-saml) { padding-top: 28px; }
+sign-in .login-wrapper .login .cp-saml + .clr-form-control { margin-top: 12px !important; }
+sign-in .login-wrapper .login .login-group:has(> .cp-saml) .clr-checkbox-wrapper { margin-bottom: 0; }
+sign-in .login-wrapper .login .cp-saml a.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 42px;
+  margin: 0;
+  text-transform: none;
+  font-size: 15px;
+  letter-spacing: normal;
+}
+sign-in .cp-saml a:focus-visible { outline: 2px solid var(--clr-login-title-color); outline-offset: 3px; }
+sign-in .cp-saml > span {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 20px;
+  color: var(--clr-login-title-color);
+  font-size: 13px;
+}
+sign-in .cp-saml > span::before, sign-in .cp-saml > span::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid currentColor;
+  opacity: .3;
+}
+@media (max-width: 768px) {
+  /* Harbor centers the form over the cover on narrow screens. Keep both
+     methods readable with a custom cover in either Clarity theme. */
+  sign-in .login-wrapper form.login:has(.login-group > .cp-saml) {
+    background-color: var(--clr-login-background-color);
+    padding-inline: 24px;
+  }
+  sign-in .login-wrapper .login .login-body:has(.cp-saml) { max-width: 100%; }
+  /* Leave room for both locale pickers and About on the sign-in screen. */
+  sign-in:has(.cp-saml) clr-header.header .branding { flex: 0 1 auto; max-width: none; padding-inline: 4px; }
+  sign-in:has(.cp-saml) clr-header.header .branding .nav-link { padding-inline: 6px; min-width: 0; max-width: 100%; }
+  sign-in:has(.cp-saml) clr-header.header .branding .title {
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 14px;
+  }
+  sign-in:has(.cp-saml) clr-header .header-actions .dropdown { padding: 0; }
+  sign-in:has(.cp-saml) clr-header .header-actions .dropdown button.nav-icon { padding-inline: 8px !important; min-width: 55px; }
+  sign-in:has(.cp-saml) clr-header .header-actions .dropdown .icon-left { left: 0; }
+  sign-in:has(.cp-saml) clr-header .header-actions .dropdown .currentLocale { position: absolute; clip-path: inset(50%); width: 1px; }
+  sign-in:has(.cp-saml) clr-header #aboutMenu { min-width: 0; padding-inline: 12px !important; }
+}
+
 .cp-dialog .cp-lookup { padding-block: 12px; }
 .cp-dialog .cp-lookup p { margin: 4px 0 8px; font-size: 13px; }
 .cp-dialog .cp-lookup > label[hidden] { display: none; }

@@ -1,0 +1,26 @@
+[Unit]
+Description=Guarded Harbor capture with an approved write policy
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/harbor /var/lib/harbor-backup
+
+[Service]
+Type=oneshot
+User=harbor-backup
+Group=harbor-backup
+UMask=0077
+Environment=HARBOR_USER=admin
+EnvironmentFile=/etc/harbor/capture.env
+LoadCredential=harbor.password:/etc/harbor/harbor.password
+Environment=HARBOR_PASSWORD_FILE=%d/harbor.password
+ExecStart=/usr/bin/python3 -B /opt/harbor-extensions/integrations/availability/capture.py --config /etc/harbor/capture.json --apply ${HARBOR_CAPTURE_APPROVAL}
+TimeoutStartSec=4h
+Restart=no
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/harbor-backup
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

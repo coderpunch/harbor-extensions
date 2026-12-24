@@ -9,6 +9,7 @@
     "* 0-2,7-11 * * *"
   ],
   "automerge": false,
+  "baseBranchPatterns": ["main", "maintenance/2.15"],
   "customManagers": [
     {
       "customType": "regex",
@@ -49,6 +50,23 @@
       "groupName": "Harbor upstream",
       "groupSlug": "harbor-upstream",
       "separateMajorMinor": false
+    },
+    {
+      "description": "Keep the 2.15 security branch on its own upstream patch line",
+      "matchBaseBranches": ["maintenance/2.15"],
+      "matchPackageNames": [
+        "goharbor/harbor",
+        "goharbor/harbor-core",
+        "goharbor/harbor-portal",
+        "goharbor/harbor-jobservice"
+      ],
+      "allowedVersions": "/^v2\\.15\\.[0-9]+$/"
+    },
+    {
+      "description": "Only propose patches and digest refreshes on maintenance branches",
+      "matchBaseBranches": ["/^maintenance\\//"],
+      "matchUpdateTypes": ["minor", "major"],
+      "enabled": false
     }
   ]
 }

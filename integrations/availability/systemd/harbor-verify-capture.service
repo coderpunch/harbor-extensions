@@ -1,0 +1,22 @@
+[Unit]
+Description=Check the latest trusted Harbor backup with a temporary PostgreSQL restore
+RequiresMountsFor=/var/lib/harbor-drill
+
+[Service]
+Type=oneshot
+User=harbor-drill
+Group=harbor-drill
+UMask=0077
+Environment=PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin
+WorkingDirectory=/var/lib/harbor-drill
+ExecStart=/usr/bin/python3 -B /opt/harbor-extensions/integrations/availability/verify_capture.py --config /etc/harbor/verify_capture.json --apply
+TimeoutStartSec=4h
+Restart=no
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/harbor-drill/scratch /var/lib/harbor-drill/receipts /var/lib/harbor-drill/gnupg

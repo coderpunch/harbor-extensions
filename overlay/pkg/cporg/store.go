@@ -119,7 +119,7 @@ func execute(ctx context.Context, db *sql.DB, a Actor, c *Change) (View, error) 
 // The immutable audit row contains the exact state at each successful edit.
 // Scope the read in SQL so unprivileged callers cannot enumerate other tenants.
 func visible(ctx context.Context, tx *sql.Tx, a Actor, name string) (View, error) {
-	v := View{SystemAdmin: a.SystemAdmin, PolicySupported: true, PrincipalsSupported: true, Organizations: []Organization{}}
+	v := View{SystemAdmin: a.SystemAdmin, PolicySupported: true, PrincipalsSupported: true, ProxySupported: true, Organizations: []Organization{}}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT o.name,o.revision,s.current_state
 		FROM public.cp_orgs_v1 o JOIN public.cp_org_changes_v1 s USING(revision)
@@ -185,6 +185,11 @@ func apply(ctx context.Context, tx *sql.Tx, a Actor, c Change) error {
 			o.Policy = nil
 		}
 		next = &o
+	}
+	if proxyCount(old) > 0 || proxyCount(next) > 0 {
+		if _, err := tx.ExecContext(ctx, "LOCK TABLE public.registry IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+			return err
+		}
 	}
 	changes, err := preparePolicies(ctx, tx, old, next)
 	if err != nil {

@@ -1,5 +1,9 @@
 # Encrypted Harbor backups and recovery drills
 
+For automatic fencing, live filesystem or versioned S3 staging and
+scheduled isolated restore checks, follow the [coordinated capture guide](capture.md).
+This page describes manually prepared backups and explicit restore targets.
+
 Use `backup.py create` during a maintenance window on a fenced site. It
 captures a logical PostgreSQL dump, the complete mounted registry v2 tree
 and an operator-prepared configuration directory. The capture host needs
@@ -83,6 +87,8 @@ health, privileges, paused replication and read-only probes. It also
 compares filesystem metadata, database row counts and the set of
 referenced SHA-256 digests. It refuses empty digest inventories or
 missing and corrupt objects referenced by `artifact` and `artifact_blob`.
+It also checks that every file under `blobs/sha256/` occupies the exact
+path for its computed digest, including objects outside the catalog.
 The tar includes a checksum for every file. Files are streamed from the
 mount while the inventory and digest sets must fit in memory.
 
@@ -139,6 +145,16 @@ args=(--config /etc/harbor/restore.json --archive "$ARCHIVE" --sha256 "$TRUSTED_
   Protect the receipt and archive when supplying them to the
   [upgrade tool](../upgrades/rollout.py). A receipt is local operational
   evidence and carries no independent signature.
+
+**Restoring an older archive.** Earlier releases could accept damaged,
+misplaced or unrelated files under `blobs/sha256/` if no database entry
+referenced them. Verification and restore now reject such archives.
+Rehearse older backups before relying on them. Keep the originals intact
+and recover from a verified earlier checkpoint, or restore a known-good
+storage version on an isolated source with matching database state,
+repair the underlying storage and take a new fenced backup. Run both
+verification and restore against the replacement. Do not edit checksums
+or bypass integrity checks.
 
 On failure keep the target isolated. Inspect any partial database,
 directory and scratch files. Dispose of them under your recovery policy

@@ -26,6 +26,7 @@ type Project struct {
 	ProjectID          int    `json:"project_id"`
 	Name               string `json:"name"`
 	QuotaGiB           int64  `json:"quota_gib"`
+	ProxyRegistryID    *int   `json:"proxy_registry_id,omitempty"`
 	AllowProjectRobots *bool  `json:"allow_project_robots,omitempty"`
 }
 
@@ -66,6 +67,7 @@ type Change struct {
 type View struct {
 	SystemAdmin         bool           `json:"system_admin"`
 	PolicySupported     bool           `json:"policy_supported"`
+	ProxySupported      bool           `json:"proxy_supported"`
 	PrincipalsSupported bool           `json:"principals_supported"`
 	Writable            bool           `json:"writable"`
 	Organizations       []Organization `json:"organizations"`
@@ -124,6 +126,9 @@ func (c Change) validate() error {
 	for _, p := range o.Projects {
 		if !validIdentity(p.ProjectID, p.Name) || projects[p.ProjectID] {
 			return errors.New("invalid or duplicate project")
+		}
+		if id := p.ProxyRegistryID; id != nil && (*id <= 0 || *id > math.MaxInt32) {
+			return errors.New("proxy_registry_id must be a positive Harbor registry ID")
 		}
 		if p.QuotaGiB < 1 || p.QuotaGiB > maxProjectGiB || p.QuotaGiB > remaining {
 			return errors.New("project allocations must be positive and fit within the organization budget")
@@ -189,6 +194,9 @@ func delegatedChange(old, next Organization) bool {
 	}
 	for _, p := range next.Projects {
 		prev := projects[p.ProjectID]
+		if p.ProxyRegistryID != nil && (prev.ProxyRegistryID == nil || *p.ProxyRegistryID != *prev.ProxyRegistryID) {
+			return false
+		}
 		if prev.Name != p.Name || (p.AllowProjectRobots != nil && p.allowsRobots() != prev.allowsRobots()) {
 			return false
 		}
@@ -212,16 +220,21 @@ func delegatedChange(old, next Organization) bool {
 func (o *Organization) preservePrincipals(old *Organization) {
 	o.Projects = slices.Clone(o.Projects)
 	allowed := map[int]bool{}
+	proxies := map[int]*int{}
 	if old != nil {
 		if o.Groups == nil {
 			o.Groups = old.Groups
 		}
 		for _, p := range old.Projects {
 			allowed[p.ProjectID] = p.allowsRobots()
+			proxies[p.ProjectID] = p.ProxyRegistryID
 		}
 	}
 	for i := range o.Projects {
 		p := &o.Projects[i]
+		if p.ProxyRegistryID == nil {
+			p.ProxyRegistryID = proxies[p.ProjectID]
+		}
 		if p.AllowProjectRobots == nil && allowed[p.ProjectID] {
 			on := true
 			p.AllowProjectRobots = &on

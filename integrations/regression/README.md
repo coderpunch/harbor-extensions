@@ -19,6 +19,8 @@ does not by itself grant permission to merge a pull request.
 | [Portal](browser/session.mjs) | A delegate sees system controls or cannot update quotas, a report download fails, branding and change history disagree, or logout fails to revoke access. Playwright serves the packaged Angular files and uses the real Core API. |
 | [Organizations and reports](tenancy/check.py) | Membership leaks across projects, a quota exceeds the shared budget, inherited policy permits an unsigned or unscanned pull, a stale write succeeds, a missing scan counts as passing or a scoped CSV differs from the pushed image. |
 | [Identity](../access/acceptance/README.md) | Keycloak OIDC sign-in with PKCE, onboarding, role changes, tenant isolation, quota updates or revocation on new grants fail. |
+| [Native SAML](saml/check.py) | A direct browser sign-in, mapped group grant, account restriction, replay rejection or sign-out check fails with a disposable SAML identity provider. |
+| [Backup capture](../availability/test_capture_live.py) | Core permits writes during capture, the protected snapshot cannot be restored or an expected denial fails. |
 | [Availability](availability/check.py) | Two isolated sites disagree on the test artifact, the write fence fails, promotion or rollback fails, or rollback proceeds after divergence. The trial supplies three auxiliary health endpoints. This scenario leaves DNS unchanged. |
 | [Regional recovery](../availability/drill.py) | Signed DNS switching or reversal fails, a standby promotes without both fencing and replication evidence, a corrupt archive passes verification, or a fresh installation fails to enforce permissions and serve the private image after losing both sites. |
 
@@ -41,7 +43,7 @@ Run from the repository root.
 set -euo pipefail
 trial=$(mktemp -d)
 scripts/prepare-regression.sh "$trial"
-for scenario in registry audit linked scale schema jobs portal browser tenancy identity availability recovery; do
+for scenario in registry audit linked scale schema jobs portal browser tenancy identity saml availability capture recovery; do
   scripts/run-regression.sh "$trial" "$scenario"
 done
 ```
@@ -55,11 +57,15 @@ Destroy the VM after testing. Never use production passwords or services.
 
 Every Sunday at 05:17 UTC, the [rehearsal workflow](../../.github/workflows/rehearsal.yml)
 authenticates the current signed release inventory and checks the Core archive
-digest before exercising four scenarios. The [stress test](scale/README.md)
-uses concurrent readers and writers. The [cluster test](cluster/README.md)
+digest before exercising five scenarios. The [stress test](scale/README.md)
+uses concurrent readers and writers. The [catalog test](catalog/README.md)
+compares private image transfers before and after populating 256 repositories.
+Use `catalog-extended` separately to exercise 1,024 repositories.
+The [cluster test](cluster/README.md)
 interrupts an upload and verifies the surviving and replacement replicas.
-The [two-guest trial](nodes/check.py) runs Core under two independent Linux
-kernels on a single runner. The [recovery drill](../availability/drill.py)
+The [two-guest trial](nodes/README.md) routes clients through HAProxy,
+kills one guest and verifies automatic failover and readmission of its
+replacement. Both guests share one runner. The [recovery drill](../availability/drill.py)
 uses signed DNS updates and an encrypted backup.
 
 You can also dispatch the rehearsal

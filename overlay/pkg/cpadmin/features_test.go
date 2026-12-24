@@ -34,9 +34,31 @@ func TestRequestShapes(t *testing.T) {
 			t.Errorf("accepted %s", data)
 		}
 	}
-	c := change{Revision: "1", Action: "schedule", Profile: "daily", Schedule: "0 0 4 * * *"}
+	c := change{Revision: "1", Action: "schedule", Profile: "daily", Schedule: "0 0 4 * * *", Fingerprint: strings.Repeat("b", 64)}
 	if !c.validShape() {
 		t.Fatal("rejected daily transfer")
+	}
+	for _, action := range []string{"schedule", "run"} {
+		c.Action = action
+		if action == "run" {
+			c.Schedule = ""
+		}
+		for _, bad := range []string{"", "bad", strings.Repeat("a", 63), strings.Repeat("A", 64)} {
+			c.Fingerprint = bad
+			if c.validShape() {
+				t.Error("accepted invalid profile fingerprint for", action)
+			}
+		}
+	}
+	c.Fingerprint = strings.Repeat("b", 64)
+	for _, action := range []string{"stop", "cancel", "resetRoutes"} {
+		c.Action = action
+		if action == "resetRoutes" {
+			c.Profile = ""
+		}
+		if c.validShape() {
+			t.Error("accepted unused profile fingerprint for", action)
+		}
 	}
 }
 

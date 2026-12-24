@@ -79,8 +79,9 @@ class Fixture(Site):
         if probe:
             assert path == "/api/v2.0/projects"
             self.probes += 1
-            message = "denied" if self.broken_probe or not self.frozen else "The system is in read-only mode."
-            yield Response({"errors": [{"message": message}]})
+            message = ("denied" if self.broken_probe or not self.frozen else
+                       "The system is in read-only mode. Any modification is prohibited.")
+            yield Response({"errors": [{"code": "DENIED", "message": message}]})
         elif path.startswith("/service/token?"):
             assert query["scope"] == ["repository:platform/team/tool:pull"]
             yield Response({"token": "simulation"})
@@ -194,6 +195,25 @@ class Switchover(unittest.TestCase):
         self.b.manifests[self.b.tags["stable"]] = b"corrupt"
         with self.assertRaisesRegex(Refused, "Manifest mismatch"):
             approved(self.a, self.b, "promote")
+
+    def test_only_known_harbor_write_denials(self):
+        @contextmanager
+        def denial(path, probe=False):
+            self.assertTrue(probe)
+            yield Response({"errors": errors})
+
+        site = Fixture("old.example.org", True)
+        site.request = denial
+        for spelling in ("read-only", "read only"):
+            expected = f"The system is in {spelling} mode. Any modification is prohibited."
+            entry = {"code": "DENIED", "message": expected}
+            errors = [entry]
+            site.probe()
+            for errors in ([], [entry, entry], [dict(entry, code="UNAUTHORIZED")],
+                           [dict(entry, message="Unrelated error " + expected)], [{"message": expected}],
+                           [dict(entry, message="The system is in read-only mode.")]):
+                with self.subTest(spelling=spelling, errors=errors), self.assertRaises(Refused):
+                    site.probe()
 
     def test_probe_failure_blocks_opening_writer(self):
         self.a.broken_probe = True

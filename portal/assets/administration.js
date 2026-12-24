@@ -111,27 +111,49 @@ function transfers(box, state, confirm, run) {
         box.append(el('p', 'No transfer profiles. Configure SFTP or model sync in the deployment.'));
         return;
     }
-    box.append(el('p', 'Profiles use the source, destination and credentials configured in the deployment. Refresh to check job status.'));
+    box.append(el('p', 'Review the mounted profile before starting a transfer. Refresh to check for changes and job status.'));
     for (const profile of state.profiles) {
         const {name, kind, status, schedule, job_id, schedule_status, schedule_id} = profile;
         const entry = card(), heading = row(), actions = group();
         const retired = kind === 'retired';
         const running = ['Pending', 'Running'].includes(status);
         const type = kind === 'sftp' ? 'SFTP' : kind === 'model-sync' ? 'Model sync' : kind;
+        const {preview, profileFingerprint} = profile;
+        const reviewed = !retired && /^[a-f0-9]{64}$/.test(profileFingerprint) &&
+            preview?.source && preview.destination && (kind === 'sftp' || (kind === 'model-sync' && preview.revision));
+        let summary = '';
         heading.append(el('strong', name), pill(type));
-        entry.append(heading, el('p', 'Last manual job · ' + (status || 'None') + (job_id ? ' · ' + job_id : '')),
+        entry.append(heading);
+        if (reviewed) {
+            const source = (kind === 'model-sync' ? 'Hugging Face · ' : '') + preview.source;
+            const pin = preview.revision || 'Current tag at execution time';
+            entry.append(el('p', 'Source · ' + source), el('p', 'Revision · ' + pin),
+                el('p', 'Destination · ' + preview.destination));
+            summary = source + ' → ' + preview.destination + '. Revision · ' + pin + '. ';
+        } else if (!retired) {
+            entry.append(el('p', 'Preview unavailable. Check the Core version and refresh before starting a transfer.', 'cp-notice'));
+        }
+        entry.append(el('p', 'Last manual job · ' + (status || 'None') + (job_id ? ' · ' + job_id : '')),
             el('p', schedule ? 'Recurring · ' + schedule + ' UTC' : 'No recurring schedule'));
         if (schedule_status || schedule_id) {
             entry.append(el('p', ['Schedule', schedule_status, schedule_id].filter(Boolean).join(' · ')));
+        }
+        if (profile.manual_profile_changed) {
+            entry.append(el('p', 'The last manual job used a previous profile.', 'cp-notice'));
+        }
+        if (profile.schedule_profile_changed) {
+            entry.append(el('p', 'This schedule uses a previous profile. Stop it and review the current profile before scheduling again.', 'cp-notice'));
         }
         box.append(entry);
         if (state.writable !== true) continue;
         const change = (verb, op, explanation, extras = {}) =>
             confirm(verb + ' ' + name + '?', explanation, {action:op, profile:name, ...extras});
-        const start = action('Run now', () => change('Run', 'run',
-            'Start one transfer with this profile. It may publish or replace content at the destination.'), 'cp-primary');
-        start.disabled = running || status === 'Unavailable';
-        if (!retired) actions.append(start);
+        if (reviewed) {
+            const start = action('Run now', () => change('Run', 'run',
+                summary + 'This transfer can publish data at the destination.', {profileFingerprint}), 'cp-primary');
+            start.disabled = running || status === 'Unavailable';
+            actions.append(start);
+        }
         if (job_id && running) actions.append(action('Cancel job', () => change('Cancel the latest manual job for',
             'cancel', 'Request cancellation. Previously transferred data may remain.')));
         if (schedule_id) actions.append(action('Stop schedule', () => change('Stop the schedule for', 'stop',
@@ -141,6 +163,7 @@ function transfers(box, state, confirm, run) {
             entry.append(el('p', 'This profile was removed from the deployment.'));
             continue;
         }
+        if (!reviewed) continue;
         if (schedule_id) {
             entry.append(el('p', 'Stop the current schedule before replacing it.'));
             continue;
@@ -149,7 +172,7 @@ function transfers(box, state, confirm, run) {
         const buttons = group();
         buttons.append(action('Save schedule', () => run(() => {
             const schedule = cronExpression(cron.value);
-            change('Schedule', 'schedule', 'Run on the UTC cron schedule ' + schedule + '.', {schedule});
+            change('Schedule', 'schedule', summary + 'Run on the UTC cron schedule ' + schedule + '.', {schedule, profileFingerprint});
         })));
         entry.append(el('p', 'Seconds (0), minute, hour, day, month, weekday. Example for daily at 02:30 UTC is 0 30 2 * * *.'), buttons);
     }
@@ -295,8 +318,14 @@ export async function administration(box, get, run) {
     box.addEventListener('input', changed);
 
     function confirm(title, explanation, operation) {
+        const revision = state.revision;
         review(box, title, explanation, () => run(async () => {
-            const response = await get(endpoint, operation ? {revision:state.revision, ...operation} : undefined);
+            const response = await get(endpoint, operation ? {revision, ...operation} : undefined).catch(err => {
+                if (err.status === 409 && operation?.profileFingerprint) {
+                    throw Error('The settings or transfer profile changed. Refresh and review the transfer again.');
+                }
+                throw err;
+            });
             render(response);
             return operation ? 'Request accepted. Showing the latest registry settings.' : 'Settings refreshed.';
         }), dirty ? 'This reloads all sections. Any other unsaved edits will be lost.' : '');

@@ -31,21 +31,21 @@ func resolve(params job.Parameters, execution bool) (profile, error) {
 	if raw, ok := params[period.PeriodicExecutionMark]; ok && execution {
 		epoch, _ := raw.(string)
 		if ts, err := strconv.ParseInt(epoch, 10, 64); err != nil || ts <= 0 {
-			return profile{}, errChanged
+			return profile{}, ErrChanged
 		}
 		n++
 	}
 	name, _ := params["profile"].(string)
 	fingerprint, _ := params["fingerprint"].(string)
 	if len(params) != n || !validName.MatchString(name) || len(fingerprint) != 64 {
-		return profile{}, errChanged
+		return profile{}, ErrChanged
 	}
 	p, err := lookup(name)
 	if err != nil {
 		return profile{}, err
 	}
 	if fingerprint != p.fingerprint() {
-		return profile{}, errChanged
+		return profile{}, ErrChanged
 	}
 	return p, nil
 }

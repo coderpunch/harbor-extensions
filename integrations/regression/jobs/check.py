@@ -34,9 +34,14 @@ def prepare(work, origin, admin, ca, ssh, profiles):
     prefix = urlsplit(origin).netloc + "/private/"
     backup = dict(settings, direction="export", repository=prefix + "app")
     restore = dict(settings, direction="import", repository=prefix + "restored", digest=digest(manifest))
+    # The preview must be available without a Hub request or readable worker secrets.
+    model = dict(model="demo/tiny", revision="e" * 40, destination=prefix + "tiny",
+                 allow_licenses=["mit"], include=["*.safetensors"],
+                 robot_file=str(work / "missing"), hf_token_file=str(work / "token"))
     run.local_file(profiles, json.dumps({"profiles": [
         {"name": "backup", "kind": "sftp", "config": backup},
         {"name": "restore", "kind": "sftp", "config": restore},
+        {"name": "tiny", "kind": "model-sync", "config": model},
     ]}))
     return manifest
 
@@ -45,13 +50,19 @@ def exercise(work, origin, admin, service, secret, manifest):
     def api(body=None, expected=200):
         res = run.call(run.session, "POST" if body else "GET", origin + FEATURES, expected,
                        auth=("admin", admin), headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"}, json=body)
-        run.check(all(k not in res.text for k in ("robot_file", "sftp_key_file", "fingerprint")),
+        run.check(all(k not in res.text for k in ("robot_file", "sftp_key_file", "sftp_host_key",
+                                                  "sftp_address", "sftp_user", "hf_token_file",
+                                                  '"fingerprint"', str(work))),
                   "Transfer settings exposed private profile details")
         if expected == 200:
             return res.json()
 
     def change(action, profile, **params):
-        old = api()["revision"]
+        view = api()
+        old = view["revision"]
+        if action in ("run", "schedule"):
+            params["profileFingerprint"] = next(p["profileFingerprint"] for p in view["profiles"]
+                                                if p["name"] == profile)
         data = api(dict(revision=old, profile=profile, action=action, **params))
         run.check(data["revision"] != old, "Missing settings revision change")
         return next(p for p in data["profiles"] if p["name"] == profile)
@@ -71,13 +82,43 @@ def exercise(work, origin, admin, service, secret, manifest):
 
     run.session.cookies.clear()
     run.call(run.session, "GET", origin + FEATURES, 403)
-    stale = api()["revision"]
-    api(dict(revision=stale, profile="backup", action="schedule", schedule="bad"), 400)
+    view = api()
+    stale = view["revision"]
+    backup, restore, model = view["profiles"]
+    prefix = urlsplit(origin).netloc + "/private/"
+    run.check(backup["preview"] == {"source": prefix + "app:latest", "destination": "SFTP archive"} and
+              restore["preview"] == {"source": "SFTP archive", "revision": digest(manifest),
+                                     "destination": prefix + "restored:latest"} and
+              model["preview"] == {"source": "demo/tiny", "revision": "e" * 40,
+                                   "destination": prefix + "tiny:" + "e" * 40}, "Incorrect transfer preview")
+    reviewed = dict(revision=stale, profile="backup", profileFingerprint=backup["profileFingerprint"])
+    api(dict(reviewed, action="schedule", schedule="bad"), 400)
+    api(dict(revision=stale, profile="backup", action="run"), 400)
+    # A credential mount path can change independently of the database revision.
+    profiles = work / "transfers.json"
+    original = profiles.read_text(encoding="utf-8")
+    replacement = json.loads(original)
+    replacement["profiles"][0]["config"]["robot_file"] = str(work / "rotated.json")
+    run.local_file(profiles, json.dumps(replacement))
+    api(dict(reviewed, action="schedule", schedule="0 0 0 1 1 *"), 409)
+    api(dict(reviewed, action="run"), 409)
+    changed = api()
+    run.check(changed["revision"] == stale and changed["profiles"][0]["preview"] == backup["preview"] and
+              changed["profiles"][0]["profileFingerprint"] != backup["profileFingerprint"],
+              "Expected unchanged settings and a new mounted transfer fingerprint")
+    run.local_file(profiles, original)
+    print("PASS redacted transfer preview and stale manual and periodic approvals rejected")
     scheduled = change("schedule", "backup", schedule="0 0 0 1 1 *")
     wait(scheduled["schedule_id"], "Scheduled")
-    api(dict(revision=stale, profile="backup", action="run"), 409)
+    run.check(not api()["profiles"][0].get("schedule_profile_changed"), "Unexpected schedule drift")
+    api(dict(reviewed, action="run"), 409)
     wait(change("run", "backup")["job_id"], "Success")
+    run.local_file(profiles, json.dumps(replacement))
+    drifted = api()["profiles"][0]
+    run.check(drifted.get("schedule_profile_changed") and drifted.get("manual_profile_changed"),
+              "Existing jobs should identify profile changes")
     stopped = change("stop", "backup")
+    run.local_file(profiles, original)
     run.check(not stopped["schedule_id"] and stopped["status"] == "Success", "Wrong transfer stopped")
     wait(scheduled["schedule_id"], "Stopped")
     print("PASS admin schedule, manual execution, stale revision rejection and schedule removal")

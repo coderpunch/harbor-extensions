@@ -1,0 +1,63 @@
+diff --git a/src/core/main.go b/src/core/main.go
+--- a/src/core/main.go
++++ b/src/core/main.go
+@@ -77,6 +77,7 @@
+ 	"github.com/goharbor/harbor/src/pkg/cpadmin"
+ 	"github.com/goharbor/harbor/src/pkg/cporg"
+ 	"github.com/goharbor/harbor/src/pkg/cpreports"
++	"github.com/goharbor/harbor/src/pkg/cpsaml"
+ 	"github.com/goharbor/harbor/src/pkg/notification"
+ 	_ "github.com/goharbor/harbor/src/pkg/notifier/topic"
+ 	"github.com/goharbor/harbor/src/pkg/oidc"
+@@ -252,6 +253,9 @@
+ 	if err := cpadmin.Initialize(ctx); err != nil {
+ 		log.Fatalf("cannot initialize extension settings: %v", err)
+ 	}
++	if err := cpsaml.Initialize(ctx); err != nil {
++		log.Fatalf("cannot initialize SAML login: %v", err)
++	}
+ 	// Init API handler
+ 	if err := api.Init(); err != nil {
+ 		log.Fatalf("Failed to initialize API handlers with error: %s", err.Error())
+diff --git a/src/core/middlewares/middlewares.go b/src/core/middlewares/middlewares.go
+--- a/src/core/middlewares/middlewares.go
++++ b/src/core/middlewares/middlewares.go
+@@ -21,6 +21,7 @@
+ 	"github.com/beego/beego/v2/server/web"
+ 
+ 	"github.com/goharbor/harbor/src/pkg/cpadmin"
++	"github.com/goharbor/harbor/src/pkg/cpsaml"
+ 	"github.com/goharbor/harbor/src/pkg/distribution"
+ 	"github.com/goharbor/harbor/src/server/middleware"
+ 	"github.com/goharbor/harbor/src/server/middleware/artifactinfo"
+@@ -96,6 +97,7 @@
+ 		trace.Middleware(),
+ 		metric.Middleware(),
+ 		requestid.Middleware(),
++		cpsaml.Middleware,
+ 		session.Middleware(),
+ 		csrf.Middleware(),
+ 		orm.Middleware(pingSkipper),
+diff --git a/src/server/middleware/security/session.go b/src/server/middleware/security/session.go
+--- a/src/server/middleware/security/session.go
++++ b/src/server/middleware/security/session.go
+@@ -24,6 +24,7 @@
+ 	"github.com/goharbor/harbor/src/common/security"
+ 	"github.com/goharbor/harbor/src/common/security/local"
+ 	"github.com/goharbor/harbor/src/lib/log"
++	"github.com/goharbor/harbor/src/pkg/cpsaml"
+ )
+ 
+ type session struct{}
+@@ -37,6 +38,11 @@
+ 	}
+ 	userInterface := store.Get(req.Context(), "user")
+ 	if userInterface == nil {
++		if raw := store.Get(req.Context(), cpsaml.SessionKey); raw != nil {
++			if u := cpsaml.Resume(req, raw); u != nil {
++				return local.NewSecurityContext(u)
++			}
++		}
+ 		return nil
+ 	}
+ 	user, ok := userInterface.(models.User)

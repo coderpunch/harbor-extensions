@@ -55,14 +55,14 @@ BEGIN
     IF TG_TABLE_NAME = 'cp_orgs_v1' THEN
         -- Editors must first detach and verify the managed group grants.
         IF EXISTS (SELECT FROM public.cp_org_groups_v1 WHERE organization = OLD.name) THEN
-            RAISE EXCEPTION 'organization controls this group roster' USING ERRCODE = '23514';
+            RAISE EXCEPTION 'organization controls this group roster' USING ERRCODE = '23514', CONSTRAINT = 'cp_org_guard_v1';
         END IF;
     ELSIF EXISTS (SELECT FROM public.cp_org_groups_v1 WHERE group_id = OLD.id)
           AND (TG_OP = 'DELETE' OR NEW.id IS DISTINCT FROM OLD.id
                OR NEW.group_name IS DISTINCT FROM OLD.group_name
                OR NEW.group_type IS DISTINCT FROM OLD.group_type
                OR NEW.ldap_group_dn IS DISTINCT FROM OLD.ldap_group_dn) THEN
-        RAISE EXCEPTION 'organization controls this group identity' USING ERRCODE = '23514';
+        RAISE EXCEPTION 'organization controls this group identity' USING ERRCODE = '23514', CONSTRAINT = 'cp_org_guard_v1';
     END IF;
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
@@ -148,7 +148,7 @@ BEGIN
                             WHERE project_id IN (OLD.project_id, NEW.project_id));
     END CASE;
     IF blocked THEN
-        RAISE EXCEPTION 'organization controls this project' USING ERRCODE = '23514';
+        RAISE EXCEPTION 'organization controls this project' USING ERRCODE = '23514', CONSTRAINT = 'cp_org_guard_v1';
     END IF;
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
@@ -218,7 +218,7 @@ BEGIN
                               AND effective ? 'prevent_vul');
     END IF;
     IF blocked THEN
-        RAISE EXCEPTION 'organization controls this security setting' USING ERRCODE = '23514';
+        RAISE EXCEPTION 'organization controls this security setting' USING ERRCODE = '23514', CONSTRAINT = 'cp_org_guard_v1';
     END IF;
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
@@ -231,3 +231,51 @@ FOR EACH ROW EXECUTE FUNCTION public.cp_org_policy_guard_v1();
 DROP TRIGGER IF EXISTS cp_org_policy_guard_v1 ON public.cve_allowlist;
 CREATE TRIGGER cp_org_policy_guard_v1 BEFORE INSERT OR UPDATE OR DELETE ON public.cve_allowlist
 FOR EACH ROW EXECUTE FUNCTION public.cp_org_policy_guard_v1();
+
+-- Older writers cannot detach a proxy project by dropping its registry ID.
+-- Freeze the routing identity and repository boundaries, preserving health
+-- refreshes and credential rotation by Harbor's system administrators.
+CREATE TABLE IF NOT EXISTS public.cp_org_proxies_v1 (
+    project_id integer PRIMARY KEY REFERENCES public.cp_org_projects_v1(project_id),
+    registry_id integer NOT NULL REFERENCES public.registry(id)
+);
+CREATE INDEX IF NOT EXISTS cp_org_registry_reference_v1 ON public.cp_org_proxies_v1 (registry_id);
+
+CREATE OR REPLACE FUNCTION public.cp_org_proxy_guard_v1() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+    blocked boolean;
+BEGIN
+    IF TG_TABLE_NAME = 'registry' THEN
+        blocked := (TG_OP = 'DELETE' OR OLD.id IS DISTINCT FROM NEW.id
+                     OR OLD.url IS DISTINCT FROM NEW.url
+                     OR OLD.type IS DISTINCT FROM NEW.type
+                     OR OLD.insecure IS DISTINCT FROM NEW.insecure
+                     OR OLD.ca_certificate IS DISTINCT FROM NEW.ca_certificate)
+            AND EXISTS (SELECT FROM public.cp_org_proxies_v1 WHERE registry_id = OLD.id);
+    ELSE
+        IF TG_OP = 'UPDATE' AND OLD.project_id = NEW.project_id AND OLD.name = NEW.name
+           AND OLD.value IS NOT DISTINCT FROM NEW.value THEN
+            RETURN NEW;
+        END IF;
+        blocked := EXISTS (
+            SELECT FROM public.cp_org_proxies_v1 p
+            JOIN (VALUES (OLD.project_id,OLD.name), (NEW.project_id,NEW.name)) m(pid,k)
+              ON m.pid = p.project_id
+            WHERE m.k IN ('cp_org_proxy_registry_id','proxy_cache_filter_pattern','proxy_cache_filter_kind')
+        );
+    END IF;
+    IF blocked THEN
+        RAISE EXCEPTION 'organization controls this proxy' USING ERRCODE = '23514', CONSTRAINT = 'cp_org_guard_v1';
+    END IF;
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS cp_org_proxy_guard_v1 ON public.registry;
+CREATE TRIGGER cp_org_proxy_guard_v1 BEFORE UPDATE OR DELETE ON public.registry
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_proxy_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_proxy_guard_v1 ON public.project_metadata;
+CREATE TRIGGER cp_org_proxy_guard_v1 BEFORE INSERT OR UPDATE OR DELETE ON public.project_metadata
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_proxy_guard_v1();

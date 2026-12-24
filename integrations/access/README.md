@@ -1,5 +1,10 @@
 # Enterprise sign-in and tenant access
 
+For direct SAML in Harbor's database authentication mode, use the
+[native SAML guide](../../features/web-saml/README.md). It covers
+existing mapped users, group claims and browser sessions. The broker
+and OIDC reconciliation procedure below is a separate deployment option.
+
 Use an external Keycloak broker to sign people into Harbor with OIDC. The
 [realm and broker guide](brokers/README.md) covers SAML, GitHub, GitLab,
 Microsoft Entra ID and LDAP or Active Directory. Harbor receives a single

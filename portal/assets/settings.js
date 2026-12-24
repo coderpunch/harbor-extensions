@@ -2,6 +2,37 @@
 import {action, el, input} from './ui.js';
 import {availableRobot, parsePolicy, robotBinding, themeOverrides} from './model.js';
 
+// Angular creates a fresh sign-in form after logout. Check Core once for each
+// form and discard a late response if the user has already navigated away.
+export function watchSaml(request) {
+    const app = document.querySelector('harbor-app');
+    if (!app) return;
+    let group, controller;
+    async function sync() {
+        const current = app.querySelector('sign-in form.login #log_in')?.closest('.login-group');
+        if (current === group) return;
+        controller?.abort();
+        group?.querySelector('.cp-saml')?.remove();
+        group = current;
+        if (!current) return;
+        controller = new AbortController();
+        const {signal} = controller;
+        const status = await request('/c/saml/status', {signal}).catch(() => null);
+        if (signal.aborted || !current.isConnected || status?.enabled !== true) return;
+
+        // Navigate directly to Core. Never submit the local form or forward
+        // query parameters, credentials, or a destination from configuration.
+        const option = el('div', '', 'cp-saml');
+        const link = el('a', 'Sign in with SAML', 'btn btn-primary btn-block');
+        link.href = location.origin + '/c/login/saml';
+        link.referrerPolicy = 'no-referrer';
+        option.append(link, el('span', 'or use a local account'));
+        current.prepend(option);
+    }
+    new MutationObserver(sync).observe(app, {subtree:true, childList:true});
+    sync();
+}
+
 // The picker cannot widen the mounted trust boundary. System accounts may
 // span multiple projects, so default to project scope even when opted in.
 export function robotPicker(box, editor, toolbar, get, run, cfg) {

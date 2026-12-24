@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {adminEnabled, artifactLink, artifactURL, portalFlags, readBookmarks, record, repository, viewPath} from './model.js';
-import {applyBranding, robotPicker} from './settings.js';
+import {applyBranding, robotPicker, watchSaml} from './settings.js';
 import {action, el, input, review} from './ui.js';
 import {identityDraft, projectIdentity, trustEditor} from './identity.js';
 
@@ -320,6 +320,7 @@ function panel(flags, closePanel) {
 
 async function init() {
     const local = await request('/cp/features.json');
+    if (local.saml === true && location.protocol === 'https:') watchSaml(request);
     const preferences = local.administration === true
         ? await request('/api/cp/v1/portal').catch(() => null) : null;
     const flags = portalFlags(local, preferences);

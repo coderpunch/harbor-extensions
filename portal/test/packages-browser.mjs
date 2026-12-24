@@ -7,8 +7,14 @@ export async function testPackages(page, base) {
     const routes = [
         {format:'cargo', mode:'hosted', details:true, publish:true},
         {format:'npm', mode:'cache', details:true, publish:false},
-        {format:'nix', mode:'external', details:false, publish:false},
+        {format:'nix', mode:'cache', details:true, publish:false},
+        {format:'go', mode:'external', details:false, publish:false},
     ];
+    const hash = '0123456789abcdfghijklmnpqrsvwxyz';
+    const nix = {
+        store_path:'/nix/store/' + hash + '-fixture-1.0',
+        nar_size:'120', nar_hash:'sha256:' + 'a'.repeat(64),
+    };
     const details = {
         project, name:'fixture', format:'cargo',
         versions:[{version:'1.2.2', yanked:true}, {version, yanked:false}],
@@ -32,6 +38,9 @@ export async function testPackages(page, base) {
         }
         if (params.format === 'cargo') {
             return route.fulfill({json:params.version ? {...details, version:params.version, readme:'Old release'} : details});
+        }
+        if (params.format === 'nix') {
+            return route.fulfill({json:{project, format:'nix', name:params.name, versions:[], nix}});
         }
         if (params.name === '@group/fixture') {
             return route.fulfill({json:{project,format:'npm',name:params.name,versions:[{version}]}});
@@ -105,6 +114,23 @@ export async function testPackages(page, base) {
         await panel.getByText('No matching local', {exact:false}).waitFor();
         assert.equal(await panel.getByText('npm install', {exact:false}).count(), 0);
         await button('Nix').click();
+        await field('Store hash').fill(hash + '.narinfo');
+        await button('Look up').click();
+        await panel.getByText('Enter the 32-character store hash', {exact:false}).waitFor();
+        assert.equal(requests.at(-1).params.format, 'npm');
+        await field('Store hash').fill(hash);
+        await button('Look up').click();
+        await panel.getByText('120 bytes', {exact:true}).waitFor();
+        await panel.getByText(nix.nar_hash, {exact:true}).waitFor();
+        assert.equal(await field('Version').count(), 0);
+        await button('Copy Store path').click();
+        assert.equal(await page.evaluate(() => window.copiedURL), nix.store_path);
+        await noOverflow();
+        await field('Store hash').fill('0'.repeat(32));
+        await button('Look up').click();
+        await panel.getByText('Invalid Nix metadata.', {exact:true}).waitFor();
+        assert.equal(await panel.getByText(nix.nar_hash, {exact:true}).count(), 0);
+        await button('Go').click();
         await panel.getByText('Client access', {exact:true}).waitFor();
         assert.equal(await button('Look up').count(), 0);
         await field('Project name').fill('other');

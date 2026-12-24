@@ -7,9 +7,15 @@ import json
 from pathlib import Path
 import sys
 import threading
+import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "registry"))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "registry"))
+sys.path.insert(0, str(HERE))
 from fixture import MANIFEST, digest, push, registry, request, run, token  # noqa: E402
+from proxy_fixture import scheduler  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from cluster.check import replica  # noqa: E402
 
 ORGS = "/api/cp/v1/organizations"
 REPORTS = "/api/cp/v1/reports"
@@ -48,7 +54,7 @@ def scanner_metadata():
             thread.join()
 
 
-def exercise(origin, password, public):
+def exercise(origin, password, public, scanner_url, disabled_replica):
     admin = ("admin", password)
     delegate = ("delegate", run.random_value() + "1Ab!")
     reader = ("reader", run.random_value() + "1Ab!")
@@ -78,9 +84,9 @@ def exercise(origin, password, public):
     def metadata(item):
         return api(admin, f"/api/v2.0/projects/{item['project_id']}/metadatas/").json()
 
-    def quota(project_id):
+    def quota(project_id, key="hard"):
         [row] = api(admin, f"/api/v2.0/quotas?reference=project&reference_id={project_id}").json()
-        return row["hard"]["storage"]
+        return row[key]["storage"]
 
     def save(auth, org, expected=200):
         return api(auth, ORGS, expected, dict(action="save", organization=org)).json()
@@ -182,8 +188,8 @@ def exercise(origin, password, public):
         return dict(name="org-reader", level="project", duration=1, permissions=[
             dict(kind="project", namespace=name, access=[dict(resource="repository", action="pull")])])
 
-    # Harbor surfaces this project constraint as an internal error.
-    api(admin, robots, 500, robot_spec("tools"))
+    # Return an actionable conflict for a blocked native change.
+    api(admin, robots, 409, robot_spec("tools"))
     robot = api(admin, robots, 201, robot_spec("apps")).json()
     credentials = (robot["name"], robot["secret"])
     robot_path = f"{robots}/{robot['id']}"
@@ -221,7 +227,7 @@ def exercise(origin, password, public):
     save(admin, dict(current, groups=[dict(group, role="developer")],
                      projects=[dict(app, quota_gib=3, allow_project_robots=False), tools]))
     check_group(2)
-    api(admin, robots, 500, robot_spec("apps"))
+    api(admin, robots, 409, robot_spec("apps"))
     [current] = api(delegate, ORGS).json()["organizations"]
     save(admin, dict(current, groups=[]))
     check_group(None)
@@ -261,19 +267,18 @@ def exercise(origin, password, public):
 
     # Harbor exempts non-scannable content. Register a capable scanner and
     # drop only the signature requirement so the second denial is independent.
-    with scanner_metadata() as endpoint:
-        api(admin, "/api/v2.0/scanners", 201, dict(name="fixture", url=endpoint))
-        save(admin, dict(current, policy=dict(policy, require_cosign=False)))
-        [current] = api(delegate, ORGS).json()["organizations"]
-        run.session.cookies.clear()
-        [violation] = request(origin, grant, "GET", path, 412).json()["errors"]
-        run.check(violation["code"] == "PROJECTPOLICYVIOLATION" and "not been scanned" in violation["message"],
-                  "inherited vulnerability policy did not deny an unscanned OCI manifest")
-        save(admin, dict(current, policy={}))
-        run.check([metadata(p) for p in (app, tools, other)] == original, "policy reset lost original controls")
-        run.session.cookies.clear()
-        run.check(request(origin, grant, "GET", path).content == manifest, "policy reset did not restore pull")
-        print("PASS inherited vulnerability policy denied unscanned image and reset restored pull")
+    api(admin, "/api/v2.0/scanners", 201, dict(name="fixture", url=scanner_url))
+    save(admin, dict(current, policy=dict(policy, require_cosign=False)))
+    [current] = api(delegate, ORGS).json()["organizations"]
+    run.session.cookies.clear()
+    [violation] = request(origin, grant, "GET", path, 412).json()["errors"]
+    run.check(violation["code"] == "PROJECTPOLICYVIOLATION" and "not been scanned" in violation["message"],
+              "inherited vulnerability policy did not deny an unscanned OCI manifest")
+    save(admin, dict(current, policy={}))
+    run.check([metadata(p) for p in (app, tools, other)] == original, "policy reset lost original controls")
+    run.session.cookies.clear()
+    run.check(request(origin, grant, "GET", path).content == manifest, "policy reset did not restore pull")
+    print("PASS inherited vulnerability policy denied unscanned image and reset restored pull")
     [current] = api(delegate, ORGS).json()["organizations"]
     # Reapply before deleting the organization to cover both release paths.
     save(admin, dict(current, policy=policy, projects=[dict(app, quota_gib=3), tools]))
@@ -286,13 +291,118 @@ def exercise(origin, password, public):
     run.check(quota(app["project_id"]) == 3 * GIB, "releasing a project reset its Harbor quota")
     print("PASS organization removal revoked new grants and retained project quotas")
 
+    # Reuse the local TLS frontend as a registry with a read-only source
+    # robot. The reader has no direct grant on apps after north's deletion.
+    source = api(admin, robots, 201, robot_spec("apps")).json()
+    endpoint = create("registries", dict(name="source", type="docker-registry", url=origin, insecure=False,
+                                         credential=dict(type="basic", access_key=source["name"],
+                                                         access_secret=source["secret"])))
+    filters = dict(public="false", proxy_cache_filter_pattern="apps/app", proxy_cache_filter_kind="doublestar")
+    pid = create("projects", dict(project_name="cache", storage_limit=5 * GIB, registry_id=endpoint,
+                                  metadata=filters))
+    proxy = dict(project_id=pid, name="cache", quota_gib=1)
+    proposed = dict(name="mirror", revision="0", budget_gib=2, projects=[proxy], members=members)
+    save(admin, proposed, 409)
+    save(admin, dict(proposed, projects=[dict(proxy, proxy_registry_id=endpoint + 1)]), 409)
+    run.check(quota(pid) == 5 * GIB, "failed proxy enrollment changed the original quota")
+    proxy = dict(proxy, proxy_registry_id=endpoint)
+    save(admin, dict(proposed, projects=[proxy]))
+    directory = api(delegate, ORGS).json()
+    [mirror] = directory["organizations"]
+    run.check(directory["proxy_supported"] and mirror["projects"][0]["proxy_registry_id"] == endpoint,
+              "managed proxy source pin missing")
+    api(admin, f"/api/v2.0/registries/{endpoint}", 409, dict(insecure=True), method="PUT")
+    api(delegate, f"/api/v2.0/projects/{pid}/metadatas/proxy_cache_filter_pattern", 409,
+        dict(proxy_cache_filter_pattern="**"), method="PUT")
+    run.check(filters.items() <= metadata(proxy).items(), "blocked edit changed cache visibility or filter")
+    api(admin, robots, 409, robot_spec("cache"))
+    save(delegate, dict(mirror, projects=[dict(proxy, allow_project_robots=True)]), 403)
+    save(delegate, dict(mirror, projects=[dict(proxy, quota_gib=3)]), 400)
+    grants("cache", set())
+    [mirror] = save(delegate, dict(mirror, projects=[dict(proxy, quota_gib=2)], members=approved))["organizations"]
+    grants("cache", {"pull"})
+    run.check(quota(pid) == 2 * GIB, "delegated proxy quota incorrect")
+    print("PASS explicit proxy enrollment, endpoint protection, cache grants, quota and robot controls")
+
+    repo = "cache/apps/app"
+    cached = repo + "/manifests/latest"
+    remote = repo + "/manifests/second"
+    run.session.cookies.clear()
+    second = push(origin, password, repo="apps/app", tag="second", payload=b"remote")
+    grant = token(origin, reader, repo)
+    request(origin, grant, "POST", repo + "/blobs/uploads/", 401, b"")
+    run.check(request(origin, grant, "GET", cached).content == manifest, "incorrect proxy manifest")
+    document = json.loads(manifest)
+    for blob in [document["config"], *document["layers"]]:
+        data = request(origin, grant, "GET", repo + "/blobs/" + blob["digest"]).content
+        run.check(digest(data) == blob["digest"], "incorrect proxy blob")
+    # Harbor polls for blobs every 20 seconds before publishing the
+    # local tag. Require that tag and the expected digest.
+    deadline = time.monotonic() + 60
+    inventory = "/api/v2.0/projects/cache/repositories/apps%252Fapp/artifacts"
+    while True:
+        result = api(admin, "/api/v2.0/projects/cache").json()
+        if result["repo_count"] > 0:
+            artifacts = api(admin, inventory).json()
+            if any(item["digest"] == digest(manifest) and
+                   any(t["name"] == "latest" for t in item.get("tags") or []) for item in artifacts):
+                break
+        run.check(time.monotonic() < deadline, "proxy artifact did not enter local storage")
+        time.sleep(0.5)
+    run.check(0 < quota(pid, "used") <= 2 * GIB, "cached content not counted against project storage")
+    print("PASS read-only private cache pull with manifest, blob and local artifact verification")
+
+    for controls, reason in ((dict(require_cosign=True), "cosign"),
+                             (dict(block_severity="high"), "not been scanned")):
+        save(admin, dict(mirror, policy=controls))
+        [mirror] = api(delegate, ORGS).json()["organizations"]
+        run.session.cookies.clear()
+        [violation] = request(origin, grant, "GET", cached, 412).json()["errors"]
+        run.check(violation["code"] == "PROJECTPOLICYVIOLATION" and reason in violation["message"].lower(),
+                  "proxy did not enforce the inherited protection")
+        request(origin, grant, "HEAD", cached, 412)
+        for method in ("GET", "HEAD"):
+            request(origin, grant, method, remote, 404)
+        request(origin, grant, "GET", repo + "/blobs/" + json.loads(second)["layers"][0]["digest"], 404)
+        tags = request(origin, grant, "GET", repo + "/tags/list").json()["tags"]
+        run.check(tags == ["latest"], "protected proxy exposed upstream tags")
+    # A second, freshly started Core shares the database but exposes no
+    # Organizations API. Durable controls must still route protected reads
+    # through the local policy checks and reject changes to the registry.
+    with disabled_replica() as (port, _):
+        disabled = f"http://{run.IP}:{port}"
+        run.session.cookies.clear()
+        run.call(run.session, "GET", disabled + ORGS, 404, auth=admin)
+        run.session.cookies.clear()
+        request(disabled, grant, "GET", cached, 412)
+        request(disabled, grant, "GET", remote, 404)
+        run.call(run.session, "PUT", disabled + f"/api/v2.0/registries/{endpoint}", 409, auth=admin,
+                 headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"}, json={"insecure": True})
+    print("PASS private cache controls on a fresh Core replica with the organization API disabled")
+    run.check(len(api(admin, inventory).json()) == 1, "blocked request populated the proxy cache")
+    save(admin, dict(mirror, policy={}))
+    [mirror] = api(delegate, ORGS).json()["organizations"]
+    run.session.cookies.clear()
+    run.check(request(origin, grant, "GET", remote).content == second, "policy removal failed to restore proxying")
+    api(admin, ORGS, body=dict(action="delete", organization=dict(name="mirror", revision=mirror["revision"])))
+    grants("cache", set())
+    run.check(filters.items() <= metadata(proxy).items(), "proxy release changed original metadata")
+    print("PASS inherited signature and scan enforcement on cached and remote-only tags, reset and revocation")
+
 
 def main():
     args = run.arguments()
-    with run.fixture() as (work, env, ca, key):
-        with registry(work, args, env, ca, key, HARBOR_FEATURE_MANAGEMENT="true", HARBOR_ORGANIZATIONS="true",
-                      HARBOR_SECURITY_REPORTS="true", QUOTA_UPDATE_PROVIDER="db") as harbor:
-            exercise(*harbor)
+    with run.fixture() as (work, env, ca, key), scheduler() as jobservice, scanner_metadata() as scanner:
+        settings = {}
+
+        def disabled_replica():
+            return replica("disabled", work, args, dict(settings, HARBOR_ORGANIZATIONS="false"))
+
+        with registry(work, args, env, ca, key, core_started=settings.update, POSTGRESQL_MAX_OPEN_CONNS="8",
+                      HARBOR_FEATURE_MANAGEMENT="true", HARBOR_ORGANIZATIONS="true",
+                      HARBOR_SECURITY_REPORTS="true", QUOTA_UPDATE_PROVIDER="db", JOBSERVICE_URL=jobservice,
+                      PERMITTED_REGISTRY_TYPES_FOR_PROXY_CACHE="docker-registry") as harbor:
+            exercise(*harbor, scanner, disabled_replica)
 
 
 if __name__ == "__main__":

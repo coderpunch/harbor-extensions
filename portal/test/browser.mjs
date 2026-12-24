@@ -4,6 +4,7 @@
 import {testIdentity} from './identity-browser.mjs';
 import {testPackages} from './packages-browser.mjs';
 import {testSettings} from './settings-browser.mjs';
+import {testSaml} from './saml-browser.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -37,8 +38,12 @@ const features = {
         {key:'audit', title:'Audit export', enabled:true, configured:true, managed:false},
     ],
     profiles:[
-        {name:'archive', kind:'sftp'}, {name:'models', kind:'model-sync'},
+        {name:'archive', kind:'sftp', profileFingerprint:'a'.repeat(64),
+            preview:{source:'registry.test/team/api:v1', destination:'SFTP archive'}},
+        {name:'models', kind:'model-sync', profileFingerprint:'b'.repeat(64),
+            preview:{source:'research/decoder', revision:'c'.repeat(40), destination:'registry.test/models/decoder:'+'c'.repeat(40)}},
         {name:'obsolete', kind:'retired', status:'Stopped', job_id:'done'},
+        {name:'legacy', kind:'sftp'},
     ],
 };
 const management = '/api/cp/v1/features';
@@ -48,6 +53,9 @@ function change(body, send) {
     if (!features.writable) return send({error:'Read only'}, 403);
     if (features.revision !== body.revision) return send({error:'Changed settings'}, 409);
     const profile = features.profiles.find(item => item.name === body.profile);
+    if (['run','schedule'].includes(body.action) && body.profileFingerprint !== profile.profileFingerprint) {
+        return send({error:'Changed profile'}, 409);
+    }
     switch (body.action) {
         case 'bindings':
             config.bindings = body.bindings.bindings;
@@ -75,6 +83,7 @@ function change(body, send) {
             profile.schedule = '';
             profile.schedule_id = '';
             profile.schedule_status = '';
+            delete profile.schedule_profile_changed;
             break;
         default:
             return send({error:'Unexpected action'}, 400);
@@ -236,20 +245,41 @@ try {
     await button('Transfers').click();
     const transfer = name => dlg.locator('.cp-card').filter({has:page.getByText(name, {exact:true})});
     assert.equal(await transfer('obsolete').getByText('Run now').count(), 0);
+    assert.equal(await transfer('legacy').getByText('Run now').count(), 0);
+    assert.equal(await transfer('legacy').getByText('Save schedule').count(), 0);
+    await transfer('models').getByText('Source · Hugging Face · research/decoder').waitFor();
+    await transfer('models').getByText('Revision · ' + 'c'.repeat(40)).waitFor();
+    await transfer('archive').getByText('Run now').click();
+    await dlg.locator('.cp-confirm').getByText('registry.test/team/api:v1 → SFTP archive', {exact:false}).waitFor();
+    features.profiles[0].profileFingerprint = 'd'.repeat(64);
+    features.profiles[0].preview.source = 'registry.test/team/api:v2';
+    await button('Confirm').click();
+    await dlg.getByText('Refresh and review the transfer again.', {exact:false}).waitFor();
+    assert.equal(features.profiles[0].job_id, undefined);
+    await button('Refresh').click();
+    await transfer('archive').getByText('Source · registry.test/team/api:v2').waitFor();
     await transfer('archive').getByText('Run now').click();
     await confirm();
+    assert.equal(changes.at(-1).profileFingerprint, 'd'.repeat(64));
     await dlg.getByText('Last manual job · Running · manual-1').waitFor();
     await button('Cancel job').click();
     await confirm();
+    assert.equal(changes.at(-1).profileFingerprint, undefined);
     assert.equal(features.profiles[0].status, 'Stopped');
     const schedule = transfer('models').getByLabel('Recurring schedule in UTC');
     await schedule.fill('0 30 2 * * *');
     await transfer('models').getByText('Save schedule').click();
+    await dlg.locator('.cp-confirm').getByText('research/decoder → registry.test/models/decoder:' + 'c'.repeat(40), {exact:false}).waitFor();
     await confirm();
+    assert.equal(changes.at(-1).profileFingerprint, 'b'.repeat(64));
     assert.equal(features.profiles[1].schedule, '0 30 2 * * *');
     assert.equal(await transfer('models').getByText('Save schedule').count(), 0);
+    features.profiles[1].schedule_profile_changed = true;
+    await button('Refresh').click();
+    await transfer('models').getByText('This schedule uses a previous profile.', {exact:false}).waitFor();
     await button('Stop schedule').click();
     await confirm();
+    assert.equal(changes.at(-1).profileFingerprint, undefined);
     assert.equal(features.profiles[1].schedule, '');
     await button('Close').click();
     features.writable = false;
@@ -304,6 +334,7 @@ try {
     await visit('/account/sign-in');
     await page.getByText('Welcome to Forge', {exact:false}).waitFor();
     assert.equal(await trigger.count(), 0);
+    await testSaml(page, host);
     assert.deepEqual(errors, []);
     console.log('Portal checks passed with simulated API responses');
 } finally {

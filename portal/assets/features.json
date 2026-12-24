@@ -1,5 +1,6 @@
 {
   "branding": false,
+  "saml": false,
   "bookmarks": false,
   "workloadIdentity": false,
   "organizations": false,

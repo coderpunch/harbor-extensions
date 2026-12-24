@@ -41,8 +41,11 @@ a location approved for repository names, image digests and vulnerability data.
   matching task ID wins, with generic 1.1 preferred for ties.
 * `missing` means no matching report. `pending` includes scheduled and running
   tasks. `failed` includes errors, stops, missing task history, incomplete
-  results, high-risk summaries with no corresponding high or critical records,
-  and missing or future completion times. None of these states can pass.
+  results and missing or future completion times. When the scanner supplies
+  high and critical counts, each must agree with its own linked records.
+  A mismatch marks the report as failed and excludes its findings from
+  JSON and CSV. If a later scan changed a shared severity, rescan the
+  affected image to refresh its report.
 * `scanned` includes fresh and stale successful results. `stale` is the subset
   older than the configured threshold, using Harbor task completion time in
   UTC. `passing` requires a fresh result and no high or critical finding.

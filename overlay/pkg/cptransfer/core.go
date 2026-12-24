@@ -32,20 +32,31 @@ var (
 
 // JobStatus omits job parameters, errors and internal URLs.
 type JobStatus struct {
-	JobID   string `json:"job_id"`
-	Status  string `json:"status"`
-	Profile string `json:"profile"`
-	Cron    string `json:"cron"`
+	JobID       string `json:"job_id"`
+	Status      string `json:"status"`
+	Profile     string `json:"profile"`
+	Cron        string `json:"cron"`
+	fingerprint string
 }
 
-// Submit queues a single run or creates a native periodic policy.
-func Submit(ctx context.Context, name, cron string) (string, error) {
+// Matches reports whether the job was submitted for this exact profile.
+// Keep obsolete job fingerprints out of the administration response.
+func (s JobStatus) Matches(p Profile) bool {
+	return s.Profile == p.Name && p.Fingerprint != "" && s.fingerprint == p.Fingerprint
+}
+
+// Submit queues only the exact profile the administrator reviewed. The worker
+// checks the same fingerprint again when accepting and executing the job.
+func Submit(ctx context.Context, name, cron, reviewed string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	p, err := lookup(name)
 	if err != nil {
 		return "", err
+	}
+	if reviewed != p.fingerprint() {
+		return "", ErrChanged
 	}
 	meta := &job.Metadata{JobKind: job.KindGeneric, IsUnique: true}
 	if cron != "" {
@@ -63,7 +74,7 @@ func Submit(ctx context.Context, name, cron string) (string, error) {
 	req := job.Request{Job: &job.RequestBody{
 		Name:       JobName,
 		Metadata:   meta,
-		Parameters: job.Parameters{"profile": name, "fingerprint": p.fingerprint()},
+		Parameters: job.Parameters{"profile": name, "fingerprint": reviewed},
 	}}
 	info, err := call(ctx, http.MethodPost, "", req, http.StatusAccepted)
 	if err != nil {
@@ -88,7 +99,8 @@ func Status(ctx context.Context, jobID string) (*JobStatus, error) {
 	if info.JobID != jobID || info.JobName != JobName || !validName.MatchString(name) || job.Status(info.Status).Validate() != nil {
 		return nil, errUnknownJob
 	}
-	return &JobStatus{JobID: jobID, Status: info.Status, Profile: name, Cron: info.CronSpec}, nil
+	fingerprint, _ := info.Parameters["fingerprint"].(string)
+	return &JobStatus{JobID: jobID, Status: info.Status, Profile: name, Cron: info.CronSpec, fingerprint: fingerprint}, nil
 }
 
 // Stop checks the job's identity before asking Harbor to stop it or unschedule it.

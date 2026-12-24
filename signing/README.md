@@ -81,8 +81,13 @@ signs the index and attaches both predicates using `cosign attest` against
 the **same index digest**. Changing the registry tag does not change the
 subject. The original platform statements stay in the index.
 
-The workflow starts on pull requests and pushes to `main`. Only a push to
-`main` can publish. To inspect an existing build, use the source revision
+The workflow starts on pull requests, code pushes to `main` and explicit
+security releases from `main`. Pull requests cannot publish. A security
+release builds the reviewed tip of a protected maintenance branch using
+main's signing tools. The daily [verification job](../.github/workflows/scan.yml)
+checks the signed release and each image, then verifies its attestations
+against the tag, digest, source revision, workflow and target platforms.
+To inspect an existing build, use the source revision
 from the verified manifest and its recorded GitHub run. Re-run the build
 job in that workflow to build the same configuration. Run numbers and
 attempts affect the tag, so a rebuild can produce a different digest.

@@ -83,33 +83,52 @@ func nixStoreDir(dir string) bool {
 	return path.IsAbs(dir) && dir != "/" && path.Clean(dir) == dir && validPath(dir[1:])
 }
 
-// Nix signatures bind the store path, NAR hash, size and references. Preserve
-// those fields verbatim while linking the transport URL to this exact narinfo.
-func nixNarInfo(hash string, data []byte) (cacheIndex, error) {
+type nixRecord struct {
+	storePath string
+	narHash   string
+	narSize   uint64
+	archive   cacheFile
+}
+
+// Both the cache and the Portal must check that StorePath matches the requested hash.
+func parseNixRecord(hash string, data []byte) (nixRecord, error) {
 	f, err := nixFields(data)
 	if err != nil {
-		return cacheIndex{}, err
+		return nixRecord{}, err
 	}
 	store := f["StorePath"]
 	name, ok := strings.CutPrefix(path.Base(store), hash+"-")
 	if !ok || !nixStoreName.MatchString(name) || path.Clean(store) != store || !nixStoreDir(path.Dir(store)) {
-		return cacheIndex{}, errIntegrity
+		return nixRecord{}, errIntegrity
 	}
 	remote := f["URL"]
 	if !nixArchivePath(remote) {
-		return cacheIndex{}, errIntegrity
+		return nixRecord{}, errIntegrity
 	}
 	fileSize, err := strconv.ParseInt(f["FileSize"], 10, 64)
 	if err != nil || fileSize <= 0 || fileSize > maxUpload {
-		return cacheIndex{}, errIntegrity
+		return nixRecord{}, errIntegrity
 	}
 	narSize, err := strconv.ParseUint(f["NarSize"], 10, 64)
 	digest, narDigest := nixSHA256(f["FileHash"]), nixSHA256(f["NarHash"])
 	if err != nil || narSize == 0 || digest == "" || narDigest == "" ||
 		f["Compression"] == "none" && (digest != narDigest || fileSize != int64(narSize)) {
-		return cacheIndex{}, errIntegrity
+		return nixRecord{}, errIntegrity
 	}
-	local := "nar/" + hash + "/" + path.Base(remote)
+	return nixRecord{
+		storePath: store, narHash: narDigest, narSize: narSize,
+		archive: cacheFile{path: remote, digest: digest, size: fileSize},
+	}, nil
+}
+
+// Nix signatures bind the store path, NAR hash, size and references. Preserve
+// those fields verbatim while linking the transport URL to this exact narinfo.
+func nixNarInfo(hash string, data []byte) (cacheIndex, error) {
+	record, err := parseNixRecord(hash, data)
+	if err != nil {
+		return cacheIndex{}, err
+	}
+	local := "nar/" + hash + "/" + path.Base(record.archive.path)
 	lines := strings.Split(string(data), "\n")
 	for i, line := range lines {
 		if strings.HasPrefix(line, "URL: ") {
@@ -118,7 +137,7 @@ func nixNarInfo(hash string, data []byte) (cacheIndex, error) {
 		}
 	}
 	return cacheIndex{data: []byte(strings.Join(lines, "\n")), files: map[string]cacheFile{
-		local: {path: remote, digest: digest, size: fileSize},
+		local: record.archive,
 	}}, nil
 }
 

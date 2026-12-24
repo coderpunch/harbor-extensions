@@ -22,9 +22,9 @@ membership, quotas and security controls.
    Sign in as a Harbor system administrator. Open **Registry tools → Organizations**.
 4. Use two new private projects owned by an active Harbor account with the
    database system administrator flag. Set a storage limit at creation and
-   verify that the project quotas exist. Proxy caches are ineligible. For
-   this first test, start without groups, project robots or members other
-   than the project owner.
+   verify that the project quotas exist. For this first test, start with
+   hosted projects and just the owner. Review [private proxy caches](#private-proxy-caches)
+   before enrolling a project that can read another registry.
 5. Record the exact project names and IDs, plus each Harbor username and user
    ID. Create an organization with an administrator and a second user set to
    `none`. Sign in as the delegated administrator, allocate space across the
@@ -51,16 +51,71 @@ membership, quotas and security controls.
 * Managed projects remain private. Native changes to ownership, membership,
   public visibility, project deletion and quota limits are blocked while
   assigned. Project robots require [explicit approval](#project-robots).
-  Use Organizations to edit the controlled settings. Harbor's native
-  metadata and robot APIs can return HTTP 500 for a blocked change because
-  they surface a database constraint error. Check the saved
-  policy and effective settings before retrying. Harbor's hidden scan
-  credentials are still supported.
+  Use Organizations to edit the controlled settings. The native API returns
+  HTTP 409 for a rejected write that trips an organization database guard.
+  Check the saved policy and effective settings before retrying. Harbor's
+  hidden scan credentials are still supported.
 * Organizations share one Harbor instance, user directory, database, object
   store, scanner infrastructure and administrative trust domain. Existing
   system administrators, system robots and service integrations retain their
   own authorizations. Review these separately. Access tokens already issued
   by the registry can remain usable until expiry.
+
+### Private proxy caches
+
+An organization can include both hosted projects and private Harbor proxy
+cache projects. Each approved member who can pull from the cache gains access
+to the upstream repositories reachable through that project. Use a dedicated
+upstream credential with read-only access to the intended repositories.
+Verify the registry, TLS trust, Harbor repository filter and existing cached
+content before granting access. A filter does not isolate unrelated projects
+that use the same upstream credential.
+
+1. Upgrade **every Core replica** and the Portal before enrolling a cache.
+   Confirm `proxy_supported: true` on `GET /api/cp/v1/organizations`.
+   Check each proxy project's exact `registry_id` in Harbor. Do not roll
+   back to a Core without this feature while caches are assigned. An older
+   Core lacks the guard on direct responses from upstream.
+2. As a system administrator, add the project under **Organizations** with
+   its existing registry ID and quota. For the [API](#api-and-audit), use a
+   project entry like the following. Omit `proxy_registry_id` on hosted
+   projects.
+
+   ```json
+   {"project_id": 12, "name": "cache", "quota_gib": 20, "proxy_registry_id": 5}
+   ```
+
+3. Confirm a reader can pull an allowed image through the cache, cannot
+   push and cannot access unrelated private projects. Verify that the
+   cached artifact appears in the project and uses its quota. The quota
+   covers storage accounted for by Harbor. It does not limit traffic to
+   the upstream service, which may respond before cache writes complete.
+   Project robot creation requires the [same opt-in](#project-robots) as
+   hosted projects.
+4. If the project requires a Cosign or Notation signature or blocks
+   vulnerable images, warm the required artifacts and verify their local
+   signatures and scan results **before** applying the rule. Managed caches
+   with those requirements only serve local content. A cache miss can
+   return HTTP 404 even if the image exists upstream. A local manifest
+   rejected by policy returns HTTP 412. Automatic scans or SBOM generation
+   alone do not enable this restriction. See the [native exceptions](#inherited-project-policy).
+
+An absent or mismatched registry ID on initial enrollment, an unknown
+registry or an invalid repository filter returns HTTP 409. Omitting the ID
+on an existing project preserves its binding. No delegate can retarget
+a cache. While a cache is managed, the registry URL, type, TLS verification
+mode, CA certificate, project registry ID, repository pattern and filter
+kind stay fixed. The endpoint settings apply to **all** projects sharing
+the same registry. System administrators can still refresh health and rotate
+credentials. Recheck access after any credential change.
+
+The SQL guards protect `public.cp_org_proxies_v1` and the reserved
+`cp_org_proxy_registry_id` project metadata entry. The proxy middleware
+uses this entry even after the organization API is disabled. To change an
+endpoint or its trust settings, isolate users, release every affected cache,
+verify that no managed cache references the endpoint, review the new settings
+and cached data, then enroll the caches again. Release clears the managed
+marker and restores inherited settings. It does not purge cached artifacts.
 
 ### Group access
 
@@ -141,13 +196,21 @@ continuing project, send `"allow_project_robots": false`.
 
 ### Returning to an earlier Core
 
+Before reverting to a build without proxy support, isolate cache traffic
+and stop new upstream reads. Move each inherited requirement to an
+independent enforcement point, release the proxy projects through
+Organizations and check their remaining settings, access grants and quotas.
+Confirm protections on the older build before reopening traffic. Database
+guards alone cannot make an older Core enforce proxy pull controls.
+
 Clear all group rosters and robot approvals before rolling back to a release
 without these fields. Verify the changes and account for revoked access.
 Earlier versions can reinstall the previous database guard during startup,
 which can block native robot updates. The additional guards and foreign keys
 protect against an older editor dropping a live assignment. Keep
-`public.cp_org_groups_v1` and `public.cp_org_robots_v1` in backups alongside
-the other organization tables.
+`public.cp_org_groups_v1`, `public.cp_org_robots_v1` and
+`public.cp_org_proxies_v1` in backups alongside the other organization
+tables and project metadata.
 
 ## Inherited project policy
 
@@ -252,7 +315,8 @@ Each organization supports up to 100 projects, 100 individuals and 100 groups. H
 per-project ceiling is 1,048,576 GiB. The organization budget ceiling is
 104,857,600 GiB. Saves serialize across Core replicas and briefly lock the
 native project, metadata, membership, group, robot, quota and properties tables
-against changes. Policy operations also lock the CVE allowlist table. Reads
+against changes. Policy operations also lock the CVE allowlist table. Enrolling or editing an
+organization with proxy caches locks the registry table during the change. Reads
 continue. Native quota reservations use separate usage rows and optimistic
 version checks. Membership changes, quota and policy updates, directory
 records and audit entries commit or roll back together.
@@ -274,7 +338,8 @@ Harbor. Keep the database quota provider while any project is managed.
 
 Use Harbor's normal user authentication, CSRF handling and read-only
 controls. `GET /api/cp/v1/organizations` returns `system_admin`, `writable`,
-`policy_supported`, `principals_supported` and the visible `organizations`.
+`policy_supported`, `principals_supported`, `proxy_supported` and the visible
+`organizations`.
 Submit a complete organization to the same path with `POST` and
 `Content-Type: application/json`.
 Names start with a lowercase ASCII letter and contain up to 63 lowercase
@@ -339,8 +404,11 @@ CP_ORG_TEST_POSTGRES=1 go test -count=1 ./pkg/cporg
 The [packaged regression scenario](../../integrations/regression/tenancy/check.py)
 checks registry and group grants, robot lifecycle, quotas, inherited
 controls, metadata restoration and [report scope](../reporting/README.md).
-It verifies separate denials of unsigned and unscanned images. A loopback scanner fixture advertises OCI
-support. This test exercises pull enforcement without running a scan job.
+It exercises a local upstream registry, validates proxy cache reads, and
+verifies separate denials of unsigned and unscanned images. A second Core
+replica verifies ongoing enforcement with the Organizations API disabled.
+The scheduler fixture accepts cache retention registration without running a
+cleanup. A loopback scanner advertises OCI support without running a scan job.
 
 The [Keycloak acceptance trial](../../integrations/access/acceptance/README.md)
 checks OIDC group permissions, role changes and revocation against real

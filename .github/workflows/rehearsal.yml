@@ -29,11 +29,13 @@ jobs:
         run: scripts/prepare-regression.sh "$RUNNER_TEMP/trial" core
       - name: Concurrent multi-project workload
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" scale-stress
+      - name: Exercise a larger catalog with concurrent clients
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" catalog
       - name: Verify shared state and Core failover during uploads
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" cluster
       - name: Prepare two isolated Linux guests
         run: bash integrations/regression/nodes/prepare.sh "$RUNNER_TEMP/trial/nodes"
-      - name: Verify service continuity across two Linux guests
+      - name: Verify automatic load balancer failover between Linux guests
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" nodes
       - name: Recover private data after both source sites stop
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -44,6 +46,7 @@ jobs:
           name: weekly-drills
           path: |
             ${{ runner.temp }}/trial/scale-stress.json
+            ${{ runner.temp }}/trial/catalog.json
             ${{ runner.temp }}/trial/recovery.json
             ${{ runner.temp }}/trial/cluster.json
             ${{ runner.temp }}/trial/nodes.json

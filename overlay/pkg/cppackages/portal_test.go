@@ -62,7 +62,7 @@ func TestPortalProjectAccess(t *testing.T) {
 	require.JSONEq(t, `{"project":"demo","project_id":7,"routes":[
 		{"format":"cargo","mode":"hosted","publish":false,"details":true},
 		{"format":"go","mode":"cache","publish":false,"details":true},
-		{"format":"nix","mode":"hosted","publish":false,"details":false},
+		{"format":"nix","mode":"hosted","publish":false,"details":true},
 		{"format":"npm","mode":"external","publish":false,"details":false}]}`, got.Body.String())
 	actor.push = true
 	writable := portalRequest(security.NewContext(ctx, actor), routes, nativeStore{}, "")
@@ -81,7 +81,11 @@ func TestPortalProjectAccess(t *testing.T) {
 		{ctx, "POST", "", "", 405},
 		{disabled, "GET", "&format=cargo&name=fixture", "", 404},
 		{ctx, "GET", "&format=pypi&name=fixture", "", 404},
-		{ctx, "GET", "&format=nix&name=fixture", "", 404},
+		{ctx, "GET", "&format=nix&name=fixture", "", 400},
+		{ctx, "GET", "&format=nix&name=" + strings.Repeat("e", 32), "", 400},
+		{ctx, "GET", "&format=nix&name=" + nixAlphabet + ".narinfo", "", 400},
+		{ctx, "GET", "&format=nix&name=" + nixAlphabet + "&version=1", "", 400},
+		{ctx, "GET", "&format=nix&name=..%2f" + nixAlphabet, "", 400},
 		{ctx, "GET", "&format=npm&name=fixture", "", 404},
 		{ctx, "GET", "&format=cargo&name=fixture", "same-origin", 503},
 		{ctx, "GET", "&format=npm&name=fixture&version=1.0.0", "", 400},
@@ -104,6 +108,68 @@ func TestPortalProjectAccess(t *testing.T) {
 		require.Equal(t, tc.status, w.Code, tc.query)
 		require.NotContains(t, w.Body.String(), "hidden")
 	}
+}
+
+func TestPortalNix(t *testing.T) {
+	ctx := security.NewContext(t.Context(), portalUser{principal: principal{action: rbac.ActionPull}, kind: "local"})
+	key := nixAlphabet + ".narinfo"
+	query := "&format=nix&name=" + nixAlphabet
+	file, nar := sha256.Sum256([]byte("file")), sha256.Sum256([]byte("nar"))
+	data := fmt.Sprintf(cacheNixInfo, "/nix/store", file, ".xz", "xz", file, 4, nar, 9007199254740993) +
+		"Sig: private-name:never-forward\nUnknown: private\n"
+	expected := fmt.Sprintf(`{"project":"demo","name":%q,"format":"nix","versions":[],
+		"nix":{"store_path":"/nix/store/%s-fixture","nar_hash":"sha256:%x","nar_size":"9007199254740993"}}`, nixAlphabet, nixAlphabet, nar)
+	store := cacheTestStore(t)
+	route := repository{Project: "demo", ID: 7, Format: "nix", Storage: "harbor"}
+	routes := repositories{"nix/demo": route}
+	require.Equal(t, 404, portalRequest(ctx, routes, store, query).Code)
+	// No archive is present. The detail lookup uses only local metadata.
+	require.NoError(t, store.Save(ctx, key, []byte(data), false))
+	w := portalRequest(ctx, routes, store, query)
+	require.Equal(t, 200, w.Code)
+	require.JSONEq(t, expected, w.Body.String())
+	for _, bad := range []string{
+		strings.Replace(data, nixAlphabet, strings.Repeat("a", 32), 1),
+		strings.Replace(data, "URL: nar/", "URL: https://example.org/", 1),
+		strings.Replace(data, "/nix/store", "/nix/../store", 1),
+		strings.Replace(data, "NarHash: sha256:", "NarHash: md5:", 1),
+		strings.Replace(data, "9007199254740993", "0", 1),
+		data + "NarSize: 2\n",
+	} {
+		broken := cacheTestStore(t)
+		require.NoError(t, broken.Save(ctx, key, []byte(bad), false))
+		failure := portalRequest(ctx, routes, broken, query)
+		require.Equal(t, 503, failure.Code)
+		require.NotContains(t, failure.Body.String(), "private")
+	}
+
+	route = cacheMetadataFixture(t, "nix")
+	route.ID, route.Storage, route.Upstream.Refresh = 7, "harbor", 300
+	routes["nix/demo"] = route
+	// Cached lookups never fall back to a hosted copy of the same store hash.
+	require.Equal(t, 404, portalRequest(ctx, routes, store, query).Code)
+	scoped := route.indexCacheKey(key)
+	require.NoError(t, store.Save(ctx, ".meta/"+scoped, []byte(data), true))
+	require.Equal(t, 404, portalRequest(ctx, routes, store, query).Code)
+	mark := func(when int64, body string) {
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
+		stamp, err := json.Marshal(cacheStamp{Checked: when, Digest: digest})
+		require.NoError(t, err)
+		require.NoError(t, store.Save(ctx, ".meta/.checked/"+scoped, stamp, true))
+	}
+	now := time.Now().Unix()
+	mark(now-600, data)
+	require.Equal(t, 404, portalRequest(ctx, routes, store, query).Code)
+	mark(now, "mismatch")
+	require.Equal(t, 404, portalRequest(ctx, routes, store, query).Code)
+	mark(now, data)
+	w = portalRequest(ctx, routes, store, query)
+	require.Equal(t, 200, w.Code)
+	require.JSONEq(t, expected, w.Body.String())
+	bad := strings.Replace(data, nixAlphabet, strings.Repeat("a", 32), 1)
+	mark(now, bad)
+	require.NoError(t, store.Save(ctx, ".meta/"+scoped, []byte(bad), true))
+	require.Equal(t, 503, portalRequest(ctx, routes, store, query).Code)
 }
 
 func TestPortalIndexFormats(t *testing.T) {

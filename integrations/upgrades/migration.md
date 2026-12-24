@@ -6,7 +6,9 @@ layout, the signed target, image references, PostgreSQL state, Helm
 history and the recovery checkpoint. Keep traffic isolated and the site
 read-only during both procedures.
 
-* **From 2.15** plan an outage. The command stops all five Deployments,
+* **From 2.15** pause writes. Plan a full outage or prepare a separate
+  [read-only standby](read-routing.md) to keep serving OCI pulls.
+  The command stops all five source Deployments,
   drains Pods and applies the target chart. Core migrates the database on
   startup. The tool checks the upgraded database, workloads and Harbor API.
 * **From stock 2.16.0** allow rolling replacement of Core, Jobservice and
@@ -134,6 +136,11 @@ plan=(--source-version "$SOURCE_VERSION" --source-chart "$work/source.tgz"
 python3 -I -B migrate.py "${plan[@]}" >"$work/plan.json"
 ```
 
+The command above previews the ordinary procedure. If you need to maintain
+reads during a schema migration, follow [the separate reader procedure](read-routing.md)
+before applying anything. It adds live DNS and HTTPS checks, requires a new
+approval and moves only the reader alias while both sites stay frozen.
+
 The [preparation script](prepare-migration.sh) fetches the official charts
 and the reviewed SQL. The [test instructions](README.md#test-the-procedures)
 list offline cache variables. The command never executes the downloaded SQL
@@ -195,6 +202,8 @@ Treat the first Helm write as the start of a potentially irreversible
 transition. Neither stock procedure runs an automatic Helm rollback. A failed or
 interrupted write retains the cooperative lock.
 Inspect the lock's owner, Helm history, deployed Pods and the migration ledger.
+If an independent reader was enabled, [check the DNS route](read-routing.md#recover-a-reader-route)
+and preserve that read-only service while recovering the primary.
 Preserve logs privately. Keep the external fence in place even if the API
 fails. Never retry by applying a stale approval or rolling back only the images.
 

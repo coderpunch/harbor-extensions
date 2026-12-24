@@ -9,7 +9,10 @@ versions. Use the latest signed build on the appropriate line.
 | 2.15 | Security fixes for existing 2.15.5 installations on chart 1.19.5. This line uses the cp.10 feature set. | [maintenance/2.15](https://github.com/coderpunch/harbor-extensions/tree/maintenance/2.15) |
 
 Both lines use the same signing policy and receive separate daily image
-scans. Maintenance releases have their own `v2.15.5-cp.*` tags. Select one
+scans. Each successful scan also verifies the release tag against its
+signed commit, branch ancestry, protection of the security branch, and
+the four signed provenance and SPDX pairs. The job summary identifies
+unreleased commits for review. Maintenance releases have their own `v2.15.5-cp.*` tags. Select one
 explicitly and check its signed inventory. Use main for new deployments.
 Never point 2.15 images at a database already migrated to 2.16.
 Older builds remain available for rollback and investigation. Support applies to this repository's four
@@ -52,6 +55,14 @@ Report upstream Harbor issues through the
   separately. CI never updates a running registry.
 
 ## Maintaining older lines
+
+[Renovate](renovate.json) checks both branches. On the security branch
+it proposes patches and digest updates, with all four upstream Harbor
+pins restricted to 2.15. Review and merge each applicable fix, then
+publish the reviewed revision from main. Keep `baseBranchPatterns`,
+the version restrictions and the notification labels in sync with
+the support list. Run `python3 -B -m unittest discover -s tests/maintenance`
+to check this configuration.
 
 Before moving to a new minor, explicitly review which older versions can
 still receive fixes. For each retained line, create

@@ -25,17 +25,30 @@ var (
 	validName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	errDisabled = errors.New("transfers are disabled")
 	errConfig   = errors.New("invalid transfer profile configuration")
-	errChanged  = errors.New("transfer profile missing or changed")
+	// ErrChanged means the reviewed profile is no longer mounted.
+	ErrChanged = errors.New("transfer profile missing or changed")
 )
 
-// Profile contains only the public fields of a configured transfer.
+// Profile contains the read-only details a Harbor administrator can review.
 type Profile struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	Name        string   `json:"name"`
+	Kind        string   `json:"kind"`
+	Fingerprint string   `json:"profileFingerprint,omitempty"`
+	Preview     *Preview `json:"preview,omitempty"`
 }
 
+// Preview never contains a worker path, SFTP endpoint or credential.
+type Preview struct {
+	Source      string `json:"source"`
+	Revision    string `json:"revision,omitempty"`
+	Destination string `json:"destination"`
+}
+
+// Keep the mounted schema and the serialized field order used by existing
+// periodic jobs independent from the API response.
 type profile struct {
-	Profile
+	Name   string          `json:"name"`
+	Kind   string          `json:"kind"`
 	Config json.RawMessage `json:"config"`
 }
 
@@ -87,7 +100,41 @@ func loadProfiles() ([]profile, error) {
 	return cfg.Profiles, nil
 }
 
-// List reads the current file on each call without exposing the transfer settings.
+// preview projects only validated fields from the same snapshot we fingerprint.
+// No credential reads or remote requests are needed to display a transfer.
+func (p profile) preview() (*Preview, error) {
+	switch p.Kind {
+	case "model-sync":
+		var m struct {
+			Model       string `json:"model"`
+			Revision    string `json:"revision"`
+			Destination string `json:"destination"`
+		}
+		if json.Unmarshal(p.Config, &m) != nil {
+			return nil, errConfig
+		}
+		return &Preview{Source: m.Model, Revision: m.Revision, Destination: m.Destination + ":" + m.Revision}, nil
+	case "sftp":
+		var a struct {
+			Direction  string `json:"direction"`
+			Repository string `json:"repository"`
+			Tag        string `json:"tag"`
+			Digest     string `json:"digest"`
+		}
+		if json.Unmarshal(p.Config, &a) != nil {
+			return nil, errConfig
+		}
+		v := &Preview{Source: a.Repository + ":" + a.Tag, Revision: a.Digest, Destination: "SFTP archive"}
+		if a.Direction == "import" {
+			v.Source, v.Destination = v.Destination, v.Source
+		}
+		return v, nil
+	default:
+		return nil, errConfig
+	}
+}
+
+// List reads the current file on each call and returns administrator previews.
 func List(ctx context.Context) ([]Profile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -98,7 +145,11 @@ func List(ctx context.Context) ([]Profile, error) {
 	}
 	result := make([]Profile, 0, len(profiles))
 	for _, p := range profiles {
-		result = append(result, p.Profile)
+		preview, err := p.preview()
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, Profile{Name: p.Name, Kind: p.Kind, Fingerprint: p.fingerprint(), Preview: preview})
 	}
 	return result, nil
 }
@@ -113,5 +164,5 @@ func lookup(name string) (profile, error) {
 			return p, nil
 		}
 	}
-	return profile{}, errChanged
+	return profile{}, ErrChanged
 }

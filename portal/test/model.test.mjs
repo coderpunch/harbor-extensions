@@ -12,10 +12,17 @@ const load = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8'
 
 test('disabled image defaults and enabled branding sample', () => {
     const flags = JSON.parse(load('assets/features.json'));
-    assert.deepEqual(flags, {branding:false, bookmarks:false, workloadIdentity:false, administration:false, organizations:false, reports:false, packages:false});
+    assert.deepEqual(flags, {branding:false, saml:false, bookmarks:false, workloadIdentity:false, administration:false, organizations:false, reports:false, packages:false});
     const settings = JSON.parse(load('examples/setting.json'));
     assert.match(settings.headerBgColor.lightMode, /^#[0-9a-f]{6}$/i);
     for (const file of [settings.loginBgImg, settings.product.logo]) assert.match(load('examples/' + file), /^<svg /);
+});
+
+test('the SAML login switch can only come from the mounted Portal file', () => {
+    const off = {administration:true, saml:false};
+    assert.equal(portalFlags(off, {saml:true}).saml, false);
+    assert.equal(portalFlags({administration:true}, {saml:true}).saml, undefined);
+    assert.equal(portalFlags({...off, saml:true}, {saml:false}).saml, true);
 });
 
 test('privileged tabs require each flag and administrator status', () => {

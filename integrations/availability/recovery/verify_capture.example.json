@@ -1,0 +1,10 @@
+{
+  "source": "harbor-east.example.org",
+  "revision": "7",
+  "keyring": "/var/lib/harbor-drill/gnupg",
+  "scratch": "/var/lib/harbor-drill/scratch",
+  "records": "/var/lib/harbor-drill/trusted-records",
+  "archives": "/var/lib/harbor-drill/incoming",
+  "receipts": "/var/lib/harbor-drill/receipts",
+  "maxAgeHours": 24
+}

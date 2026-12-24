@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 
 const {chromium} = createRequire(import.meta.url)('playwright-core');
-const {origin, admin, ordinary, portal, pin, groupID} = JSON.parse(fs.readFileSync(0, 'utf8'));
+const {origin, admin, ordinary, portal, pin, groupID, cacheID, registryID} = JSON.parse(fs.readFileSync(0, 'utf8'));
 assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
 const root = fs.realpathSync(portal);
 const flags = JSON.parse(fs.readFileSync(path.join(root, 'cp/features.json'), 'utf8'));
@@ -63,7 +63,16 @@ try {
     const inherit = dialog.getByLabel('Inherited project policy');
     const controls = ['Scan images on push', 'Generate SBOMs on push', 'Require Cosign signatures'];
     const severity = dialog.getByLabel('Block pulls at or above');
-    const robots = dialog.getByLabel('Allow project robots');
+    const demo = dialog.getByRole('group', {name: 'project demo', exact: true});
+    const cache = dialog.getByRole('group', {name: 'project cache', exact: true});
+    const robots = demo.getByLabel('Allow project robots');
+    const quota = demo.getByLabel('Quota (GiB)');
+    const registry = dialog.getByLabel('Proxy registry ID');
+    async function checkCache() {
+        await cache.getByText('Proxy registry ID ' + registryID, {exact: true}).waitFor();
+        assert.equal(await registry.count(), 0);
+        assert.equal(await cache.getByLabel('Quota (GiB)').inputValue(), '1');
+    }
     const groupRole = dialog.getByLabel('Group role');
     async function checkPolicy(active) {
         for (const label of controls) assert.equal(await dialog.getByLabel(label).isChecked(), active);
@@ -97,8 +106,15 @@ try {
     assert.equal(await dialog.getByLabel('Group ID').inputValue(), String(groupID));
     assert.equal(await dialog.getByLabel('Group provider').inputValue(), '3');
     await groupRole.selectOption('guest');
+    stage = 'administrator enrolls a private proxy cache';
+    await button('Add project').click();
+    await dialog.getByLabel('Project name').fill('cache');
+    await dialog.getByLabel('Project ID').fill(String(cacheID));
+    await registry.fill(String(registryID));
+    await dialog.getByLabel('Quota (GiB)').last().fill('1');
     await saveOrg();
     await button('Open north').click();
+    await checkCache();
     await checkPolicy(true);
     assert.equal(await groupRole.inputValue(), 'guest');
     assert.equal(await robots.isChecked(), true);
@@ -122,10 +138,11 @@ try {
     assert.equal(await severity.count(), 0);
     await dialog.getByText('Project robots allowed', {exact: true}).waitFor();
     await dialog.getByText('north-reviewers', {exact: true}).waitFor();
-    assert.equal(await robots.count(), 0);
+    assert.equal(await dialog.getByLabel('Allow project robots').count(), 0);
     assert.equal(await groupRole.count(), 0);
     assert.equal(await button('Add group').count(), 0);
-    await dialog.getByLabel('Quota (GiB)').fill('2');
+    await checkCache();
+    await quota.fill('2');
     await button('Review changes').click();
     await button('Confirm').click();
     await dialog.getByText('north saved.', {exact: true}).waitFor();
@@ -140,7 +157,9 @@ try {
     await button('Organizations').click();
     await button('New organization').waitFor();
     await button('Open north').click();
-    assert.equal(await dialog.getByLabel('Quota (GiB)').inputValue(), '2');
+    assert.equal(await quota.inputValue(), '2');
+    await checkCache();
+    console.log('PASS: private proxy enrollment stayed bound to its upstream across delegated quota changes');
     assert.equal(await dialog.getByRole('checkbox', {name:'Require Cosign signatures'}).isChecked(), true);
     stage = 'confirm delegate preserved policy';
     await checkPolicy(true);
@@ -151,12 +170,14 @@ try {
     await saveOrg();
     await button('Open north').click();
     assert.equal(await groupRole.inputValue(), 'developer');
+    await button('Remove project cache').click();
     await button('Remove group north-reviewers').click();
     await robots.uncheck();
     for (const label of controls) await dialog.getByLabel(label).uncheck();
     await severity.selectOption('');
     await saveOrg();
     await button('Open north').click();
+    assert.equal(await cache.count(), 0);
     await checkPolicy(false);
     assert.equal(await groupRole.count(), 0);
     assert.equal(await robots.isChecked(), false);

@@ -31,8 +31,9 @@ read-only mode apply to each operation. Portal never publishes a package.
 
 ## Look up a package
 
-Enter the exact package name and choose **Look up**. Use **Version** to
-select a release. Check the selected version before copying a command.
+Enter the exact package name or Nix store hash and choose **Look up**.
+For versioned packages, use **Version** to select a release.
+Check the selected version before copying a command.
 Entries may be sorted as strings. The first entry is not necessarily the
 newest release.
 
@@ -44,7 +45,16 @@ newest release.
 | Maven | `org.example:fixture` | Mirror configuration and artifact coordinates. The mirror example covers every repository. Use a dedicated settings file. The publish example assumes Maven Deploy Plugin 3.x. |
 | [Go](../features/packages/sumdb.md) | `example.org/fixture` | Module proxy settings and a module download command. Configure checksum privacy for private modules before fetching them. |
 | [Homebrew](../features/packages/homebrew.md) | `openssl@3` | Mirror settings, stable formula metadata and a command for the current bottle. Use trusted formulae. |
-| Nix | Client setup only | Binary cache URL and connectivity test. To upload from a configured cache client, first set `STORE_PATH` to the full signed store path. |
+| Nix | `0123456789abcdfghijklmnpqrsvwxyz` | Store path, uncompressed NAR size in bytes and its SHA-256 digest in hexadecimal. |
+
+For Nix, enter the 32 characters before the first hyphen in the store
+object name. Omit the directory, the hyphen and any `.narinfo` extension.
+Each hash selects a single local `.narinfo` record. Core checks the path
+against the hash and parses the sizes and digests. It never downloads
+the archive for this view. A metadata hit does not establish archive
+availability or authenticity. Use Nix with trusted public keys to
+verify signatures and contents. For a writable cache, set `STORE_PATH`
+to the full signed store path before using the publish example.
 
 For Cargo, changing **Version** requests the matching README again. Core
 reads the locally stored crate, checks its integrity and returns available
@@ -67,7 +77,7 @@ sources and dependencies before running install or build commands.
 * Only local metadata is shown. Hosted and [cached](../features/packages/cache.md)
   lookups do not traverse links or fetch packages from upstream. If cache
   data is absent or expired, use the approved client to retrieve the
-  package, then repeat the lookup. External repositories and Nix provide
+  package, then repeat the lookup. External repositories provide
   setup instructions only. The detail view supports up to 4,096 versions.
 * A 400 response means the selector is invalid. Check the format, name
   and version. A 404 can indicate disabled routes or missing local

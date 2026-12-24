@@ -40,6 +40,13 @@ Before enabling recovery, verify all of the following.
   BIND tools, conditional CNAME update and HTTPS checks as failover.py.
   Synchronize clocks across the recovery host and the controllers.
 
+For a self-contained Linux appliance with a surviving host, the
+[reference controllers](region-controller.md) can retire the original
+QEMU guest, seal the disk, verify a full disk replica and produce both
+observations. They require exclusive launch and storage control. A
+Kubernetes deployment with external stores needs separate evidence for
+those systems.
+
 If any condition is unavailable, use [operator-led recovery](README.md#maintenance-failover-and-recovery)
 or [isolated cold restore](backup.md). Do not synthesize observations to
 pass a gate. Start with the [disposable drill](README.md#regional-drills).
@@ -161,8 +168,13 @@ reverting the journal can lose replay protection.
 On error or interruption, keep both regions isolated. Inspect DNS, each
 writer, the journal and both independent controllers. A marker indicates
 an attempted transition even if no DNS change reached the primary.
-Stopping the process cannot undo a request already sent. There is no
-automatic retry, forced takeover or reverse cut. Recover the former
+Stopping the process cannot undo a request already sent. Inspect the
+[durable phase journal](recovery-journal.md) before further action.
+Only a separate operator can resume an interrupted pre-writer transition
+under the same approval after confirming the current authoritative DNS
+target. The normal watcher never resumes a spent plan. Once writer
+intent is recorded, continued promotion requires manual reconciliation.
+There is no automatic retry, forced takeover or reverse cut. Recover the former
 source from the active writer, resolve divergence, then plan a separate
 [guarded failback](README.md#regional-failover-with-dns) with both sites
 healthy.

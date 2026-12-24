@@ -39,6 +39,13 @@ type portalVersion struct {
 	Yanked  *bool  `json:"yanked,omitempty"`
 }
 
+// A store path identifies a single NAR, with no package version selector.
+type portalNix struct {
+	StorePath string `json:"store_path"`
+	NarHash   string `json:"nar_hash"`
+	NarSize   uint64 `json:"nar_size,string"` // exact bytes, even beyond JS safe integers
+}
+
 type portalPackage struct {
 	Project  string          `json:"project"`
 	Format   string          `json:"format"`
@@ -46,6 +53,7 @@ type portalPackage struct {
 	Version  string          `json:"version,omitempty"`
 	Versions []portalVersion `json:"versions"`
 	Readme   string          `json:"readme,omitempty"`
+	Nix      *portalNix      `json:"nix,omitempty"`
 }
 
 type portalStore func(context.Context, repository) (nativeStore, error)
@@ -87,7 +95,8 @@ func portalQuery(raw string) (url.Values, bool) {
 			return nil, false
 		}
 	}
-	return q, q.Has("format") == q.Has("name")
+	return q, q.Has("format") == q.Has("name") &&
+		(q.Get("format") != "nix" || nixStoreHash.MatchString(q.Get("name")))
 }
 
 // ServePortal returns setup information and read-only metadata for a named
@@ -156,7 +165,7 @@ func (repos repositories) servePortal(w http.ResponseWriter, r *http.Request, lo
 			if repo.Upstream != nil {
 				view.Mode = "cache"
 			}
-			view.Details = format != "nix"
+			view.Details = true
 		}
 		if q.Get("format") == format && view.Details {
 			repo.servePortalPackage(ctx, w, q, open, fail)
@@ -194,7 +203,7 @@ func (repo repository) servePortalPackage(ctx context.Context, w http.ResponseWr
 		fail(404)
 	case err != nil:
 		fail(503)
-	case len(pkg.Versions) == 0:
+	case len(pkg.Versions) == 0 && pkg.Nix == nil:
 		fail(404)
 	default:
 		_ = json.NewEncoder(w).Encode(pkg)

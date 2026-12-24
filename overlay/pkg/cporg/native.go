@@ -10,7 +10,7 @@ import (
 
 // JSON recordsets keep the number of round trips independent of the size of
 // the project/member cross product. IDs and role mappings are checked in Go.
-const projects = "jsonb_to_recordset($1::jsonb) AS p(project_id int, name text, quota_gib bigint, allow_project_robots boolean)"
+const projects = "jsonb_to_recordset($1::jsonb) AS p(project_id int, name text, quota_gib bigint, allow_project_robots boolean, proxy_registry_id int)"
 const members = "jsonb_to_recordset($1::jsonb) AS m(user_id int, username text, role text)"
 
 func checked(ctx context.Context, tx *sql.Tx, expected int, conflict error, query string, args ...any) error {
@@ -52,6 +52,9 @@ func detach(ctx context.Context, tx *sql.Tx, o Organization, next *Organization)
 	}
 	keepGrants, err := json.Marshal(nextGrants)
 	if err != nil {
+		return err
+	}
+	if err := detachProxies(ctx, tx, o, string(ps)); err != nil {
 		return err
 	}
 	if err := detachRobots(ctx, tx, o, string(ps), string(keepProjects)); err != nil {
@@ -150,7 +153,7 @@ func attach(ctx context.Context, tx *sql.Tx, o Organization, previous *Organizat
 			JOIN public.project h ON h.project_id=p.project_id AND h.name=p.name
 			JOIN public.harbor_user u ON u.user_id=h.owner_id AND u.sysadmin_flag AND NOT u.deleted
 			JOIN public.project_metadata md ON md.project_id=h.project_id AND md.name='public' AND md.value='false'
-			WHERE NOT h.deleted AND coalesce(h.registry_id,0)=0
+			WHERE NOT h.deleted AND coalesce(h.registry_id,0)=coalesce(p.proxy_registry_id,0)
 			AND NOT EXISTS (SELECT FROM public.properties WHERE k='quota_per_project_enable' AND lower(v) NOT IN ('true','1'))
 			AND NOT EXISTS (SELECT FROM public.cp_org_projects_v1 a WHERE a.project_id=h.project_id)
 			AND NOT EXISTS (SELECT FROM public.robot r WHERE r.project_id=h.project_id
@@ -202,6 +205,9 @@ func attach(ctx context.Context, tx *sql.Tx, o Organization, previous *Organizat
 	if err := checked(ctx, tx, len(o.Projects), errProject, `
 		INSERT INTO public.cp_org_projects_v1(organization,project_id,name,quota_gib)
 		SELECT $2,p.project_id,p.name,p.quota_gib FROM `+projects, string(ps), o.Name); err != nil {
+		return err
+	}
+	if err := attachProxies(ctx, tx, o, string(ps)); err != nil {
 		return err
 	}
 	return attachRobots(ctx, tx, string(ps))

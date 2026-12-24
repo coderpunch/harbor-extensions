@@ -204,6 +204,55 @@ func TestPostgresReport(t *testing.T) {
 	if rows := csvRows("kind=coverage&organization=engineering"); len(rows) != 8 || rows[1][4] != "fresh" || rows[1][6] != "false" || rows[2][6] != "true" || rows[4][4] != "failed" {
 		t.Fatalf("coverage CSV: %+v", rows)
 	}
+	// A single linked High must not vouch for missing Critical findings or
+	// vice versa. Include mismatches with the correct combined total.
+	for _, tc := range []struct {
+		name           string
+		critical, high any
+	}{
+		{"missing critical", 2, 1},
+		{"missing high", 1, 2},
+		{"wrong distribution", 2, 0},
+		{"extra critical", 0, 1},
+		{"partially populated", nil, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := db.Exec("UPDATE scan_report SET critical_cnt=$1, high_cnt=$2 WHERE uuid='vulnerable'", tc.critical, tc.high); err != nil {
+				t.Fatal(err)
+			}
+			m := get("project=41").Summary
+			if m.Scanned != 2 || m.Failed != 3 || m.Passing != 1 || m.High != 0 || m.Critical != 0 {
+				t.Fatalf("inconsistent scan included in summary: %+v", m)
+			}
+			if rows := csvRows("project=41&kind=coverage"); len(rows) != 8 || rows[1][4] != "failed" || rows[1][5] != "" || rows[1][6] != "false" {
+				t.Fatalf("inconsistent scan shown as healthy: %+v", rows)
+			}
+			if rows := csvRows("project=41"); len(rows) != 2 || rows[1][3] != "stale" {
+				t.Fatalf("inconsistent findings exported: %+v", rows)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		severity string
+		missing  int
+	}{{" High ", 82}, {"Critical", 81}} {
+		if _, err := db.Exec(`UPDATE scan_report SET critical_cnt=NULL,high_cnt=NULL,
+            report=json_build_object('severity',$1::text) WHERE uuid='vulnerable'`, tc.severity); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE vulnerability_record SET registration_uuid='other' WHERE id=$1", tc.missing); err != nil {
+			t.Fatal(err)
+		}
+		if m := get("project=41").Summary; m.Failed != 3 || m.High != 0 || m.Critical != 0 {
+			t.Fatalf("%q summary accepted a finding from a different scanner: %+v", tc.severity, m)
+		}
+		if _, err := db.Exec("UPDATE vulnerability_record SET registration_uuid='current' WHERE id=$1", tc.missing); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m := get("").Summary.metrics; m != want {
+		t.Fatalf("valid legacy report with null counters rejected: %+v", m)
+	}
 	if _, err := db.Exec("UPDATE scan_report SET high_cnt=2 WHERE digest='clean'"); err != nil {
 		t.Fatal(err)
 	}

@@ -32,6 +32,10 @@ const archive = `{"name":"archive","kind":"sftp","config":{
 
 const bundle = `{"profiles":[` + model + `,` + archive + `]}`
 
+// Worker hashes from the previous release. Existing periodic jobs must still resolve.
+const modelHash = "72debfbf3d4fed5dad0d7ccfdb257054f617185145098dc0747fdd515eae1dcc"
+const archiveHash = "dac3a58d94e2420775d57e42f77f6bb1918f1326f6983530266c26efb972a31a"
+
 func configure(t *testing.T, data string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "transfers.json")
@@ -49,11 +53,24 @@ func TestListProfiles(t *testing.T) {
 	require.NoError(t, err)
 	b, err := json.Marshal(got)
 	require.NoError(t, err)
-	require.JSONEq(t, `[{"name":"demo","kind":"model-sync"},{"name":"archive","kind":"sftp"}]`, string(b))
+	require.JSONEq(t, `[
+		{"name":"demo","kind":"model-sync","profileFingerprint":"`+modelHash+`",
+		 "preview":{"source":"org/demo","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		 "destination":"harbor.example.org/models/demo:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+		{"name":"archive","kind":"sftp","profileFingerprint":"`+archiveHash+`",
+		 "preview":{"source":"harbor.example.org/platform/api:release","destination":"SFTP archive"}}
+	]`, string(b))
 	t.Setenv(configEnv, "testdata/profiles.json")
 	got, err = List(ctx)
 	require.NoError(t, err)
 	require.Len(t, got, 3)
+	require.Equal(t, &Preview{Source: "SFTP archive", Revision: "sha256:" + strings.Repeat("a", 64),
+		Destination: "harbor.example.org/recovery/api:release"}, got[1].Preview)
+	b, err = json.Marshal(got)
+	require.NoError(t, err)
+	for _, private := range []string{"/run/secrets", "backup.example.org", "/archives", "sftp_user", "SHA256:", "hf_token_file"} {
+		require.NotContains(t, string(b), private)
+	}
 }
 
 func TestRejectBrokenProfileBundle(t *testing.T) {
@@ -63,6 +80,8 @@ func TestRejectBrokenProfileBundle(t *testing.T) {
 		strings.Replace(bundle, "archive", "demo", 1),
 		strings.Replace(bundle, "demo", "../demo", 1),
 		strings.Replace(bundle, "model-sync", "webhook", 1),
+		strings.Replace(bundle, `"kind":`, `"preview":{},"kind":`, 1),
+		strings.Replace(bundle, `"kind":`, `"profileFingerprint":"override","kind":`, 1),
 		strings.Replace(bundle, "export", "import", 1),
 		strings.Replace(bundle, "robot_file", "password", 1),
 		strings.Replace(bundle, "/missing/robot.json", "relative", 1),
@@ -105,10 +124,10 @@ func TestWorkerProfileBinding(t *testing.T) {
 		// Missing credential files prevent any network access for both adapters.
 		require.EqualError(t, w.Run(j, params), "transfer failed")
 		params[period.PeriodicExecutionMark] = "invalid"
-		require.ErrorIs(t, w.Run(j, params), errChanged)
+		require.ErrorIs(t, w.Run(j, params), ErrChanged)
 		delete(params, period.PeriodicExecutionMark)
 		configure(t, strings.ReplaceAll(bundle, "/missing/", "/changed/"))
-		require.ErrorIs(t, w.Run(j, params), errChanged)
+		require.ErrorIs(t, w.Run(j, params), ErrChanged)
 		configure(t, bundle)
 	}
 }

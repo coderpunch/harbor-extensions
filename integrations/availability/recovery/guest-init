@@ -1,0 +1,22 @@
+#!/bin/sh
+# Only inside the disposable controller drill's guest.
+set -eu
+export PATH=/bin
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+busybox mount -t devtmpfs devtmpfs /dev
+busybox ip link set lo up
+busybox ip link set eth0 up
+busybox ip addr add 10.0.2.15/24 dev eth0
+host=$(busybox cat /sys/class/dmi/id/product_serial)
+role=$(busybox cat /sys/class/dmi/id/product_version)
+boot=$(busybox cat /proc/sys/kernel/random/boot_id)
+# Sector 81920 lies after the 40 MiB FAT volume on our synthetic disk.
+test "$(busybox cat /sys/block/vda/size)" = 81921
+if [ "$role" = writer ]; then
+    echo "$boot" | busybox dd of=/dev/vda bs=512 seek=81920
+    busybox sync
+fi
+marker=$(busybox dd if=/dev/vda bs=512 skip=81920 count=1 | busybox tr -d '\000\n')
+echo "$host $role $boot $marker" > /www/status
+exec busybox httpd -f -p 443 -h /www

@@ -7,11 +7,12 @@ preview and keep the site read-only after an approved change.
 | --- | --- | --- | --- |
 | Coderpunch 2.16.0, chart 1.20.0 | Later Coderpunch build on the same base | [Image rollout](#same-base-image-rollout) | One guarded Helm rollback for compatible persistent state |
 | Official Harbor 2.16.0, chart 1.20.0 | Signed Coderpunch 2.16.0, chart 1.20.0 | [Rolling adoption of the three custom images](migration.md) | Fenced transition with offline recovery |
-| Official Harbor 2.15.0, 2.15.1, 2.15.2, 2.15.4 or 2.15.5, matching pinned HA chart | Signed Coderpunch 2.16.0, chart 1.20.0 | [Schema migration](migration.md) | Planned downtime and offline recovery. No Helm rollback |
+| Official Harbor 2.15.0, 2.15.1, 2.15.2, 2.15.4 or 2.15.5, matching pinned HA chart | Signed Coderpunch 2.16.0, chart 1.20.0 | [Schema migration](migration.md) | Writes paused. Plan a full outage or [serve pulls from a standby](read-routing.md). Offline recovery only |
 
 Other upstream transitions require separate review and pins. Read the
 [schema rehearsal](drill_schema.md) to try all three starting schemas on disposable
-PostgreSQL instances.
+PostgreSQL instances. The optional [reader procedure](read-routing.md)
+adds live inventory, access and DNS checks to the otherwise offline preview.
 
 ## Same-base image rollout
 

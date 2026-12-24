@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore the latest encrypted Harbor capture on the isolated recovery host
+
+[Timer]
+OnCalendar=*-*-* 07:00:00 UTC
+AccuracySec=1min
+Persistent=no
+Unit=harbor-verify-capture.service
+
+[Install]
+WantedBy=timers.target

@@ -22,7 +22,7 @@ before choosing images. Switching to an earlier image cannot reverse a database 
 | Guide | What changes when enabled |
 | --- | --- |
 | [Feature administration](features/administration/README.md) | Manage branding, package routes, cache freshness, ranked project links, robot bindings and transfer schedules. Review change history. |
-| [Organizations](features/organizations/README.md) | Delegate budgets and roles across private projects. Assign groups, authorize project robots and enforce inherited scanning, SBOM, signature and severity rules. |
+| [Organizations](features/organizations/README.md) | Delegate budgets and roles across private hosted and proxy projects. Pin upstream registry IDs, assign groups, authorize project robots and enforce inherited scanning, SBOM, signature and severity rules. |
 | [Security reports](features/reporting/README.md) | Inspect scan coverage, stale results, CVEs and project policy settings. Filter by organization or project and export findings or coverage. |
 | [Federated robot accounts](features/workload-identity/README.md) | Exchange workload tokens for scoped registry access. Choose OIDC discovery, fixed endpoints or offline keys. Opt robots into REST access and [delegate specific project bindings](features/workload-identity/delegation.md). |
 | [Linked projects](features/linked-projects/README.md) | Follow authorized OCI reads across projects. Opt npm, Maven and Cargo into [linked reads](features/packages/linked.md). [Copy selected OCI content](integrations/linked-replication/README.md) into matching or flattened projects. |
@@ -33,18 +33,27 @@ before choosing images. Switching to an earlier image cannot reverse a database 
 | [PostgreSQL](features/database/README.md) | Export connection pool metrics and use AWS RDS IAM authentication in Core and Jobservice. Check all other database clients before switching credentials. |
 | [Job scheduling](features/scheduling/README.md) | Spread periodic work to reduce synchronized starts. |
 | [Portal](portal/README.md) | Customize the login screen and theme, save bookmarks and filters, and validate, export or save robot bindings. |
-| [SSO and project administration](integrations/access/README.md) | Broker SAML and other identity providers through Keycloak. Reconcile group roles and quotas after reviewing a plan. |
+| [Native SAML](features/web-saml/README.md) | Sign in directly through one SAML identity provider using explicit mappings to existing non-admin accounts and groups. Keep Harbor in database authentication mode. |
+| [Brokered SSO and project administration](integrations/access/README.md) | Use OIDC to broker multiple providers through Keycloak. Reconcile group roles and quotas after reviewing a plan. |
 | [Events and search](integrations/events/README.md) | Forward webhooks and [selected audit events](integrations/events/README.md#forward-core-audit-events) to HTTPS, Kafka, SQS, SNS, Pub/Sub, Splunk HEC and OpenSearch or Elasticsearch with persistent retries. |
 | [SFTP replication](features/sftp/README.md) | Export or restore OCI archives using native Jobservice profiles with pinned SSH host keys and digest verification. A [standalone exporter](integrations/sftp/README.md) is also available. |
-| [Model sync](features/model-sync/README.md) | Queue or schedule licensed, commit-pinned Hugging Face imports through Jobservice. A [standalone importer](integrations/model-sync/README.md) is also available. |
+| [Model sync](features/model-sync/README.md) | [Preview and approve](features/transfers/README.md) the source and destination before queuing or scheduling commit-pinned Hugging Face imports through Jobservice. A [standalone importer](integrations/model-sync/README.md) is also available. |
+| [Backup](integrations/availability/capture.md) | Coordinate writes, capture configuration, PostgreSQL and local registry files or a [versioned S3 export](integrations/availability/s3_export.md), then verify an isolated restore. |
 | [Regional availability](integrations/availability/README.md) | Rehearse HA failover, encrypted recovery and signed DNS changes. [Recover after losing a writer](integrations/availability/region-loss.md) with prior approval and independent evidence. |
-| [Guarded upgrades](integrations/upgrades/README.md) | Plan a signed image update for the HA Helm configuration. Require a recovery receipt and explicit approval. Adopt stock 2.16.0 or [migrate from five supported stock 2.15 releases](integrations/upgrades/migration.md) with cold recovery. |
+| [Guarded upgrades](integrations/upgrades/README.md) | Plan a signed image update for the HA Helm configuration. Require a recovery receipt and explicit approval. Adopt stock 2.16.0 or [migrate from five supported stock 2.15 releases](integrations/upgrades/migration.md) with optional standby reads during the write pause. |
+| [Performance rehearsals](integrations/regression/README.md) | Measure catalog growth, large image transfers and failover through a load balancer on disposable Linux guests. |
 
 These are independent implementations. Some functions run as companion
 services, client tools or deployment policies. No managed service or support
 agreement is included.
 
 ## Choose a rollout order
+
+Upgrade **all** Core replicas before enrolling proxy projects or enabling
+direct SAML. Older Core versions do not enforce the new proxy policy.
+Coordinate Portal and Core updates for [transfers](features/transfers/README.md).
+API clients now need the reviewed `profileFingerprint` when starting or
+scheduling a job. Refresh the preview after a configuration change.
 
 1. **Inspect first.** Enable reporting on a disposable registry with a scanner.
    Check a known finding and an unscanned image. The dashboard reads Harbor's

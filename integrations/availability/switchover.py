@@ -53,8 +53,13 @@ class Site(Harbor):
     def probe(self):
         with self.request(API + "/projects", probe=True) as response:
             errors = json.load(response)["errors"]
-            require(any("system is in read-only mode" in error["message"] for error in errors),
-                    "Write probe did not confirm the Harbor read-only guard")
+            # Pinned stock 2.15.0 through 2.15.2 use the older spelling.
+            # Other DENIED responses can indicate authorization failure.
+            require(isinstance(errors, list) and len(errors) == 1 and isinstance(errors[0], dict)
+                    and errors[0].get("code") == "DENIED" and errors[0].get("message") in (
+                        "The system is in read-only mode. Any modification is prohibited.",
+                        "The system is in read only mode. Any modification is prohibited.",
+                    ), "Write probe did not confirm the Harbor read-only guard")
 
     def rows(self, path):
         count = 0

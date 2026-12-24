@@ -12,6 +12,7 @@ const original = {
 };
 const team = {group_id:22, group_name:'qa-readers', group_type:3, role:'guest'};
 const managed = {...original, groups:[team], projects:[{...original.projects[0], allow_project_robots:true}]};
+const cache = {project_id:8, name:'upstream', quota_gib:10, proxy_registry_id:25};
 
 test('new organizations start at revision zero with numeric IDs and whole GiB values', () => {
     const draft = structuredClone(original);
@@ -125,6 +126,26 @@ test('omitted controls retain group grants and project-specific robot settings',
     }
 });
 
+test('proxy enrollment requires the native registry ID and keeps existing bindings immutable', () => {
+    const attached = {...original, projects:[...original.projects, cache]};
+    const draft = proxy_registry_id => ({...original, projects:[...original.projects, {...cache, proxy_registry_id}]});
+    assert.deepEqual(organizationDraft(draft('25'), original, true), attached);
+    assert.deepEqual(organizationDraft(draft(2147483647), original, true), draft(2147483647));
+    assert.equal(Object.hasOwn(organizationDraft(draft(''), original, true).projects[1], 'proxy_registry_id'), false);
+    for (const id of [0, -1, 2147483648, null, true, [25], ' 25', '1e2', '2.5', '025']) {
+        assert.throws(() => organizationDraft(draft(id), original, true), /registry ID/);
+    }
+    for (const admin of [true, false]) {
+        const changed = draft(42);
+        changed.projects[0] = {...original.projects[0], proxy_registry_id:55};
+        assert.deepEqual(organizationDraft(changed, attached, admin), attached);
+        assert.deepEqual(organizationDraft(draft(undefined), attached, admin), attached);
+    }
+    for (const id of [0, '25', -1, 2147483648, false, null, [25]]) {
+        assert.throws(() => organizationDraft(attached, draft(id), true), /Unsupported proxy registry/);
+    }
+});
+
 // Optional browser exercise with isolated Core responses and no registry traffic.
 async function harness(t) {
     const { chromium } = createRequire(import.meta.url)('playwright-core');
@@ -149,7 +170,7 @@ async function harness(t) {
         const root = document.getElementById('tab');
         document.querySelector('dialog').showModal();
         window.changes = [];
-        window.mount = (admin, writable, existing, status, localAdmin = admin, policy, principals) => {
+        window.mount = (admin, writable, existing, status, localAdmin = admin, policy, principals, proxies) => {
             window.dispose?.();
             const data = {...org, ...principals, policy};
             window.dispose = mountOrganizations(root, {
@@ -169,6 +190,7 @@ async function harness(t) {
                     if (status >= 400 && (options.body || status !== 409)) throw Object.assign(Error('Changed'), {status});
                     return {system_admin:admin, writable, policy_supported:policy !== undefined,
                         principals_supported:principals !== undefined,
+                        proxy_supported:proxies,
                         organizations:existing ? [data] : []};
                 },
             });
@@ -190,6 +212,7 @@ test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async 
     await page.getByLabel('Storage budget').fill('25');
     await click('Add project');
     assert.equal(await page.getByLabel('Allow project robots').count(), 0);
+    assert.equal(await page.getByLabel('Proxy registry ID').count(), 0);
     await page.getByLabel('Project name').fill('images');
     await page.getByLabel('Project ID').fill('7');
     await page.getByLabel('Quota (GiB)').fill('30');
@@ -306,6 +329,74 @@ test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async 
     await page.getByText(/Check the Portal and Core versions/).waitFor();
     assert.equal(await page.getByRole('form').count(), 0);
     assert.equal(await count(), 6);
+    assert.deepEqual(errors, []);
+});
+
+test('the proxy registry ID can only be entered when attaching a project in Chromium',
+    {skip:!process.env.CHROMIUM_PATH}, async t => {
+    const {page, click, fits, errors, count} = await harness(t);
+    const open = async (admin, writable, data, supported = true) => {
+        await page.evaluate(args => window.mount(...args),
+            [admin, writable, true, 200, admin, {require_cosign:true}, data, supported]);
+        await click('Open north');
+    };
+    const registry = page.getByLabel('Proxy registry ID');
+    const project = page.getByLabel('Project ID');
+    const saved = () => page.evaluate(() => window.changes.at(-1).body.organization);
+    const attached = {...original, projects:[cache]};
+    await open(true, true, original);
+    await click('Add project');
+    assert.equal(await registry.isDisabled(), true);
+    await page.getByLabel('Project name').fill('upstream');
+    await project.fill('8');
+    await registry.fill('25');
+    await project.fill('9');
+    assert.equal(await registry.inputValue(), '');
+    await project.fill('8');
+    await page.getByLabel('Quota (GiB)').last().fill('10');
+    await registry.fill('2147483648');
+    await click('Review changes');
+    await page.getByRole('alert').filter({hasText:/Proxy registry ID/}).waitFor();
+    assert.equal(await count(), 0);
+    await registry.fill('25');
+    await click('Add project');
+    await click('Remove project 3');
+    assert.equal(await registry.inputValue(), '25');
+    assert.equal(await fits(), true);
+    await click('Review changes');
+    await page.getByText(/upstream \(registry 25\).*filters stay locked.*Only cached images/).waitFor();
+    await click('Confirm');
+    assert.deepEqual((await saved()).projects, [...original.projects, cache]);
+
+    await open(true, true, attached);
+    await page.getByText('Proxy registry ID 25', {exact:true}).waitFor();
+    assert.equal(await registry.count(), 0);
+    await click('Remove project upstream');
+    await click('Add project');
+    await project.fill('8');
+    assert.equal(await registry.inputValue(), '25');
+    assert.equal(await registry.isDisabled(), true);
+    await project.fill('9');
+    assert.equal(await registry.isDisabled(), false);
+    assert.equal(await registry.inputValue(), '');
+
+    await open(false, true, attached);
+    await page.getByText('Proxy registry ID 25', {exact:true}).waitFor();
+    assert.equal(await registry.count(), 0);
+    await page.getByLabel('Quota (GiB)').fill('11');
+    await click('Review changes');
+    await click('Confirm');
+    assert.deepEqual((await saved()).projects, [{...cache, quota_gib:11}]);
+    await open(true, false, attached);
+    await page.getByText('Proxy registry ID 25', {exact:true}).waitFor();
+    assert.equal(await page.locator('form :is(input,select,button)').count(), 0);
+    await open(true, true, original, 'true');
+    await click('Add project');
+    assert.equal(await registry.count(), 0);
+    await open(true, true, {...original, projects:[{...cache, proxy_registry_id:0}]});
+    await page.getByText(/Unsupported proxy registry ID/).waitFor();
+    assert.equal(await page.getByRole('form').count(), 0);
+    assert.equal(await count(), 2);
     assert.deepEqual(errors, []);
 });
 

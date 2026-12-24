@@ -1,0 +1,51 @@
+diff --git a/src/server/middleware/repoproxy/proxy.go b/src/server/middleware/repoproxy/proxy.go
+--- a/src/server/middleware/repoproxy/proxy.go
++++ b/src/server/middleware/repoproxy/proxy.go
+@@ -31,6 +31,8 @@
+ 	"github.com/opencontainers/go-digest"
+ 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+ 
++	"github.com/goharbor/harbor/src/pkg/cporg"
++
+ 	"github.com/goharbor/harbor/src/common/security"
+ 	"github.com/goharbor/harbor/src/common/security/proxycachesecret"
+ 	"github.com/goharbor/harbor/src/controller/project"
+@@ -401,7 +403,7 @@
+ }
+ 
+ func canProxy(ctx context.Context, p *proModels.Project) bool {
+-	if p.RegistryID < 1 {
++	if p.RegistryID < 1 || cporg.LocalProxyOnly(p) {
+ 		return false
+ 	}
+ 	reg, err := registry.Ctl.Get(ctx, p.RegistryID)
+@@ -547,6 +549,11 @@
+ 			return
+ 		}
+ 
++		if cporg.LocalProxyOnly(p) {
++			next.ServeHTTP(w, r)
++			return
++		}
++
+ 		log.Debug("current project is a harbor proxy cache project, will proxy the referrer API to the upstream")
+ 		remote, err := proxy.NewRemoteHelper(r.Context(), p.RegistryID, proxy.WithSpeed(p.ProxyCacheSpeed()))
+ 		if err != nil {
+diff --git a/src/server/v2.0/handler/base.go b/src/server/v2.0/handler/base.go
+--- a/src/server/v2.0/handler/base.go
++++ b/src/server/v2.0/handler/base.go
+@@ -36,6 +36,7 @@
+ 	lib_http "github.com/goharbor/harbor/src/lib/http"
+ 	"github.com/goharbor/harbor/src/lib/log"
+ 	"github.com/goharbor/harbor/src/lib/q"
++	"github.com/goharbor/harbor/src/pkg/cporg"
+ )
+ 
+ var (
+@@ -245,5 +246,5 @@
+ 
+ // NewErrResponder returns responder for err
+ func NewErrResponder(err error) *ErrResponder {
+-	return &ErrResponder{err: err}
++	return &ErrResponder{err: cporg.NativeError(err)}
+ }

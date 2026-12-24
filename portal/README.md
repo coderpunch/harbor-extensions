@@ -14,6 +14,7 @@ Mount this individual file, leaving the scripts in the same directory intact.
 | Flag | Behavior |
 | --- | --- |
 | `branding` | Use the configured title and any published branding overrides. |
+| `saml` | Show **Sign in with SAML** above the local form when [Core SAML](../features/web-saml/README.md) is available over HTTPS. |
 | `bookmarks` | Show Registry tools in the signed-in header and allow local favorites. |
 | `organizations` | Show the organization directory, project policy, quotas and member roles to system administrators and authorized delegates. Requires `HARBOR_ORGANIZATIONS=true`. |
 | `packages` | Let signed-in users [inspect package details and setup instructions](packages.md) for eligible repositories they can read. |
@@ -25,6 +26,28 @@ Route `/cp/` to Portal and `/api/` to Core on the same host. Preserve Host
 and browser origin headers. Keep the page, module and JSON assets accessible
 through your proxy. Reload the page after changes. Disabling the UI does
 not change registry permissions or turn off Core features.
+
+## Add SAML to the sign-in page
+
+1. Complete [Core's SAML setup](../features/web-saml/README.md) for the HTTPS
+   registry origin. Use database authentication and keep local administrator
+   access available. Route `/c/` on the Portal host to the matching Core.
+2. Set `"saml": true` in the mounted `/cp/features.json` file. This switch
+   works independently of branding and administration. Keep identity
+   provider configuration and account mappings in Core.
+3. Visit `/account/sign-in` in a fresh browser session. Portal checks
+   `GET /c/saml/status` when the local form appears. Only a response with
+   `"enabled": true` adds the link. If the status check fails, the local
+   form remains available. Reload the page after correcting the configuration.
+4. Select **Sign in with SAML**. The browser navigates to `/c/login/saml`
+   on the same host. It leaves local credentials and URL parameters behind.
+   Sign in through the configured provider and check the account and its
+   project access on the Projects page.
+
+Harbor logout ends the Harbor session. The provider session can remain
+active. On a shared device, sign out of the provider as well. To hide the
+link, set the mounted flag to false and reload. Disable SAML in Core to
+stop new SAML logins.
 
 ## Manage registry features
 
@@ -40,7 +63,7 @@ HARBOR_PORTAL_DEFAULTS='{"branding":true,"bookmarks":true,"workloadIdentity":tru
 With administration enabled, Portal reads the three public preferences
 from `GET /api/cp/v1/portal` on page load. Core defaults each preference to
 false unless configured. The mounted flags serve as fallback if the API is
-unavailable. The deployment controls the administration, organizations, packages
+unavailable. The deployment controls the saml, administration, organizations, packages
 and reports flags. A published theme overrides individual fields of the mounted theme
 when branding is enabled. Keep secrets out of public theme values.
 
@@ -67,9 +90,11 @@ shows current settings and hides mutation controls.
   Removing all sources and saving disables lookup. Review the full list
   before confirming because a different rank can change the selected digest.
 * **Transfers** lists operator-provisioned SFTP export, SFTP import and
-  model sync profiles. Confirm the profile name and direction with the
-  operator before **Run now**. The worker reads credentials and destinations
-  from deployment settings. To schedule a daily transfer at 02:30 UTC enter
+  model sync profiles. Review the source, revision and destination before
+  **Run now**. Verify the SFTP endpoint separately with the operator. Core
+  rejects new submissions when the [reviewed profile](../features/transfers/README.md#api-approval)
+  has changed. Refresh and check the replacement before confirming again.
+  To schedule a daily transfer at 02:30 UTC enter
   `0 30 2 * * *` and choose **Save schedule**. The seconds field must be zero.
   **Stop schedule** removes the recurring schedule before you replace it.
   **Cancel job** requests cancellation of the latest pending or running
@@ -96,6 +121,21 @@ A delegated administrator can reallocate that budget and assign non-admin
 roles to approved accounts. Project membership and quota changes affect
 the native registry. Check access using newly issued credentials. A stale
 revision requires a reload and review of the new state.
+
+### Add a private proxy cache
+
+Wait until all Core replicas support proxy enrollment. In **Organizations**,
+a system administrator can choose **Add project** and enter the project's
+name, ID and quota. For a proxy cache, copy the existing `registry_id` from
+`GET /api/v2.0/projects/{project_id}` into **Proxy registry ID**. Leave that
+field empty for a hosted project. Core checks that the registry matches the
+project. Administrators and delegates can inspect a saved binding.
+
+Review who can pull from the upstream through the cache before granting
+access. Harbor locks the upstream URL and repository filters while the
+project belongs to the organization. If Cosign or severity checks apply,
+verify that the required images are already cached and pass those checks.
+Test access with an ordinary member after saving.
 
 ### Grant group access and allow project robots
 

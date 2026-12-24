@@ -12,6 +12,7 @@ from unittest.mock import patch
 import migrate as m
 import rollout as r
 import test_rollout as fixture
+import test_read_route
 
 
 class Cluster(fixture.Fake):
@@ -249,6 +250,80 @@ class Tests(fixture.Harness):
         self.assertEqual("", self.fake.owner)
         self.assertEqual(2, self.fences.call_count)
         self.assertEqual(6, sum(cmd[1] == "verify-attestation" for cmd in self.fake.commands))
+
+    def reader(self):
+        reads, delay = self.enterContext(test_read_route.setup())
+        self.args.read_route = self.root / "route.json"
+        self.args.read_source = reads.source.host
+        self.args.read_standby = reads.standby.host
+        self.args.read_drain_seconds = 35
+        self.args.read_access_reviewed = True
+        self.enterContext(patch.object(m.read_route, "connect", return_value=reads))
+        return reads, delay
+
+    def test_reader_sequence_and_fencing(self):
+        reads, delay = self.reader()
+        preview = self.invoke()
+        self.assertEqual("harbor-schema-upgrade-read-standby-v1", preview["plan"]["operation"])
+        self.assertFalse(self.fake.actions() or reads.route.moves or delay.called)
+        self.approve()
+        self.assertEqual(preview["approval"], self.args.apply)
+        revisions = []
+        reads.route.after_change = lambda: revisions.append(self.fake.rev)
+        result = self.invoke()
+        self.assertEqual(revisions, [7, 9])
+        self.assertEqual(result["readAliasTarget"], reads.source.host)
+        self.assertTrue(result["read_only"])
+        self.assertFalse(reads.source.writes or reads.standby.writes)
+        self.assertEqual(2, delay.call_count)
+        self.assertEqual([181, 181, 8, 181, 9, 190], self.fake.phases)
+        self.assertEqual("", self.fake.owner)
+
+    def test_reader_interruption_stays_fenced(self):
+        for error in ("schema-8", "lost", "failed-9", "schema-9"):
+            with self.subTest(error=error):
+                self.args.apply = None
+                reads, _ = self.reader()
+                self.approve()
+                self.fake.failure = error
+                with self.assertRaisesRegex(r.Refused, "No Helm rollback"):
+                    self.invoke()
+                self.assertEqual(reads.route.current(), reads.standby.host)
+                self.assertTrue(self.fake.owner)
+                self.assertFalse(reads.source.writes or reads.standby.writes)
+
+    def test_reader_approvals_and_drift(self):
+        reads, _ = self.reader()
+        self.approve()
+        with patch.object(self.args, "read_source", "other.example.org"), self.assertRaisesRegex(r.Refused, "matching"):
+            self.invoke()
+        with patch.object(self.args, "read_access_reviewed", False), self.assertRaisesRegex(r.Refused, "approvals"):
+            self.invoke()
+        reads.source.role = reads.standby.role = 2
+        with self.assertRaisesRegex(r.Refused, "approvals"):
+            self.invoke()
+        self.assertFalse(self.fake.owner or self.fake.actions() or reads.route.moves)
+        self.select("2.16.0")
+        with self.assertRaisesRegex(r.Refused, "schema migration"):
+            self.invoke()
+
+    def test_standby_drift_after_shutdown_blocks_schema_change(self):
+        reads, _ = self.reader()
+        self.approve()
+        original = self.fake.helm
+
+        def change_reader(sub, args):
+            result = original(sub, args)
+            if self.fake.rev == 8:
+                reads.standby.role = 1
+            return result
+
+        self.fake.helm = change_reader
+        with self.assertRaisesRegex(r.Refused, "Inventory or access"):
+            self.invoke()
+        self.assertEqual(reads.route.current(), reads.standby.host)
+        self.assertEqual(["upgrade"], self.fake.actions())
+        self.assertTrue(self.fake.owner)
 
     def test_fail_closed(self):
         self.approve()

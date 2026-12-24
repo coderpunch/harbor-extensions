@@ -68,6 +68,25 @@ function robotSetting(project, original) {
     return value;
 }
 
+function savedRegistry(project) {
+    const id = project.proxy_registry_id;
+    if (id !== undefined && (!Number.isInteger(id) || !inRange(id, maxID))) {
+        throw Error('Unsupported proxy registry ID. Check the Portal and Core versions before editing.');
+    }
+    return id;
+}
+
+// The upstream belongs to the native project. Only a new enrollment can
+// specify its ID, even when an administrator removes and re-adds a row.
+function proxyRegistry(project, original) {
+    const saved = original?.projects.find(p => p.project_id === Number(project.project_id));
+    if (saved) return savedRegistry(saved);
+    const id = project.proxy_registry_id;
+    if (id === '' || id === undefined) return undefined;
+    if (typeof id !== 'string' && typeof id !== 'number') throw Error('Invalid proxy registry ID.');
+    return positive(id, 'Proxy registry ID', maxID);
+}
+
 // A missing policy leaves the saved rules alone. An explicit empty object
 // releases every inherited rule. Never drop an unrecognized rule on save.
 function policyValues(value) {
@@ -113,6 +132,8 @@ export function organizationDraft(draft, original, systemAdmin) {
         };
         const robots = robotSetting(source, original);
         if (robots !== undefined) result.allow_project_robots = robots;
+        const registry = proxyRegistry(source, original);
+        if (registry !== undefined) result.proxy_registry_id = registry;
         return result;
     });
     unique(projects, 'project_id', 'name', 'project');
@@ -268,6 +289,22 @@ function robotField(parent, project, original, editable, idField) {
     parent.append(label);
 }
 
+function proxyField(row, project, original, idField) {
+    const control = input(row, 'Proxy registry ID', 'Hosted', 16);
+    control.inputMode = 'numeric';
+    function sync() {
+        const saved = original?.projects.find(p => p.project_id === Number(project.project_id));
+        control.disabled = !!saved || !inRange(project.project_id, maxID);
+        control.value = saved ? savedRegistry(saved) ?? '' : project.proxy_registry_id ?? '';
+    }
+    control.addEventListener('input', () => { project.proxy_registry_id = control.value; });
+    idField.addEventListener('input', () => {
+        delete project.proxy_registry_id;
+        sync();
+    });
+    sync();
+}
+
 function policyFields(form, draft, editable) {
     const card = el('div', '', 'cp-card cp-org-policy');
     card.setAttribute('role', 'group');
@@ -319,6 +356,7 @@ function editor(box, original, view, request, back, submit) {
     const systemAdmin = view.system_admin === true;
     const writable = view.writable === true;
     const principals = view.principals_supported === true;
+    const proxies = view.proxy_supported === true;
     const setup = writable && systemAdmin;
     const draft = original ? structuredClone(original) : {name:'', budget_gib:'', projects:[], members:[]};
     const added = new WeakSet();
@@ -414,10 +452,14 @@ function editor(box, original, view, request, back, submit) {
                 else if (added.has(entry)) {
                     field(row, nameLabel, entry, name);
                     idField = field(row, idLabel, entry, id, true);
+                    if (project && proxies) proxyField(row, entry, original, idField);
                 } else {
                     const label = el('div');
                     const provider = group ? providers.get(entry.group_type) + ' · ' : '';
                     label.append(el('strong', entry[name]), el('p', provider + 'ID ' + entry[id]));
+                    if (project && entry.proxy_registry_id) {
+                        label.append(el('p', 'Proxy registry ID ' + entry.proxy_registry_id));
+                    }
                     row.append(label);
                 }
                 if (group) roleField(row, entry, false, setup, 'Group role');
@@ -441,11 +483,11 @@ function editor(box, original, view, request, back, submit) {
         render();
     }
 
-    const eligibility = principals ?
-        'Use private projects owned by a system administrator, without a proxy cache. ' +
-        'Existing grants must match the assigned roles. Remove project robots before blocking them or releasing a project.' :
-        'Use the name and ID of a private project owned by a system administrator. ' +
-        'Only projects without other members, robots or a proxy cache qualify.';
+    const eligibility = 'Use private projects owned by a system administrator. ' +
+        (proxies ? 'For proxy caches, enter the existing upstream registry ID. Leave it blank for hosted projects. ' :
+            'Proxy caches are unavailable. ') +
+        (principals ? 'Existing grants must match the assigned roles. Remove project robots before blocking them or releasing a project.' :
+            'Only projects without other members or robots qualify.');
     roster('project', draft.projects, setup ? eligibility : 'The combined quotas must fit within the storage budget.',
         {name:'', project_id:'', quota_gib:''});
     roster('member', draft.members, (setup ? 'Enter the username and ID of an active, non-system account. ' : '') +
@@ -505,6 +547,16 @@ function editor(box, original, view, request, back, submit) {
             warning += ' Removing rules or releasing projects restores the affected project settings.';
         }
         if (setup && principals) warning += principalChanges(organization, original);
+        const caches = projects.filter(p => p.proxy_registry_id);
+        if (caches.length) {
+            if (setup && caches.some(p => !original?.projects.some(o => o.project_id === p.project_id))) {
+                warning += ' Proxy caches · ' + caches.map(p => p.name + ' (registry ' + p.proxy_registry_id + ')').join(', ') +
+                    '. The upstream URL and repository filters stay locked until each project is released.';
+            }
+            if (current.require_cosign || current.block_severity) {
+                warning += ' Only cached images that pass these requirements can be pulled through a proxy cache.';
+            }
+        }
         review(box, 'Save ' + name + '?',
             'Apply a ' + budget_gib + ' GiB budget across ' + count(projects, 'project') +
             ' for ' + count(members, 'member') + ' (' + count(admins, 'administrator') + ')' +
@@ -541,7 +593,10 @@ export function mountOrganizations(root, {request}) {
             try {
                 policyValues(original?.policy);
                 if (original?.groups !== undefined) groupValues(original.groups);
-                for (const project of original?.projects || []) robotSetting(project);
+                for (const project of original?.projects || []) {
+                    robotSetting(project);
+                    savedRegistry(project);
+                }
             } catch (error) { report(error.message, true); return; }
             body.replaceChildren();
             editor(body, original, view, request, () => {

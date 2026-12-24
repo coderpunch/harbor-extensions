@@ -35,8 +35,21 @@ func (repo repository) portalIndex(ctx context.Context, store nativeStore, path,
 	if !ok || route.index == nil {
 		return nil, errPortalSelector
 	}
+	raw, err := repo.portalCachedIndex(ctx, store, route.path, limit)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := route.index(raw)
+	if err != nil {
+		return nil, err
+	}
+	return idx.data, nil
+}
+
+// The caller validates the protocol-specific data before using it.
+func (repo repository) portalCachedIndex(ctx context.Context, store nativeStore, path string, limit int64) ([]byte, error) {
 	c := packageCache{repo: repo, store: store}
-	raw, age, err := c.previous(ctx, repo.indexCacheKey(route.path))
+	raw, age, err := c.previous(ctx, repo.indexCacheKey(path))
 	if err != nil {
 		return nil, err
 	}
@@ -46,17 +59,33 @@ func (repo repository) portalIndex(ctx context.Context, store nativeStore, path,
 	if int64(len(raw)) > limit {
 		return nil, errIntegrity
 	}
-	idx, err := route.index(raw)
-	if err != nil {
-		return nil, err
-	}
-	return idx.data, nil
+	return raw, nil
 }
 
 func (repo repository) loadPortalPackage(ctx context.Context, store nativeStore, pkg *portalPackage, version string) error {
 	versions := map[string]bool{}
 	name := pkg.Name
 	switch repo.Format {
+	case "nix":
+		key := name + ".narinfo"
+		var raw []byte
+		var err error
+		if repo.Upstream == nil {
+			raw, err = store.Load(ctx, treeKey("nix", key), 1<<20)
+		} else {
+			// Read the stored narinfo before the cache rewrites its URL.
+			raw, err = repo.portalCachedIndex(ctx, store, key, 1<<20)
+		}
+		if err != nil {
+			return err
+		}
+		record, err := parseNixRecord(name, raw)
+		if err != nil || len(record.storePath) > 4096 {
+			return errIntegrity
+		}
+		pkg.Nix = &portalNix{StorePath: record.storePath, NarHash: record.narHash, NarSize: record.narSize}
+		pkg.Versions = []portalVersion{}
+		return nil
 	case "cargo":
 		return repo.portalCargo(ctx, store, pkg, version)
 	case "npm":

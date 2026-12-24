@@ -119,7 +119,10 @@ def frontend(core_port, cert, key):
         def forward(self):
             upstream = http.client.HTTPConnection(IP, core_port, timeout=20)
             try:
-                headers = dict(self.headers)
+                # An OCI client can advertise several manifest types with repeated headers.
+                headers = {k: v for k, v in self.headers.items() if k.lower() != "accept"}
+                if accepted := self.headers.get_all("Accept"):
+                    headers["Accept"] = ", ".join(accepted)
                 headers["X-Forwarded-Proto"] = "https"
                 headers["X-Forwarded-For"] = IP
                 headers["Connection"] = "close"
@@ -198,7 +201,8 @@ def services(work, args, env, ca, key, *, core_overrides=None, core_started=None
             for name in ("REGISTRY_URL", "PORTAL_URL", "JOBSERVICE_URL", "TRIVY_ADAPTER_URL",
                          "REGISTRY_CONTROLLER_URL", "TOKEN_SERVICE_URL"):
                 core_env[name] = disabled
-            core_env.update(core_overrides or {})
+            # Some fixtures pin the exact, dynamically allocated public origin before Core starts.
+            core_env.update(core_overrides(origin) if callable(core_overrides) else (core_overrides or {}))
             with process("core", work, core_env, args.core) as core:
                 ready(core, local + "/api/v2.0/ping", True, "Harbor Core")
                 loopback_only(core.pid, "Harbor Core")
@@ -213,17 +217,24 @@ def services(work, args, env, ca, key, *, core_overrides=None, core_started=None
 
 
 @contextlib.contextmanager
-def keycloak(work, args, env, ca, key, origin):
+def keycloak(work, args, env, ca, key, origin, *, distinct_site=False):
     home = work / "keycloak"
     shutil.copytree(args.keycloak, home, ignore=shutil.ignore_patterns("data", "providers", "truststores"))
     (home / "providers").mkdir(exist_ok=True)
     local_file(home / "conf/keycloak.conf", "")
     realm = json.loads((ROOT / "brokers/harbor-realm.json").read_text())
     kc_port = port()
-    kc_url = f"https://{IP}:{kc_port}"
+    # Cross-site login tests need a different browser site, not just another port.
+    if distinct_site:
+        addresses = socket.getaddrinfo("localhost", kc_port, type=socket.SOCK_STREAM)
+        check(addresses and all(a[4][0] in {IP, "::1"} for a in addresses), "localhost is not loopback")
+    kc_url = f"https://{'localhost' if distinct_site else IP}:{kc_port}"
     issuer = kc_url + "/realms/harbor"
     client_secret, password, admin = random_value(), random_value(), random_value()
-    realm["clients"][0].update(enabled=True, secret=client_secret, redirectUris=[origin + "/c/oidc/callback"])
+    if origin is not None:
+        realm["clients"][0].update(enabled=True, secret=client_secret, redirectUris=[origin + "/c/oidc/callback"])
+    else:
+        realm["clients"] = []  # The direct SAML trial registers its own client later.
     realm["accessTokenLifespan"] = LIFETIME
     realm["users"] = [dict(username="trialreader", enabled=True, emailVerified=True,
                            firstName="Test", lastName="Reader", email="reader@example.invalid",

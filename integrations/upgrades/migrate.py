@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Plan an approved transition from stock Harbor to Coderpunch 2.16.0. No automatic rollback."""
+"""Plan an approved transition from stock Harbor to Coderpunch 2.16.0. No automatic Helm rollback."""
 import argparse
+from contextlib import nullcontext
 from copy import deepcopy
 import hashlib
 import json
@@ -14,9 +15,10 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rollout as r
+import read_route
 from schema_checks import query
 from stock import DEFAULT, SOURCES, SQL, TARGET
-from switchover import Refused, require
+from switchover import Refused, require, transition_lock
 
 IMAGE_LOCK = "fab2833a22f10954f3cdcc83a680ec947004ff81133bac4af4482c697f5dae77"
 VERSION = "app.kubernetes.io/version"
@@ -212,12 +214,30 @@ class Migration(r.Cluster):
 
 
 def execute(args, work):
+    # Offline by default. The optional reader plan also takes the regional
+    # transition lock for the whole apply, including the final DNS check.
+    with transition_lock(args.apply if args.read_route else None):
+        return migrate(args, work)
+
+
+def migrate(args, work):
     plan, verify, before, stopped, after = build(args, work)
+    reads = None
+    routing = (args.read_route, args.read_source, args.read_standby, args.read_drain_seconds)
+    if any(value is not None for value in routing) or args.read_access_reviewed or args.read_probe:
+        require(stopped and all(routing) and args.read_source == plan["site"]["host"],
+                "Read routing requires a stock schema migration and explicit matching site and route inputs")
+        reads = read_route.connect(args.read_source, args.read_standby, args.read_route,
+                                   args.read_drain_seconds, args.read_probe)
+        plan["operation"] = "harbor-schema-upgrade-read-standby-v1"
+        plan["readRoute"] = reads.review()
+        plan["onFailure"] += " Inspect authoritative DNS and keep the last verified reader available."
     approval = r.fingerprint(plan)
     if args.apply is None:
         return {"dry_run": True, "approval": approval, "plan": plan}
     require(args.apply == approval and args.kubeconfig and args.pg_passfile and args.migration_reviewed
-            and args.traffic_isolated, "Require the exact plan, database credentials and migration approvals")
+            and args.traffic_isolated and (reads is None or args.read_access_reviewed),
+            "Require the exact plan, database credentials and migration approvals")
     with r.private_file(args.pg_passfile) as src:
         with (work / "pgpass").open("xb") as dest:
             os.fchmod(dest.fileno(), 0o600)
@@ -237,24 +257,48 @@ def execute(args, work):
     except r.ERRORS:
         cluster.release()
         raise
+
+    def authorize_route(expected):
+        require(cluster.latest() == (expected, "deployed"), "Release changed before reader handoff")
+        r.fresh(plan["checkpoint"])
+
     try:
-        if stopped:
-            cluster.shutdown(stopped)
-            cluster.drained(before, stopped)
-            probe(args, work, plan["site"], original)
-            cluster.drained(before, stopped)
-            r.fresh(plan["checkpoint"])
-        cluster.upgrade(after)
-        cluster.healthy(site, revision, after, wait=True)
-        cluster.no_autoscaling(after.deployments)
-        probe(args, work, plan["site"], 190)
-        require(cluster.latest() == (revision, "deployed"), "Unexpected final revision")
+        if reads:
+            reads.depart(plan["readRoute"], lambda: authorize_route(args.revision))
+        watcher = reads.monitor(plan["readRoute"]) if reads else nullcontext()
+        with watcher as verify_reader:
+            if stopped:
+                if reads:
+                    # Content verification and drain can outlive the original checks.
+                    cluster.healthy(site, args.revision, before)
+                    cluster.no_autoscaling(before.deployments)
+                    probe(args, work, plan["site"], original)
+                    verify_reader()
+                    authorize_route(args.revision)
+                cluster.shutdown(stopped)
+                cluster.drained(before, stopped)
+                probe(args, work, plan["site"], original)
+                if reads:
+                    verify_reader()
+                cluster.drained(before, stopped)
+                r.fresh(plan["checkpoint"])
+            cluster.upgrade(after)
+            cluster.healthy(site, revision, after, wait=True)
+            cluster.no_autoscaling(after.deployments)
+            probe(args, work, plan["site"], 190)
+            require(cluster.latest() == (revision, "deployed"), "Unexpected final revision")
+        if reads:
+            reads.restore(plan["readRoute"], lambda: authorize_route(revision))
+            cluster.healthy(site, revision, after)
     except r.ERRORS as exc:
         detail = str(exc) if isinstance(exc, Refused) else "Could not verify cluster or database state"
         raise Refused(f"Migration interrupted. {detail}. Keep lock and fence. No Helm rollback") from None
     cluster.release()
-    return {"dry_run": False, "approval": approval, "tag": args.target_tag,
-            "revision": revision, "schema": 190, "read_only": True}
+    result = {"dry_run": False, "approval": approval, "tag": args.target_tag,
+              "revision": revision, "schema": 190, "read_only": True}
+    if reads:
+        result["readAliasTarget"] = plan["readRoute"]["source"]
+    return result
 
 
 def parse(argv=None):
@@ -273,6 +317,14 @@ def parse(argv=None):
     cli.add_argument("--migration-reviewed", action="store_true",
                      help="Confirm schema, storage, downtime, restored-data rehearsal and recovery review")
     cli.add_argument("--traffic-isolated", action="store_true", help="Confirm independent external write fence")
+    cli.add_argument("--read-route", type=Path,
+                     help="Enable signed read-only DNS moves. Preview also queries both sites and DNS")
+    cli.add_argument("--read-source", help="Explicit primary hostname for read routing")
+    cli.add_argument("--read-standby", help="Independent read-only Harbor site")
+    cli.add_argument("--read-drain-seconds", type=int, help="Reader drain delay, from DNS TTL to 3600")
+    cli.add_argument("--read-probe", type=Path, help="Optional private reader check JSON")
+    cli.add_argument("--read-access-reviewed", action="store_true",
+                     help="Confirm independent infrastructure, frozen writers and equivalent reader access")
     cli.add_argument("--apply", metavar="APPROVAL", help="Apply an exact previously reviewed plan")
     return cli.parse_args(argv)
 
@@ -283,4 +335,4 @@ if __name__ == "__main__":
             print(json.dumps(execute(parse(), Path(folder)), indent=2))
     except r.ERRORS as exc:
         sys.exit((str(exc) if isinstance(exc, Refused) else "Invalid input, connection or response")
-                 + ". Keep traffic isolated and inspect the release before proceeding.")
+                 + ". Keep writes isolated and inspect the release and any reader route before proceeding.")

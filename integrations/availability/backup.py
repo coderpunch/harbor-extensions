@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Back up a fenced Harbor and recover into a fresh, isolated database and directory."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import http.client
 import io
@@ -124,9 +125,9 @@ def inspect_dump(path):
     execute(["pg_restore", "-w", "--file=-", path], stdout=subprocess.DEVNULL)
 
 
-def snapshot(paths):
+def snapshot(paths, keys=("registry", "configuration")):
     result = {}
-    for key in ("registry", "configuration"):
+    for key in keys:
         root = paths[key]
         for directory, folders, files in os.walk(root, onerror=raise_error):
             for name in folders + files:
@@ -137,8 +138,8 @@ def snapshot(paths):
                 require(stat.S_ISREG(info.st_mode), "Special files and symbolic links are unsupported")
                 result[f"{key}/{path.relative_to(root)}"] = (
                     info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-    require(all(any(name.startswith(key + "/") for name in result) for key in ("registry", "configuration")),
-            "Expected files in both snapshot trees")
+    require(all(any(name.startswith(key + "/") for name in result) for key in keys),
+            "Expected files in snapshot trees")
     return result
 
 
@@ -147,6 +148,10 @@ def raise_error(error):
 
 
 def check_blobs(files, state):
+    for name, actual in files.items():
+        if name.startswith("registry/blobs/sha256/"):
+            require(name == f"registry/blobs/sha256/{actual[:2]}/{actual}/data",
+                    "Invalid SHA-256 blob path or digest")
     for digest in state["digests"]:
         require(re.fullmatch("sha256:" + HEX, digest), "Unsupported artifact digest")
         key = digest[7:]
@@ -159,10 +164,8 @@ def fence(site):
     confirm_fence(site)
 
 
-def create(config, paths, work):
+def capture_tar(config, paths, work):
     source = config["source"]
-    site = Site(source, os.environ["HARBOR_USER"], Path(os.environ["HARBOR_PASSWORD_FILE"]))
-    fence(site)
     created = int(time.time())
     db = Database(config)
     state = db.state()
@@ -188,6 +191,21 @@ def create(config, paths, work):
         item.size = len(content)
         tar.addfile(item, io.BytesIO(content))
     require(snapshot(paths) == before and state == db.state(), "Source changed during capture")
+    return archive, manifest
+
+
+def create(config, paths, work, *, site=None, barrier=None):
+    source = config["source"]
+    if site is None:
+        site = Site(source, os.environ["HARBOR_USER"], Path(os.environ["HARBOR_PASSWORD_FILE"]))
+    fence(site)
+    with barrier if barrier is not None else nullcontext():
+        archive, manifest = capture_tar(config, paths, work)
+    created = manifest["created"]
+    if barrier is not None:
+        # The automatic workflow checks the exact assembled tar before encryption.
+        with tarfile.open(archive, "r:") as tar:
+            require(unpack(tar, None) == manifest, "Staged capture validation failed")
     fence(site)
     with tempfile.NamedTemporaryFile(dir=paths["output"], prefix=".partial-") as staged:
         execute([*GPG, "--homedir", work, "--no-autostart", "--trust-model", "always", "--compress-algo",
@@ -223,6 +241,9 @@ def unpack(tar, destination):
                 continue
             require(name == DUMP or name.startswith(("registry/", "configuration/")),
                     "Unexpected archive member")
+            if destination is None:
+                files[name] = file_hash(stream)
+                continue
             path = destination / name
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as output:

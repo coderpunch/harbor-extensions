@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package cpreports presents read-only risk and scan coverage reports for Harbor administrators.
+//
+// A scan's High and Critical counters must each match the linked findings
+// for that scanner. For older scans without one or both counters, the
+// reported High or Critical severity still needs a matching finding.
+// Inconsistent scans appear as failed in coverage and contribute no findings
+// to JSON or CSV exports. Rescan affected images if another scan has changed
+// the severity of a shared vulnerability record.
 package cpreports
 
 import (

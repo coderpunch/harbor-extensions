@@ -12,6 +12,8 @@ JOBS = {
     "rehearse": "load or recovery drill",
     "lines": "release line selection",
     "scan": "daily image scan",
+    "Verify Harbor 2.16": "Harbor 2.16 release verification",
+    "Verify Harbor 2.15": "Harbor 2.15 release verification",
     "Integrations and release tooling": "integration tests",
     "version": "version selection",
     "Build and test server": "Core or Jobservice build",

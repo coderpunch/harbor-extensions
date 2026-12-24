@@ -3,8 +3,10 @@
 package cptransfer
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -57,7 +59,7 @@ func TestNativeTransferAPI(t *testing.T) {
 	t.Setenv("JOBSERVICE_URL", server.URL)
 	ctx := t.Context()
 	for _, cron := range []string{"", "0 30 2 * * *"} {
-		id, err := Submit(ctx, "demo", cron)
+		id, err := Submit(ctx, "demo", cron, modelHash)
 		require.NoError(t, err)
 		require.Equal(t, jobID, id)
 		req := <-c.requests
@@ -65,7 +67,7 @@ func TestNativeTransferAPI(t *testing.T) {
 		require.Empty(t, req.StatusHook)
 		require.Len(t, req.Parameters, 2)
 		require.Equal(t, "demo", req.Parameters["profile"])
-		require.Regexp(t, `^[a-f0-9]{64}$`, req.Parameters["fingerprint"])
+		require.Equal(t, modelHash, req.Parameters["fingerprint"])
 		require.Equal(t, cron, req.Metadata.Cron)
 		if cron == "" {
 			require.Equal(t, job.KindGeneric, req.Metadata.JobKind)
@@ -75,16 +77,19 @@ func TestNativeTransferAPI(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"* * * * * *", "0 * *", "0 0 0 30 2 *", "0 60 * * * *", "@daily"} {
-		_, err := Submit(ctx, "demo", bad)
+		_, err := Submit(ctx, "demo", bad, modelHash)
 		require.ErrorIs(t, err, errCron)
 	}
-	_, err := Submit(ctx, "missing", "")
-	require.ErrorIs(t, err, errChanged)
+	_, err := Submit(ctx, "missing", "", modelHash)
+	require.ErrorIs(t, err, ErrChanged)
 	require.Empty(t, c.requests)
 	configure(t, `{"profiles":[]}`)
 	got, err := Status(ctx, jobID)
 	require.NoError(t, err)
-	require.Equal(t, &JobStatus{JobID: jobID, Profile: "demo", Status: "Scheduled", Cron: "0 30 2 * * *"}, got)
+	require.False(t, got.Matches(Profile{Name: "demo", Fingerprint: modelHash}))
+	b, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"job_id":"`+jobID+`","profile":"demo","status":"Scheduled","cron":"0 30 2 * * *"}`, string(b))
 	for _, id := range []string{otherID, "../config", jobID + "/log", jobID + "?redirect=true"} {
 		require.ErrorIs(t, Stop(ctx, id), errUnknownJob)
 	}
@@ -94,6 +99,38 @@ func TestNativeTransferAPI(t *testing.T) {
 	t.Setenv("CORE_SECRET", "")
 	require.ErrorIs(t, Stop(ctx, jobID), errJobService)
 	require.Empty(t, c.stops)
+}
+
+func TestSubmitRequiresCurrentPreview(t *testing.T) {
+	configure(t, bundle)
+	ctx := t.Context()
+	review, err := List(ctx)
+	require.NoError(t, err)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	t.Setenv("CORE_SECRET", "fixture")
+	t.Setenv("JOBSERVICE_URL", server.URL)
+	for _, cron := range []string{"", "0 30 2 * * *"} {
+		configure(t, bundle)
+		for _, invalid := range []string{"", review[1].Fingerprint, strings.Repeat("a", 64)} {
+			_, err = Submit(ctx, "demo", cron, invalid)
+			require.ErrorIs(t, err, ErrChanged)
+		}
+		for _, replacement := range []string{
+			strings.Replace(bundle, "/models/demo", "/models/other", 1),
+			strings.Replace(bundle, "/missing/robot.json", "/other/robot.json", 1),
+			`{"profiles":[]}`,
+		} {
+			configure(t, replacement)
+			_, err = Submit(ctx, "demo", cron, review[0].Fingerprint)
+			require.ErrorIs(t, err, ErrChanged)
+		}
+	}
+	require.Zero(t, requests.Load())
 }
 
 func TestRejectJobserviceRedirect(t *testing.T) {
@@ -106,7 +143,7 @@ func TestRejectJobserviceRedirect(t *testing.T) {
 	configure(t, bundle)
 	t.Setenv("CORE_SECRET", "fixture")
 	t.Setenv("JOBSERVICE_URL", server.URL)
-	_, err := Submit(t.Context(), "archive", "")
+	_, err := Submit(t.Context(), "archive", "", archiveHash)
 	require.ErrorIs(t, err, errJobService)
 	require.Equal(t, int32(1), requests.Load())
 }

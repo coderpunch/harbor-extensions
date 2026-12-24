@@ -1,13 +1,16 @@
 """Exercise the unreachable-source state machine and refusal paths without a live site."""
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from recover_region import Endpoint, Policy, Refused, digest, main, prepare, recover
+from recover_region import (Endpoint, Policy, Refused, consume, digest, inspect_journal,
+                            main, marker_path, prepare, recover, resume)
+from switchover import transition_lock
 from test_failover import Primary
 from test_switchover import Fixture
 
@@ -40,6 +43,19 @@ class LostSource(unittest.TestCase):
 
     def run_cut(self):
         return recover(self.target, self.route, self.policy, **self.ticket)
+
+    def summary(self):
+        return inspect_journal(self.route, self.policy, **self.ticket)
+
+    def continue_cut(self, host):
+        return resume(self.target, self.route, self.policy, confirm=host, **self.ticket)
+
+    def interrupt_dns(self):
+        self.route.after_change = lambda: (_ for _ in ()).throw(TimeoutError())
+        with self.assertRaises(TimeoutError):
+            self.run_cut()
+        self.assertEqual(self.summary()["phase"], "dns-intent")
+        self.assertEqual(self.route.current(), self.target.host)
 
     def untouched(self):
         self.assertFalse(self.source.writes or self.target.writes or self.route.moves or self.marker.exists())
@@ -125,13 +141,223 @@ class LostSource(unittest.TestCase):
         self.untouched()
 
     def test_interrupted_dns_update_consumes_plan_without_opening(self):
-        self.route.after_change = lambda: (_ for _ in ()).throw(TimeoutError())
-        with self.assertRaises(TimeoutError):
-            self.run_cut()
+        self.interrupt_dns()
         self.assertTrue(self.marker.is_file())
         self.assertFalse(self.target.writes)
         with self.assertRaisesRegex(Refused, "spent"):
             self.run_cut()
+
+    def test_resume_before_dns_commit(self):
+        self.assertEqual(self.summary()["phase"], "unused")
+        with self.assertRaisesRegex(Refused, "Cannot resume"):
+            self.continue_cut(self.source.host)
+        self.untouched()
+        with patch.object(self.route, "replace", side_effect=TimeoutError()), self.assertRaises(TimeoutError):
+            self.run_cut()
+        self.assertEqual(self.summary()["phase"], "dns-intent")
+        with self.assertRaisesRegex(Refused, "Unexpected DNS"):
+            self.continue_cut(self.target.host)
+        self.assertFalse(self.target.writes or self.route.moves)
+        outcome = self.continue_cut(self.source.host)
+        self.assertTrue(outcome["changed"])
+        self.assertEqual(self.route.moves, [(self.source.host, self.target.host)])
+        self.assertEqual(self.target.writes, [False])
+        self.assertEqual(self.summary()["phase"], "verified")
+        with self.assertRaisesRegex(Refused, "Cannot resume"):
+            self.continue_cut(self.target.host)
+
+    def test_resume_lost_dns_reply_never_repeats_move(self):
+        self.interrupt_dns()
+        with self.assertRaisesRegex(Refused, "Unexpected DNS"):
+            self.continue_cut(self.source.host)
+        with self.assertRaisesRegex(Refused, "Confirm"):
+            self.continue_cut("other.example.org")
+        with patch.object(self.target, "verify_content", wraps=self.target.verify_content) as verify:
+            result = self.continue_cut(self.target.host)
+        verify.assert_called_once()
+        self.assertEqual(result["writer"], self.target.host)
+        self.assertEqual(result["incident"], self.records["fence"]["incident"])
+        self.assertEqual(self.route.moves, [(self.source.host, self.target.host)])
+        self.assertEqual(self.target.writes, [False])
+
+    def test_resume_requires_fresh_identical_checkpoint_and_plan(self):
+        self.interrupt_dns()
+        with patch.dict(self.plan, {"manifests": 0}), self.assertRaisesRegex(Refused, "approval"):
+            self.continue_cut(self.target.host)
+        with patch("recover_region.time.time", return_value=self.plan["until"]):
+            self.assertFalse(self.summary()["in_window"])
+            with self.assertRaisesRegex(Refused, "expired"):
+                self.continue_cut(self.target.host)
+        for key, value in (("incident", "f" * 64), ("state", "f" * 64), ("watermark", 12)):
+            with patch.dict(self.records["fence"], {key: value}), patch.dict(self.records["replica"], {key: value}), \
+                    self.assertRaisesRegex(Refused, "checkpoint"):
+                self.continue_cut(self.target.host)
+        for witness in self.records:
+            with patch.dict(self.records, {witness: None}), self.assertRaisesRegex(Refused, "checkpoint"):
+                self.continue_cut(self.target.host)
+        with patch("recover_region.time.time", return_value=self.plan["created"] + 31), \
+                self.assertRaisesRegex(Refused, "Stale"):
+            self.continue_cut(self.target.host)
+        self.assertFalse(self.target.writes)
+
+    def test_resume_rechecks_fence_bytes_and_inventory(self):
+        self.interrupt_dns()
+        for key, value in (("admin", False), ("frozen", False), ("broken_probe", True), ("active", True)):
+            with patch.object(self.target, key, value), self.assertRaises(Refused):
+                self.continue_cut(self.target.host)
+        with patch.dict(self.target.blobs, {next(iter(self.target.blobs)): b"bad"}), self.assertRaises(Refused):
+            self.continue_cut(self.target.host)
+        self.target.mutate = True
+        with self.assertRaisesRegex(Refused, "inventory changed"):
+            self.continue_cut(self.target.host)
+        self.assertFalse(self.target.writes)
+        self.assertEqual(len(self.route.moves), 1)
+
+    def test_routed_phase_cannot_return_to_old_writer(self):
+        self.probe.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.run_cut()
+        self.assertEqual(self.summary()["phase"], "routed")
+        self.probe.side_effect = None
+        with patch.object(self.route, "target", self.source.host):
+            with self.assertRaisesRegex(Refused, "reverted"):
+                self.continue_cut(self.source.host)
+            with self.assertRaisesRegex(Refused, "Unexpected DNS"):
+                self.continue_cut(self.target.host)
+        self.assertFalse(self.target.writes)
+        self.continue_cut(self.target.host)
+        self.assertEqual(len(self.route.moves), 1)
+        self.assertEqual(self.target.writes, [False])
+
+    def test_irreversible_writer_intent_precedes_first_write(self):
+        def crash(path, record):
+            consume(path, record)
+            if record["phase"] == "writer-intent":
+                raise KeyboardInterrupt()
+
+        with patch("recover_region.consume", side_effect=crash), self.assertRaises(KeyboardInterrupt):
+            self.run_cut()
+        self.assertEqual(self.summary()["phase"], "writer-intent")
+        with self.assertRaisesRegex(Refused, "Cannot resume"):
+            self.continue_cut(self.target.host)
+        self.assertFalse(self.target.writes)
+
+    def test_storage_failure_blocks_writer_and_resume(self):
+        def disk_failure(path, record):
+            if record["phase"] == "writer-intent":
+                with patch("recover_region.os.fsync", side_effect=OSError()):
+                    consume(path, record)
+            else:
+                consume(path, record)
+
+        with patch("recover_region.consume", side_effect=disk_failure), self.assertRaises(OSError):
+            self.run_cut()
+        with self.assertRaisesRegex(Refused, "Cannot resume"):
+            self.continue_cut(self.target.host)
+        self.assertFalse(self.target.writes)
+
+    def test_writer_intent_readback_precedes_writer_request(self):
+        def torn_marker(path, record):
+            consume(path, record)
+            if record["phase"] == "writer-intent":
+                path.write_bytes(b"{")
+
+        with patch("recover_region.consume", side_effect=torn_marker), self.assertRaisesRegex(Refused, "Malformed"):
+            self.run_cut()
+        with self.assertRaisesRegex(Refused, "Malformed"):
+            self.continue_cut(self.target.host)
+        self.assertFalse(self.target.writes)
+
+    def test_resync_before_resume_and_check_after_approval(self):
+        self.interrupt_dns()
+        with patch("recover_region.sync_directory", side_effect=OSError()), self.assertRaises(OSError):
+            self.continue_cut(self.target.host)
+        self.assertEqual(self.summary()["phase"], "dns-intent")
+        with patch.object(self.route, "current", side_effect=[self.target.host, self.source.host]), \
+                self.assertRaisesRegex(Refused, "Unexpected authoritative DNS"):
+            self.continue_cut(self.target.host)
+        self.assertFalse(self.target.writes)
+
+    def test_failed_final_marker_refences_and_blocks_resume(self):
+        def disk_failure(path, record):
+            if record["phase"] == "verified":
+                raise OSError()
+            consume(path, record)
+
+        with patch("recover_region.consume", side_effect=disk_failure), self.assertRaisesRegex(Refused, "Re-fenced"):
+            self.run_cut()
+        self.assertEqual(self.summary()["phase"], "writer-intent")
+        with self.assertRaisesRegex(Refused, "Cannot resume"):
+            self.continue_cut(self.target.host)
+        self.assertEqual(self.target.writes, [False, True])
+
+    def test_refuse_legacy_malformed_or_unsafe_journal(self):
+        self.interrupt_dns()
+        data = self.marker.read_bytes()
+        legacy = json.loads(data)
+        del legacy["phase"], legacy["checksum"]
+        changed = json.loads(data)
+        changed["checkpoint"]["watermark"] += 1
+        for raw in (b"", b"null", b"{", b"x" * 16385, json.dumps(legacy).encode(),
+                    json.dumps(changed).encode(), b'{"phase":"dns-intent",' + data[1:]):
+            self.marker.write_bytes(raw)
+            with self.assertRaises(Refused):
+                self.continue_cut(self.target.host)
+        self.marker.write_bytes(data)
+        self.marker.chmod(0o640)
+        with self.assertRaises(Refused):
+            self.continue_cut(self.target.host)
+        self.marker.chmod(0o600)
+        other = self.root / "other"
+        os.link(self.marker, other)
+        with self.assertRaises(Refused):
+            self.continue_cut(self.target.host)
+        self.marker.unlink()
+        self.marker.symlink_to(other)
+        with self.assertRaises(Refused):
+            self.continue_cut(self.target.host)
+        self.marker.unlink()
+        os.mkfifo(self.marker)
+        with self.assertRaises(Refused):
+            self.continue_cut(self.target.host)
+        self.marker.unlink()
+        self.marker.mkdir()
+        with self.assertRaises(Refused):
+            self.continue_cut(self.target.host)
+        self.assertFalse(self.target.writes)
+
+    def test_refuse_journal_gap_after_writer_intent(self):
+        self.run_cut()
+        self.target.frozen = True
+        marker_path(self.policy, self.approval, "writer-intent").unlink()
+        with self.assertRaisesRegex(Refused, "Incomplete"):
+            self.continue_cut(self.target.host)
+        self.assertEqual(self.target.writes, [False])
+
+    def test_cli_inspection_is_local_and_resume_uses_only_standby(self):
+        self.interrupt_dns()
+        file = self.root / "reviewed.json"
+        file.write_text(json.dumps(self.ticket))
+        command = ["recover_region.py", "--route", "route", "--policy", "policy"]
+        with patch("recover_region.Route.load", return_value=self.route), \
+                patch.object(Policy, "load", return_value=self.policy), patch("builtins.print") as output, \
+                patch("recover_region.connection", return_value=self.target) as auth:
+            with patch("sys.argv", command + ["status", "--plan", str(file)]), \
+                    patch.object(self.route, "current", side_effect=AssertionError()), \
+                    patch("recover_region.evidence", side_effect=AssertionError()):
+                main()
+            self.assertEqual(json.loads(output.call_args.args[0])["phase"], "dns-intent")
+            auth.assert_not_called()
+            argv = command + ["resume", "--plan", str(file), "--apply", self.approval,
+                              "--confirm", self.target.host]
+            with patch("sys.argv", argv):
+                with transition_lock(self.approval), self.assertRaisesRegex(Refused, "Another transition"):
+                    main()
+                self.assertFalse(self.target.writes)
+                auth.reset_mock()
+                main()
+            auth.assert_called_once_with("TARGET", self.target.host)
+        self.assertEqual(self.target.writes, [False])
 
     def test_evidence_removed_after_dns(self):
         self.route.after_change = lambda: self.records.update(replica=None)
@@ -152,6 +378,8 @@ class LostSource(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "Re-fenced"):
             self.run_cut()
         self.assertEqual(self.target.writes, [False, True])
+        with self.assertRaisesRegex(Refused, "Cannot resume"):
+            self.continue_cut(self.target.host)
 
     def test_evidence_lost_after_writer_opens(self):
         def withdraw(*args, **kwargs):

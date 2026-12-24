@@ -6,6 +6,10 @@ API. This adapter only reads observations. It cannot fence a site, establish
 replication progress, generate a decision from a failed health probe or grant
 a recovery approval.
 
+The [Linux appliance controllers](region-controller.md) implement this
+file protocol for one specific single-disk layout. Use separate hosts and
+observation directories for their fencing and replication processes.
+
 ## Trust and installation
 
 Run the two instances in separate failure and administrative domains. Keep
