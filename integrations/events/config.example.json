@@ -1,0 +1,47 @@
+{
+  "queue_mib": 256,
+  "destinations": [
+    {
+      "name": "signed-hook",
+      "kind": "webhook",
+      "types": ["PUSH_ARTIFACT", "DELETE_ARTIFACT"],
+      "projects": ["library"],
+      "repositories": ["library/worker"],
+      "url": "https://automation.example.org/harbor",
+      "header_env": {"Authorization": "OUTBOUND_AUTHORIZATION"},
+      "hmac_env": "SIGNING_KEY"
+    },
+    {
+      "name": "security",
+      "kind": "splunk",
+      "url": "https://splunk.example.org:8088/services/collector/event",
+      "header_env": {"Authorization": "HEC_AUTHORIZATION"}
+    },
+    {
+      "name": "search",
+      "kind": "opensearch",
+      "url": "https://search.example.org",
+      "index": "harbor-events",
+      "artifact_index": "harbor-artifacts",
+      "header_env": {"Authorization": "SEARCH_AUTHORIZATION"}
+    },
+    {
+      "name": "stream",
+      "kind": "kafka",
+      "kafka_brokers": ["broker.example.org:9093"],
+      "kafka_topic": "harbor.events",
+      "kafka_username_env": "KAFKA_USER",
+      "kafka_password_env": "KAFKA_PASSWORD"
+    },
+    {
+      "name": "queue",
+      "kind": "sqs",
+      "sqs_queue_url": "https://sqs.us-east-1.amazonaws.com/123456789012/harbor"
+    },
+    {
+      "name": "topic",
+      "kind": "pubsub",
+      "pubsub_topic": "projects/my-project/topics/harbor-events"
+    }
+  ]
+}

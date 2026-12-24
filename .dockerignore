@@ -12,3 +12,9 @@ features/*/*
 scripts/*
 !scripts/prepare.sh
 !scripts/build.sh
+!portal/
+portal/*
+!portal/Dockerfile
+!portal/assets/
+!portal/assets/**
+!scripts/version.sh

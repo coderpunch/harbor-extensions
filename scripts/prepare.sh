@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Run from the clean builder working directory, with the overlay still absent.
 set -euo pipefail
-version=$(sed -nE 's|^FROM goharbor/harbor-core:(v[0-9]+\.[0-9]+\.[0-9]+)@sha256:[0-9a-f]{64}$|\1|p' Dockerfile)
-[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+version=$(scripts/version.sh)
 # Renovate updates the source ref and the runtime image together.
 source_version=v2.16.0
 commit=e69b1bfab9c945cdbddf74d04d19200011108af0

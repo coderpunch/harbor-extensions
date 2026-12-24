@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,8 @@ import (
 	"github.com/goharbor/harbor/src/common"
 	cm "github.com/goharbor/harbor/src/common/models"
 	"github.com/goharbor/harbor/src/common/rbac"
+	ctxsecurity "github.com/goharbor/harbor/src/common/security"
+	"github.com/goharbor/harbor/src/common/security/local"
 	"github.com/goharbor/harbor/src/controller/project"
 	"github.com/goharbor/harbor/src/controller/robot"
 	"github.com/goharbor/harbor/src/core/service/token"
@@ -31,10 +34,14 @@ import (
 	_ "github.com/goharbor/harbor/src/pkg/config/inmemory"
 	"github.com/goharbor/harbor/src/pkg/permission/types"
 	"github.com/goharbor/harbor/src/pkg/project/models"
+	robotmanager "github.com/goharbor/harbor/src/pkg/robot"
 	"github.com/goharbor/harbor/src/pkg/robot/model"
+	"github.com/goharbor/harbor/src/pkg/workloadidentity"
 	"github.com/goharbor/harbor/src/server/middleware/security"
+	v2handler "github.com/goharbor/harbor/src/server/v2.0/handler"
 	mockproject "github.com/goharbor/harbor/src/testing/controller/project"
 	mockrobot "github.com/goharbor/harbor/src/testing/controller/robot"
+	testmgr "github.com/goharbor/harbor/src/testing/pkg/robot"
 )
 
 const fixtures = "../../core/service/token/test/"
@@ -58,10 +65,10 @@ func TestWorkloadExchange(t *testing.T) {
 	defer server.Close()
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	require.NoError(t, os.WriteFile(dir+"/ca.crt", ca, 0600))
-	cfg := fmt.Sprintf(`{"bindings":[{
+	cfg := fmt.Sprintf(`{"secretless_prefix":"federated-","bindings":[{
    "username":"wi-reader","issuer":"https://issuer.example","jwks_url":"%s/keys",
    "subject":"system:serviceaccount:build:reader","audience":"harbor",
-   "robot_id":12,"robot_name":"robot$demo+reader"
+   "robot_id":12,"robot_name":"robot$demo+reader","federated_only":true
  }]}`, server.URL)
 	require.NoError(t, os.WriteFile(dir+"/config", []byte(cfg), 0600))
 	for _, aud := range []string{"harbor", "other"} {
@@ -87,6 +94,23 @@ func TestWorkloadExchange(t *testing.T) {
 func checkExchange(t *testing.T, dir string) {
 	config.InitWithSettings(map[string]any{common.AUTHMode: common.DBAuth, common.TokenExpiration: 30})
 	token.InitCreators()
+	t.Run("admin policy", checkIdentityAdmin)
+	t.Run("create without credential", func(t *testing.T) {
+		original := robotmanager.Mgr
+		t.Cleanup(func() { robotmanager.Mgr = original })
+		mgr := testmgr.NewManager(t)
+		robotmanager.Mgr = mgr
+		mgr.On("Create", mock.Anything, mock.MatchedBy(func(r *model.Robot) bool {
+			return r.Name == "demo+federated-agent" && r.Secret == workloadidentity.NoSecret && r.Salt == ""
+		})).Return(int64(27), nil).Once()
+		id, pwd, err := robot.NewController().Create(t.Context(), &robot.Robot{
+			Robot:       model.Robot{Name: "federated-agent", Visible: true, ProjectID: 1, Duration: -1},
+			ProjectName: "demo", Level: robot.LEVELPROJECT,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(27), id)
+		require.Empty(t, pwd)
+	})
 	projects := mockproject.NewController(t)
 	project.Ctl = projects
 	for i, name := range []string{"demo", "other"} {
@@ -97,7 +121,7 @@ func checkExchange(t *testing.T, dir string) {
 	robots := mockrobot.NewController(t)
 	robot.Ctl = robots
 	reader := &robot.Robot{
-		Robot:    model.Robot{ID: 12, Name: "robot$demo+reader", ProjectID: 1, ExpiresAt: -1},
+		Robot:    model.Robot{ID: 12, Name: "robot$demo+reader", ProjectID: 1, ExpiresAt: -1, Visible: true},
 		Editable: true, Level: robot.LEVELPROJECT,
 		Permissions: []*robot.Permission{{
 			Scope: "/project/1", Kind: "project", Namespace: "demo",
@@ -105,6 +129,15 @@ func checkExchange(t *testing.T, dir string) {
 		}},
 	}
 	robots.On("Get", mock.Anything, reader.ID, &robot.Option{WithPermission: true}).Return(reader, nil)
+	t.Run("deny mapped robot secret refresh", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v2.0/robots/12", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		sc := local.NewSecurityContext(&cm.User{SysAdminFlag: true})
+		rr := httptest.NewRecorder()
+		v2handler.New().ServeHTTP(rr, req.WithContext(ctxsecurity.NewContext(req.Context(), sc)))
+		require.Equal(t, http.StatusForbidden, rr.Code)
+		require.Contains(t, rr.Body.String(), "static credentials are disabled")
+	})
 	crt, err := os.ReadFile(fixtures + "root.crt")
 	require.NoError(t, err)
 	key, err := jwt.ParseRSAPublicKeyFromPEM(crt)
@@ -112,6 +145,14 @@ func checkExchange(t *testing.T, dir string) {
 	routes := web.NewControllerRegister()
 	routes.Add("/service/token", &token.Handler{})
 	handler := security.Middleware()(routes)
+	t.Run("mapped static secret rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/service/token?service=harbor-registry", nil)
+		req.SetBasicAuth(reader.Name, "any-static-secret")
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		require.Equal(t, http.StatusUnauthorized, rr.Code)
+		require.Empty(t, req.Header.Get("Authorization"))
+	})
 	for _, tc := range []struct {
 		name, audience, repo string
 		disabled             bool
@@ -153,4 +194,33 @@ func checkExchange(t *testing.T, dir string) {
 			require.Equal(t, tc.actions, claims.Access[0].Actions)
 		})
 	}
+}
+
+func checkIdentityAdmin(t *testing.T) {
+	const path = "/api/cp/v1/identity"
+	request := func(admin bool, method, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(ctxsecurity.NewContext(req.Context(), local.NewSecurityContext(&cm.User{SysAdminFlag: admin})))
+		w := httptest.NewRecorder()
+		security.WorkloadIdentityAdmin(w, req)
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		return w
+	}
+	require.Equal(t, 403, request(false, "GET", "").Code)
+	require.Equal(t, 403, request(false, "POST", `{"username":"wi-reader"}`).Code)
+	view := request(true, "GET", "")
+	require.Equal(t, 200, view.Code)
+	require.Contains(t, view.Body.String(), `"secretless_prefix":"federated-"`)
+	require.Contains(t, view.Body.String(), `"federated_only":true`)
+	require.Equal(t, 405, request(true, "PUT", "").Code)
+	require.Equal(t, 400, request(true, "POST", `{"username":"wi-reader","config":{}}`).Code)
+	require.Equal(t, 400, request(true, "POST", `{"url":"https://other.example/"}`).Code)
+	require.Equal(t, 400, request(true, "POST", `{"config":{"bindings":[]}}`).Code)
+	proposed := request(true, "POST", `{"config":{"secretless_prefix":"custom-","bindings":[]}}`)
+	require.Equal(t, 200, proposed.Code)
+	require.Equal(t, view.Body.String(), request(true, "GET", "").Body.String())
+	checked := request(true, "POST", `{"username":"wi-reader"}`)
+	require.Equal(t, 200, checked.Code)
+	require.JSONEq(t, `{"valid":true,"usable_keys":1}`, checked.Body.String())
 }

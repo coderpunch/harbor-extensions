@@ -38,11 +38,13 @@
     {
       "matchPackageNames": [
         "goharbor/harbor",
-        "goharbor/harbor-core"
+        "goharbor/harbor-core",
+        "goharbor/harbor-portal",
+        "goharbor/harbor-jobservice"
       ],
       "allowedVersions": "/^v[0-9]+\\.[0-9]+\\.[0-9]+$/",
       "prBodyNotes": [
-        "Verify the upstream tag, source commit and runtime digest together. Review the affected feature patches and tests before merging."
+        "Review upstream release, source SHA and all three runtime image digests together. Recheck feature patches and integrations."
       ],
       "groupName": "Harbor upstream",
       "groupSlug": "harbor-upstream",

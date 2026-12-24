@@ -1,0 +1,138 @@
+diff --git a/src/controller/artifact/controller.go b/src/controller/artifact/controller.go
+index 91ae194..15e9c47 100644
+--- a/src/controller/artifact/controller.go
++++ b/src/controller/artifact/controller.go
+@@ -355,7 +355,10 @@ func (c *controller) Delete(ctx context.Context, id int64) error {
+ // the error handling logic for the root parent artifact and others is different
+ // "isAccessory" is used to specify whether the artifact is an accessory.
+ func (c *controller) deleteDeeply(ctx context.Context, id int64, isRoot, isAccessory bool) error {
+-	art, err := c.Get(ctx, id, &Option{WithTag: true, WithAccessory: true, WithLabel: true})
++	// Coderpunch: list tags explicitly on delete so lookup errors cannot be
++	// swallowed by the best-effort response assembly used by the API.
++	strictTags := tag.ConditionalImmutabilityEnabled()
++	art, err := c.Get(ctx, id, &Option{WithTag: !strictTags, WithAccessory: true, WithLabel: true})
+ 	if err != nil {
+ 		// return nil if the nonexistent artifact isn't the root parent
+ 		if !isRoot && errors.IsErr(err, errors.NotFoundCode) {
+@@ -364,6 +367,12 @@ func (c *controller) deleteDeeply(ctx context.Context, id int64, isRoot, isAcces
+ 		return err
+ 	}
+ 
++	if strictTags {
++		art.Tags, err = c.tagCtl.List(ctx, q.New(q.KeyWords{"artifact_id": id}), nil)
++		if err != nil {
++			return err
++		}
++	}
+ 	// the child artifact is referenced by some tags, skip
+ 	if !isRoot && len(art.Tags) > 0 {
+ 		return nil
+diff --git a/src/controller/tag/controller.go b/src/controller/tag/controller.go
+index 44b74bd..2d97e63 100644
+--- a/src/controller/tag/controller.go
++++ b/src/controller/tag/controller.go
+@@ -200,11 +200,20 @@ func isValidTag(name string) bool {
+ 
+ // Update ...
+ func (c *controller) Update(ctx context.Context, tag *Tag, props ...string) (err error) {
++	// Coderpunch: pull tracking must keep running on protected tags.
++	if ConditionalImmutabilityEnabled() && !(len(props) == 1 && props[0] == "PullTime") {
++		return c.guardedTagWrite(ctx, tag.ID, func(ctx context.Context, _ *Tag) error {
++			return c.tagMgr.Update(ctx, &tag.Tag, props...)
++		})
++	}
+ 	return c.tagMgr.Update(ctx, &tag.Tag, props...)
+ }
+ 
+ // Delete needs to check the signature and immutable status
+ func (c *controller) Delete(ctx context.Context, id int64) (err error) {
++	if ConditionalImmutabilityEnabled() {
++		return c.guardedTagWrite(ctx, id, c.removeTag)
++	}
+ 	option := &Option{
+ 		WithImmutableStatus: true,
+ 	}
+@@ -216,7 +225,11 @@ func (c *controller) Delete(ctx context.Context, id int64) (err error) {
+ 		return errors.New(nil).WithCode(errors.PreconditionCode).
+ 			WithMessagef("the tag %s configured as immutable, cannot be deleted", tag.Name)
+ 	}
+-	if err := c.tagMgr.Delete(ctx, id); err != nil {
++	return c.removeTag(ctx, tag)
++}
++
++func (c *controller) removeTag(ctx context.Context, tag *Tag) error {
++	if err := c.tagMgr.Delete(ctx, tag.ID); err != nil {
+ 		return err
+ 	}
+ 	c.touchRepo(ctx, tag.RepositoryID)
+@@ -249,8 +262,13 @@ func (c *controller) assembleTag(ctx context.Context, tag *model_tag.Tag, option
+ }
+ 
+ func (c *controller) populateImmutableStatus(ctx context.Context, tag *Tag) {
++	// Keep the tag protected if an artifact, rule or rank lookup fails.
++	tag.Immutable = ConditionalImmutabilityEnabled()
+ 	artifact, err := c.artMgr.Get(ctx, tag.ArtifactID)
+-	if err != nil {
++	if err != nil || artifact == nil {
++		return
++	}
++	if ConditionalImmutabilityEnabled() && (artifact.RepositoryName == "" || artifact.RepositoryID != tag.RepositoryID || tag.RepositoryID <= 0) {
+ 		return
+ 	}
+ 	_, repoName := utils.ParseRepository(artifact.RepositoryName)
+@@ -262,5 +280,5 @@ func (c *controller) populateImmutableStatus(ctx context.Context, tag *Tag) {
+ 	if err != nil {
+ 		return
+ 	}
+-	tag.Immutable = matched
++	tag.Immutable = matched || (ConditionalImmutabilityEnabled() && c.conditionallyImmutable(ctx, artifact.RepositoryName, tag, time.Now()))
+ }
+diff --git a/src/pkg/immutable/match/rule/match.go b/src/pkg/immutable/match/rule/match.go
+index 376e07e..fa9ca3b 100644
+--- a/src/pkg/immutable/match/rule/match.go
++++ b/src/pkg/immutable/match/rule/match.go
+@@ -32,7 +32,8 @@ type Matcher struct {
+ }
+ 
+ // Match ...
+-func (rm *Matcher) Match(ctx context.Context, pid int64, c iselector.Candidate) (bool, error) {
++// Coderpunch: keep the loaded rules local to each call on the shared matcher.
++func (rm Matcher) Match(ctx context.Context, pid int64, c iselector.Candidate) (bool, error) {
+ 	if err := rm.getImmutableRules(ctx, pid); err != nil {
+ 		return false, err
+ 	}
+diff --git a/src/server/middleware/immutable/pushmf.go b/src/server/middleware/immutable/pushmf.go
+index d6453a8..c579d8c 100644
+--- a/src/server/middleware/immutable/pushmf.go
++++ b/src/server/middleware/immutable/pushmf.go
+@@ -62,17 +62,26 @@ func handlePush(req *http.Request) error {
+ 		TagOption: &tag.Option{WithImmutableStatus: true},
+ 	})
+ 	if err != nil {
++		// Coderpunch: only a missing tag can be treated as a first push.
++		if art.Tag != "" && tag.ConditionalImmutabilityEnabled() && !errors.IsNotFoundErr(err) {
++			return err
++		}
+ 		log.Debugf("failed to list artifact, %v", err.Error())
+ 		return nil
+ 	}
+ 
+ 	_, repoName := common_util.ParseRepository(art.Repository)
+-	for _, tag := range af.Tags {
++	for _, existing := range af.Tags {
+ 		// push a existing immutable tag, reject th e request
+-		if tag.Name == art.Tag && tag.Immutable {
+-			return NewErrImmutable(repoName, art.Tag)
++		if existing.Name == art.Tag {
++			if existing.Immutable {
++				return NewErrImmutable(repoName, art.Tag)
++			}
++			return nil
+ 		}
+ 	}
+-
++	if art.Tag != "" && tag.ConditionalImmutabilityEnabled() {
++		return errors.New("cannot verify the existing tag")
++	}
+ 	return nil
+ }

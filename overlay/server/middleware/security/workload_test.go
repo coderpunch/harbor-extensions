@@ -25,6 +25,10 @@ const tokenURL = "/service/token?service=harbor-registry&scope=repository:demo/a
 
 type testVerifier struct{}
 
+func (testVerifier) StaticBlocked(_ int64, name string, _ string) bool {
+	return name == "robot$demo+locked"
+}
+
 func (testVerifier) Verify(_ context.Context, username, password string) (workloadidentity.Target, bool) {
 	return workloadidentity.Target{ID: 7, Name: "robot$demo+ci"}, username == "wi-ci" && password == "valid-jwt"
 }
@@ -58,6 +62,7 @@ func TestWorkloadPassThrough(t *testing.T) {
 
 func TestWorkloadRefusesInvalidRequests(t *testing.T) {
 	for _, tc := range []struct{ name, method, url, username, password string }{
+		{"locked native robot", "GET", tokenURL, "robot$demo+locked", "static-secret"},
 		{"API", "GET", "/api/v2.0/users", "wi-ci", "valid-jwt"},
 		{"POST", "POST", tokenURL, "wi-ci", "valid-jwt"},
 		{"other service", "GET", "/service/token?service=other", "wi-ci", "valid-jwt"},
@@ -79,7 +84,7 @@ func TestWorkloadRefusesInvalidRequests(t *testing.T) {
 
 func TestWorkloadRobot(t *testing.T) {
 	active := robotctl.Robot{
-		Robot: model.Robot{ID: 7, Name: "robot$demo+ci", ProjectID: 3, ExpiresAt: -1},
+		Robot: model.Robot{ID: 7, Name: "robot$demo+ci", ProjectID: 3, ExpiresAt: -1, Visible: true},
 		Level: robotctl.LEVELPROJECT, Editable: true,
 	}
 	changed := func(edit func(*robotctl.Robot)) *robotctl.Robot {
@@ -100,6 +105,7 @@ func TestWorkloadRobot(t *testing.T) {
 		{"wrong id", changed(func(r *robotctl.Robot) { r.ID++ }), nil, false},
 		{"renamed", changed(func(r *robotctl.Robot) { r.Name = "robot$demo+other" }), nil, false},
 		{"system", changed(func(r *robotctl.Robot) { r.Level = robotctl.LEVELSYSTEM; r.ProjectID = 0 }), nil, false},
+		{"hidden scanner", changed(func(r *robotctl.Robot) { r.Visible = false }), nil, false},
 		{"legacy", changed(func(r *robotctl.Robot) { r.Editable = false }), nil, false},
 		{"disabled", changed(func(r *robotctl.Robot) { r.Disabled = true }), nil, false},
 		{"expired", changed(func(r *robotctl.Robot) { r.ExpiresAt = time.Now().Unix() }), nil, false},

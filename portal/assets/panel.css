@@ -1,0 +1,104 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.cp-trigger {
+  background: transparent;
+  border: 0;
+  border-inline: 1px solid #ffffff38;
+  color: white;
+  padding: 0 1rem;
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cp-trigger:hover, .cp-trigger:focus-visible { background: #0002; }
+.cp-dialog {
+  --ink: #183343;
+  --muted: #425e6c;
+  --line: #ccdae1;
+  --pane: #fff;
+  --soft: #f4f8fa;
+  --accent: #006079;
+  --highlight: #03455b;
+  --button-text: #fff;
+  margin: auto;
+  color: var(--ink);
+  background: var(--pane);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 20px 100px #06182238;
+  padding: 0;
+  width: min(680px, 94vw);
+  max-height: min(860px, 88vh);
+  font: 14px/1.5 system-ui, sans-serif;
+}
+.cp-dialog[open] { display: flex; flex-direction: column; }
+.cp-dialog::backdrop { background: #03182490; }
+.cp-dialog * { box-sizing: border-box; }
+.cp-dialog header, .cp-dialog li, .cp-dialog .cp-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cp-dialog header { padding: 12px 22px; background: var(--soft); border-bottom: 1px solid var(--line); }
+.cp-dialog section { overflow-y: auto; padding: 0 22px 18px; }
+.cp-dialog h2, .cp-dialog h3, .cp-dialog p {
+  color: inherit;
+  margin: 0;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.cp-dialog h2 { font-weight: 650; font-size: 19px; }
+.cp-dialog h3 { font-weight: 620; font-size: 16px; margin: 20px 0 5px; }
+.cp-dialog p { color: var(--muted); margin-bottom: 12px; }
+.cp-dialog label { display: block; font: inherit; font-weight: 550; margin-bottom: 10px; }
+.cp-dialog input, .cp-dialog textarea, .cp-dialog button {
+  border: 1px solid var(--line);
+  padding: 7px 11px;
+  background: var(--pane);
+  color: inherit;
+  border-radius: 5px;
+  font: inherit;
+  min-width: 0;
+}
+.cp-dialog input, .cp-dialog textarea { display: block; width: 100%; font-weight: 400; margin-top: 4px; }
+.cp-dialog textarea { font: 13px/1.45 ui-monospace, monospace; resize: vertical; min-height: 120px; }
+.cp-dialog button { cursor: pointer; font-weight: 550; }
+.cp-dialog button:hover { background: var(--soft); border-color: var(--accent); }
+.cp-dialog button.cp-primary { background: var(--accent); color: var(--button-text); border-color: transparent; }
+.cp-dialog button.cp-primary:hover { background: var(--highlight); }
+.cp-dialog .cp-card { border: 1px solid var(--line); background: var(--soft); padding: 14px; border-radius: 8px; }
+.cp-dialog .cp-buttons { justify-content: start; flex-wrap: wrap; }
+.cp-dialog ul { padding: 0; margin: 6px 0 0; list-style: none; }
+.cp-dialog li { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.cp-dialog li span { min-width: 0; }
+.cp-dialog li button:last-child { flex-shrink: 0; }
+.cp-dialog .cp-link, .cp-dialog a { text-align: start; padding: 4px 0; color: var(--accent); border: 0; }
+.cp-dialog .cp-link:hover, .cp-dialog a:hover { text-decoration: underline; }
+.cp-dialog .cp-status { margin: 0; padding: 12px 22px; background: var(--soft); border-top: 1px solid var(--line); }
+.cp-dialog .cp-status:empty { display: none; }
+.cp-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cp-dialog[data-theme="dark"] {
+    --ink: #e5f2f8;
+    --muted: #b6cbd6;
+    --line: #456372;
+    --pane: #162d39;
+    --soft: #203b48;
+    --accent: #88daf1;
+    --highlight: #b3eaf9;
+    --button-text: #0d2e3e;
+}
+@media (max-width: 700px) {
+  .cp-trigger { font-size: 12px; padding: 0 5px; max-width: 62px; white-space: normal; line-height: 1.1; }
+}
+
+.cp-dialog section { min-height: 0; }
+.cp-dialog header, .cp-dialog .cp-status { flex-shrink: 0; }
+.cp-dialog nav { display: flex; gap: 14px; border-bottom: 1px solid var(--line); margin: 0 -22px 15px; padding: 0 22px; }
+.cp-dialog nav button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 12px 4px 10px; color: var(--muted); }
+.cp-dialog nav button[aria-pressed="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+.cp-dialog nav + div h3:first-child { display: none; }
+.cp-dialog input::placeholder { color: var(--muted); opacity: 0.8; }
+.cp-dialog ul { font: inherit; }
+.cp-dialog { color-scheme: light; }
+.cp-dialog[data-theme="dark"] { color-scheme: dark; }

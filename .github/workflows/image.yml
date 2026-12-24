@@ -4,25 +4,56 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - '.github/workflows/scan.yml'
+      - 'scripts/scan-release.sh'
 
 permissions: {}
-
 defaults:
   run:
     shell: bash
 
-env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/harbor-core
-
 jobs:
+  checks:
+    name: Integrations and release tooling
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: integrations/events/go.sum
+      - run: scripts/test-integrations.sh
+
+  # A partial retry must reuse the version of its successful siblings.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      attempt: ${{ steps.plan.outputs.attempt }}
+    steps:
+      - id: plan
+        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
+    env:
+      RELEASE_ATTEMPT: ${{ needs.version.outputs.attempt }}
+    name: Build and test ${{ matrix.family }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
       contents: read
-    outputs:
-      digest: ${{ steps.image.outputs.digest }}
-      tag: ${{ steps.image.outputs.tag }}
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [server, portal, events]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,72 +65,80 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y skopeo
           fi
-      - name: Build both architectures and run Go tests
-        id: image
-        run: |
-          version=$(sed -nE 's|^FROM goharbor/harbor-core:(v[0-9]+\.[0-9]+\.[0-9]+)@sha256:[0-9a-f]{64}.*|\1|p' Dockerfile)
-          [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="$version-cp.$GITHUB_RUN_NUMBER"
-          if (( GITHUB_RUN_ATTEMPT > 1 )); then tag+=".$GITHUB_RUN_ATTEMPT"; fi
-          docker buildx build --platform linux/amd64,linux/arm64 \
-            --tag "$IMAGE:$tag" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.version=$tag" \
-            --label "io.coderpunch.harbor.upstream=https://github.com/goharbor/harbor/tree/$version" \
-            --provenance=mode=max --sbom=true --metadata-file metadata.json \
-            --output type=oci,dest=image.tar .
-          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' metadata.json)
-          scripts/verify-image.sh image.tar "$digest"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Build both architectures and check the OCI archives
+        run: scripts/build-release.sh "${{ matrix.family }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
         with:
-          name: harbor-core
-          path: image.tar
+          name: release-input-${{ matrix.family }}
+          path: release-out/
           if-no-files-found: error
+          overwrite: true
           compression-level: 0
-          retention-days: 1
+          retention-days: 2
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build
+    needs: [checks, build]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     permissions:
+      contents: read
       packages: write
-    env:
-      DIGEST: ${{ needs.build.outputs.digest }}
-      TAG: ${{ needs.build.outputs.tag }}
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: harbor-core
-      - name: Check the tested OCI index before signing in
+          pattern: release-input-*
+          path: release-out
+          merge-multiple: true
+      - name: Install signing tools
         run: |
           if ! command -v skopeo; then
             sudo apt-get update
             sudo apt-get install -y skopeo
           fi
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-cp\.[0-9]+(\.[0-9]+)?$ ]]
-          skopeo inspect --raw oci-archive:image.tar > index.json
-          [[ $(skopeo manifest-digest index.json) == "$DIGEST" ]]
+          scripts/install-cosign.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - name: Sign in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
-        run: skopeo login --username "$GITHUB_REPOSITORY_OWNER" --password-stdin ghcr.io <<< "$GH_TOKEN"
-      - name: Publish and verify the index, platforms and attestations
+        run: docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin <<< "$GH_TOKEN"
+      - name: Publish the tested indexes, sign and verify every component
+        id: publish
+        env:
+          HARBOR_COSIGN_KEY: ${{ secrets.HARBOR_COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.HARBOR_COSIGN_PASSWORD }}
+        run: scripts/publish.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release
+          path: release/
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: release
+      - name: Release the verified image set together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.publish.outputs.tag }}
         run: |
-          ref="docker://$IMAGE:$TAG"
-          if ! skopeo inspect --raw --retry-times 3 "$ref" > remote.json 2> inspect.err; then
-            # Refuse to overwrite a tag on a network or authorization error.
-            if ! grep -Eiq 'manifest unknown|name unknown|manifest_unknown|name_unknown' inspect.err; then
-              cat inspect.err >&2
-              exit 1
-            fi
-            skopeo copy --all --preserve-digests --retry-times 3 oci-archive:image.tar "$ref"
-            skopeo inspect --raw --retry-times 3 "$ref" > remote.json
-          fi
-          # An existing tag is acceptable only if it already has the identical index.
-          cmp index.json remote.json
-          echo "Published \`$IMAGE:$TAG@$DIGEST\`" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ $(jq -r .tag release/release.json) == "$TAG" ]]
+          [[ $(jq -r .commit release/release.json) == "$GITHUB_SHA" ]]
+          gh release create "$TAG" release/release.json release/release.sigstore.json \
+            -R "$GITHUB_REPOSITORY" --title "Harbor extensions $TAG" \
+            --target "$GITHUB_SHA" --notes-file release/notes.md

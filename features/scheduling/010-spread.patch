@@ -1,0 +1,12 @@
+diff --git a/src/jobservice/period/enqueuer.go b/src/jobservice/period/enqueuer.go
+index d4a580a..8069fe2 100644
+--- a/src/jobservice/period/enqueuer.go
++++ b/src/jobservice/period/enqueuer.go
+@@ -168,6 +168,7 @@ func (e *enqueuer) scheduleNextJobs(p *Policy, conn redis.Conn) {
+ 		e.lastEnqueueErr = err
+ 		logger.Errorf("Invalid corn spec in periodic policy %s %s: %s", lib.TrimLineBreaks(p.JobName), p.ID, err)
+ 	} else {
++		schedule = spreadSchedule(schedule, p.ID, jobSpreadSeconds)
+ 		if schedule.Next(nowTime).IsZero() {
+ 			e.lastEnqueueErr = fmt.Errorf("cron expression %q has no occurrence within the cron search window", p.CronSpec)
+ 			logger.Warningf("Skipping periodic policy %s (%s): cron expression %q has no occurrence within the cron search window",

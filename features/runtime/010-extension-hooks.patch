@@ -1,0 +1,46 @@
+diff --git a/src/core/middlewares/middlewares.go b/src/core/middlewares/middlewares.go
+index a901d16..41c2ef9 100644
+--- a/src/core/middlewares/middlewares.go
++++ b/src/core/middlewares/middlewares.go
+@@ -54,6 +54,8 @@ var (
+ 	// There are no database writing operations in the PATCH Blob APIs, so skip the transaction middleware is all ok.
+ 	// For the PUT Blob Upload API, we will make a transaction manually to write blob info to the database when put blob upload successfully.
+ 	dbTxSkippers = []middleware.Skipper{
++		// Coderpunch: external package streams and discovery probes must not hold a transaction.
++		isExtensionRequest,
+ 		middleware.MethodAndPathSkipper(http.MethodPatch, distribution.BlobUploadURLRegexp),
+ 		middleware.MethodAndPathSkipper(http.MethodPut, distribution.BlobUploadURLRegexp),
+ 		middleware.MethodAndPathSkipper(http.MethodPost, match("^/service/token")),
+@@ -102,5 +104,7 @@ func MiddleWares() []web.MiddleWare {
+ 		log.Middleware(), // log middleware should be after the security middleware so that the user info can be logged
+ 		security.UnauthorizedMiddleware(),
+ 		readonly.Middleware(readonlySkippers...),
++		// Coderpunch: retain all authentication, CSRF and read-only checks.
++		extensions,
+ 	}
+ }
+diff --git a/src/go.mod b/src/go.mod
+index dcba6a6..ceef0b3 100644
+--- a/src/go.mod
++++ b/src/go.mod
+@@ -102,6 +102,7 @@ require (
+ 	github.com/Knetic/govaluate v3.0.1-0.20171022003610-9aa49832a739+incompatible // indirect
+ 	github.com/Unknwon/goconfig v0.0.0-20160216183935-5f601ca6ef4d // indirect
+ 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.19.2 // indirect
++	github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.2
+ 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.2 // indirect
+ 	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.2 // indirect
+ 	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.2 // indirect
+diff --git a/src/go.sum b/src/go.sum
+index d49f334..a4db6ce 100644
+--- a/src/go.sum
++++ b/src/go.sum
+@@ -119,6 +119,8 @@ github.com/aws/aws-sdk-go-v2/credentials v1.20.3 h1:tToOYM/LXev4NpfWlIYGDvBvjHmJ
+ github.com/aws/aws-sdk-go-v2/credentials v1.20.3/go.mod h1:wfGneWyncO7p67wqXV2IQhPk14JqIc25woKlaArT3WI=
+ github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.19.2 h1:Ldv7RPHs7qwwTscRjAl3YBud32f3BvdAGRmSvAx5L38=
+ github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.19.2/go.mod h1:XyK6UV8xbo66ysVqLd2783C09pBYHOm8aKTRV5DVJ30=
++github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.2 h1:gUL58vhLLkyx23+6We6SuydN+K8IwsO6XN6b9NhS29Y=
++github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.2/go.mod h1:rbXTittoGe6TfOrt3mzaN6OGt7LcRluj9f+oyIrM+fY=
+ github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.2 h1:q/PSLGuRWCChWg+dLnb9dWOnrCxJtnboXbBtFoqqRrI=
+ github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.2/go.mod h1:TD1jvU2LvXkJexct5vBqcd8QlNXh5EmRUeL/Z32p0n4=
+ github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.2 h1:6fl86IPqKEXoySqiOWdfgbEp9OVbn44zTfEICNEBDhY=

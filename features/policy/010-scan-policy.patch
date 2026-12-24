@@ -1,0 +1,48 @@
+diff --git a/src/server/middleware/repoproxy/proxy.go b/src/server/middleware/repoproxy/proxy.go
+index 062c06a..489387d 100644
+--- a/src/server/middleware/repoproxy/proxy.go
++++ b/src/server/middleware/repoproxy/proxy.go
+@@ -51,6 +51,7 @@ import (
+ 	"github.com/goharbor/harbor/src/pkg"
+ 	"github.com/goharbor/harbor/src/pkg/accessory"
+ 	accModel "github.com/goharbor/harbor/src/pkg/accessory/model"
++	"github.com/goharbor/harbor/src/pkg/cppolicy"
+ 	proModels "github.com/goharbor/harbor/src/pkg/project/models"
+ 	"github.com/goharbor/harbor/src/pkg/proxy/connection"
+ 	"github.com/goharbor/harbor/src/pkg/reg/model"
+@@ -320,7 +321,8 @@ func handleManifest(w http.ResponseWriter, r *http.Request, next http.Handler) e
+ 	if p.IsProxy() && config.Metric().Enabled {
+ 		metric.TotalProxyReq.WithLabelValues(p.Name, r.Method).Inc()
+ 	}
+-	if !canProxy(r.Context(), p) {
++	// Coderpunch: direct remote responses have no verified local scan.
++	if cppolicy.Restricted(p.Name) || !canProxy(r.Context(), p) {
+ 		next.ServeHTTP(w, r)
+ 		return nil
+ 	}
+diff --git a/src/server/registry/manifest.go b/src/server/registry/manifest.go
+index 34d1c4f..71dcf82 100644
+--- a/src/server/registry/manifest.go
++++ b/src/server/registry/manifest.go
+@@ -34,6 +34,8 @@ import (
+ 	lib_http "github.com/goharbor/harbor/src/lib/http"
+ 	"github.com/goharbor/harbor/src/lib/log"
+ 	"github.com/goharbor/harbor/src/pkg"
++	"github.com/goharbor/harbor/src/pkg/cplinks"
++	"github.com/goharbor/harbor/src/pkg/cppolicy"
+ 	"github.com/goharbor/harbor/src/pkg/notification"
+ 	"github.com/goharbor/harbor/src/server/router"
+ )
+@@ -58,6 +60,12 @@ func getManifest(w http.ResponseWriter, req *http.Request) {
+ 		return
+ 	}
+ 
++	// Coderpunch: verify the exact digest that will be served, including linked pulls.
++	if err := cppolicy.Check(req, repository, cplinks.Origin(req.Context()), art); err != nil {
++		lib_http.SendError(w, err)
++		return
++	}
++
+ 	// the reference is tag, replace it with digest
+ 	if _, err = digest.Parse(reference); err != nil {
+ 		req = req.Clone(req.Context())

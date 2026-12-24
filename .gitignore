@@ -2,3 +2,10 @@
 /metadata.json
 /harbor/
 /harbor_core
+/harbor_jobservice
+/release-out/
+/signing/*.key
+__pycache__/
+*.pyc
+
+/integrations/availability/.chart/

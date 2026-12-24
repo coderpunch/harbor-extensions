@@ -1,50 +1,87 @@
 # Coderpunch Harbor extensions
 
-We build optional features on top of [upstream Harbor](https://github.com/goharbor/harbor).
-One pipeline checks out a pinned Harbor release, applies the extensions,
-runs their tests together and publishes only the components we change.
+This project builds opt-in extensions against a pinned [upstream Harbor](https://github.com/goharbor/harbor)
+release. A single [release](https://github.com/coderpunch/harbor-extensions/releases)
+covers Linux amd64 and arm64. Deploy only the components you need. The
+registry and other unmodified services keep their matching upstream images.
 
-| Component | Image to use |
+| Private image under `ghcr.io/coderpunch/` | Role |
 | --- | --- |
-| Core | `ghcr.io/coderpunch/harbor-core` |
-| Portal, job service, registry and other services | The official images supplied with the matching Harbor release |
+| `harbor-core` | Registry access rules, package gateway, workload identity, audit and database extensions |
+| `harbor-jobservice` | Periodic job scheduling and matching database extensions |
+| `harbor-portal` | Portal branding, bookmarks and administrator tools |
+| `harbor-events` | Optional standalone event delivery service |
 
-[Workload identity](features/workload-identity/README.md) is the first extension.
-It lets GitHub Actions and Kubernetes workloads authenticate with short-lived
-OIDC tokens. It stays disabled until configured. The Core image retains
-Harbor's entrypoint, health check, migrations and non-root user.
+## Choose a feature
 
-## Choose a release
+| Guide | What changes when enabled |
+| --- | --- |
+| [Federated robot accounts](features/workload-identity/README.md) | Exchange workload tokens for scoped registry access. Create secretless project robots and optionally block static credentials. |
+| [Linked projects](features/linked-projects/README.md) | Search authorized hosted projects in priority order on a pull. Links are one hop and writes stay local. |
+| [Package repositories](features/packages/README.md) | Route npm, PyPI, Maven, Cargo, Nix, Go and Homebrew clients to configured HTTPS backends under Harbor project permissions. The backends handle storage and indexing. Native Harbor quotas and scans do not cover these packages. |
+| [Pull policy](features/policy/README.md) and [admission policy](deploy/policy/README.md) | Check scan freshness, severity and fix availability in Core. Verify signatures, provenance and SBOMs at Kubernetes admission with Kyverno. |
+| [Conditional immutability](features/conditional-immutability/README.md) | Protect tags by recent push, last recorded pull or count per repository. |
+| [Audit export](features/audit/README.md) | Add client IP and user agent, JSON logs and OTLP export. Keep native audit storage because the bounded export queue can drop records. |
+| [PostgreSQL](features/database/README.md) | Export connection pool metrics and use AWS RDS IAM authentication in Core and Jobservice. Check all other database clients before switching credentials. |
+| [Job scheduling](features/scheduling/README.md) | Spread periodic work to reduce synchronized starts. |
+| [Portal](portal/README.md) | Customize the login screen and theme, save bookmarks and filters, and validate and export robot bindings for GitOps. |
+| [SSO and project administration](integrations/access/README.md) | Broker SAML and other identity providers through Keycloak. Reconcile group roles and quotas after reviewing a plan. |
+| [Events and search](integrations/events/README.md) | Filter and retry webhook deliveries to HTTPS, Kafka, SQS, Pub/Sub, Splunk HEC and OpenSearch or Elasticsearch. |
+| [SFTP replication](integrations/sftp/README.md) | Schedule one-way OCI archive exports with host key and digest verification. |
+| [Model sync](integrations/model-sync/README.md) | Import selected Hugging Face revisions into OCI with license and content checks. |
+| [Regional availability](integrations/availability/README.md) | Render HA Helm values and manage asynchronous replication to standby regions. Provide external data services, traffic routing and failover operations. |
 
-Use the tag and digest from a successful [publish job](https://github.com/coderpunch/harbor-extensions/actions/workflows/image.yml).
-For example, `v2.16.0-cp.3` means upstream Harbor `v2.16.0` with Coderpunch
-build 3. All customized components share that version. A full rebuild appends
-the run attempt number. Authenticate to GHCR with read access to the private
-package and replace only the Core image in the matching Harbor installation.
+These are independent implementations. Some functions run as companion
+services, client tools or deployment policies. No managed service or support
+agreement is included.
 
-Earlier [workload identity builds](https://github.com/coderpunch/harbor-extensions/actions/runs/51621835100)
-remain at `ghcr.io/coderpunch/harbor-workload-identity`. The last tag on that
-path was `v2.16.0-wi.2`. Existing deployments can keep using it. Future Core
-releases use the new path and retain the same workload identity configuration.
+## Try a release
+
+1. Start with a disposable Harbor installation. Download the release inventory
+   and bundle. Follow the [verification guide](signing/README.md) using an
+   independently trusted public key. Check the upstream version and commit.
+2. Authenticate to GHCR with private package read access. Set each selected
+   image by its signed index digest. For example, get the Core reference with
+   `jq -r '.images.core | "\(.image)@\(.digest)"' release.json`.
+   Use the same release for every customized component.
+3. Start with extension settings unset. Check login, push, pull and job execution.
+   Follow the relevant guide, mount configuration read-only on every replica
+   and roll out one feature at a time. Keep secrets out of the repository.
+   Test both permitted and denied requests before moving to production.
+4. Keep previous image references and configuration for rollback. Follow each
+   feature's rollback instructions before removing a control that enforces
+   access or protects data.
+
+The earlier [workload identity image](https://github.com/coderpunch/harbor-extensions/actions/runs/51621835100)
+remains at `ghcr.io/coderpunch/harbor-workload-identity:v2.16.0-wi.2`.
+Its configuration still works on the new Core path. Earlier builds predate
+the signed release inventory.
 
 ## Build and verify
 
-Pull requests run the same build and tests as pushes to main. Only a push
-to main publishes the tested archive. No cluster deployment runs here.
+The [image workflow](.github/workflows/image.yml) tests pull requests. On
+main it publishes the tested archives, signs each index, its SLSA provenance
+and SPDX SBOM, then publishes the signed inventory. A tag such as
+`v2.16.0-cp.4` identifies the upstream release and workflow run. A full rerun
+appends the attempt number. A [daily scan](.github/workflows/scan.yml)
+checks the latest signed release at 03:23 UTC and retains reports for 30 days.
+Findings are advisory. No workflow deploys to a cluster.
+
+Run `scripts/test-integrations.sh` with Go, Python 3.11+, PyYAML, Helm,
+Node.js, OpenSSL and Bash. For a local Core build, use Buildx, an amd64
+Docker engine, Skopeo and jq.
 
 ```sh
-docker buildx build --platform linux/amd64,linux/arm64 \
+docker buildx build --target core --platform linux/amd64,linux/arm64 \
   --provenance=mode=max --sbom=true --metadata-file metadata.json \
   --output type=oci,dest=image.tar .
-scripts/verify-image.sh image.tar "$(jq -r '."containerimage.digest"' metadata.json)"
+scripts/verify-image.sh image.tar "$(jq -r '."containerimage.digest"' metadata.json)" core
 ```
 
-The local check uses Buildx, an amd64 Docker engine, Skopeo, jq and Bash.
-It verifies the platform manifests and the attached unsigned BuildKit
-provenance and SPDX SBOMs. It also starts the amd64 binary in help mode with
-the extensions disabled and runs each feature's container checks. The
-publication job compares the remote image index with the tested archive.
-Use an isolated Harbor installation to check registry clients before rollout.
+Core and Jobservice are rebuilt from the same patched source tree. Their
+final images retain upstream users, entrypoints, health checks, libraries
+and tools. Flattening removes superseded binaries. The event bridge uses
+a scratch image.
 
 ## Add a feature
 
@@ -67,10 +104,8 @@ Use an isolated Harbor installation to check registry clients before rollout.
 
 ## Upgrade Harbor
 
-[Renovate](renovate.json) groups the source tag and commit in
-[the preparation script](scripts/prepare.sh) with the official Core image
-tag and digest in the [Dockerfile](Dockerfile). The builder checks that the
-two tags match, verifies the checked-out commit and compares Harbor's own
-`VERSION` file before applying any patch. Review the upstream changes,
-refresh any affected patches and merge after the checks pass. If upstream
-artifacts appear at different times, wait for matching pins before merging.
+[Renovate](renovate.json) groups the [source tag and commit](scripts/prepare.sh)
+with the official [Core and Jobservice](Dockerfile) and [Portal](portal/Dockerfile)
+runtime pins. The builder verifies matching versions, the source commit and
+Harbor's VERSION file. Review upstream changes, refresh affected patches and
+test against the matching Helm chart before merging.

@@ -1,4 +1,5 @@
 {
+  "secretless_prefix": "federated-",
   "bindings": [
     {
       "username": "wi-github-publish",
@@ -14,7 +15,8 @@
         "workflow_ref": "example/build/.github/workflows/publish.yml@refs/heads/main"
       },
       "robot_id": 7,
-      "robot_name": "robot$demo+publish"
+      "robot_name": "robot$demo+federated-publish",
+      "federated_only": true
     },
     {
       "username": "wi-k8s-reader",
@@ -23,7 +25,39 @@
       "audience": "https://harbor.example.org",
       "subject": "system:serviceaccount:build:reader",
       "robot_id": 8,
-      "robot_name": "robot$demo+reader"
+      "robot_name": "robot$demo+federated-reader",
+      "federated_only": true
+    },
+    {
+      "username": "wi-gitlab-publish",
+      "issuer": "https://gitlab.com",
+      "jwks_url": "https://gitlab.com/oauth/discovery/keys",
+      "audience": "https://harbor.example.org",
+      "subject": "project_path:example/build:ref_type:branch:ref:main",
+      "claims": {
+        "project_id": "54321",
+        "namespace_id": "98765",
+        "pipeline_source": "push",
+        "ref_type": "branch",
+        "ref": "main",
+        "ref_protected": "true"
+      },
+      "robot_id": 9,
+      "robot_name": "robot$demo+federated-gitlab",
+      "federated_only": true
+    },
+    {
+      "username": "wi-google-reader",
+      "issuer": "https://accounts.google.com",
+      "jwks_url": "https://www.googleapis.com/oauth2/v3/certs",
+      "audience": "https://harbor.example.org",
+      "subject": "123456789012345678901",
+      "claims": {
+        "azp": "123456789012345678901"
+      },
+      "robot_id": 10,
+      "robot_name": "robot$demo+federated-google",
+      "federated_only": true
     }
   ]
 }

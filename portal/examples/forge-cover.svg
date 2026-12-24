@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 960">
+  <defs>
+    <linearGradient id="sea" x2="100%" y2="90%">
+      <stop stop-color="#103344"/><stop offset="1" stop-color="#197272"/>
+    </linearGradient>
+    <pattern id="tiles" width="180" height="156" patternUnits="userSpaceOnUse">
+      <path d="M0 0h180L90 156Zm0 156L90 0l90 156Z" fill="none" stroke="#61ebc6" opacity=".2"/>
+    </pattern>
+  </defs>
+  <rect width="1500" height="960" fill="url(#sea)"/>
+  <path d="M0 960 1000 0h500v960Z" fill="url(#tiles)"/>
+</svg>

@@ -1,0 +1,106 @@
+# Example for a single signed webhook. Use a trusted TLS certificate with a
+# DNS SAN for harbor-events.<namespace>.svc and a private persistent volume.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: harbor-events
+data:
+  config.json: |
+    {
+      "queue_mib": 256,
+      "destinations": [
+        {
+          "name": "signed-hook",
+          "kind": "webhook",
+          "url": "https://automation.example.org/harbor",
+          "types": ["PUSH_ARTIFACT", "DELETE_ARTIFACT"],
+          "hmac_env": "SIGNING_KEY"
+        }
+      ]
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: harbor-events
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: harbor-events
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: harbor-events
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: harbor-events
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 50
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bridge
+          image: ghcr.io/coderpunch/harbor-events:v2.16.0-cp.4
+          args:
+            - -config=/config/config.json
+            - -db=/data/events.db
+            - -listen=:8443
+            - -tls-cert=/tls/tls.crt
+            - -tls-key=/tls/tls.key
+          ports:
+            - {name: https, containerPort: 8443}
+          readinessProbe:
+            httpGet: {path: /healthz, port: https, scheme: HTTPS}
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          envFrom:
+            - secretRef:
+                name: harbor-events
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: config
+          configMap:
+            name: harbor-events
+        - name: tls
+          secret:
+            secretName: harbor-events-tls
+            defaultMode: 288
+        - name: data
+          persistentVolumeClaim:
+            claimName: harbor-events
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: harbor-events
+spec:
+  selector:
+    app.kubernetes.io/name: harbor-events
+  ports:
+    - {name: https, port: 443, targetPort: https}

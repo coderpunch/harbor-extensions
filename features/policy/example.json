@@ -1,0 +1,26 @@
+{
+  "projects": [
+    {
+      "project": "production",
+      "max_scan_age": "24h",
+      "deny_at": "High",
+      "deny_ids": ["CVE-2021-44228"]
+    },
+    {
+      "project": "staging",
+      "max_scan_age": "48h",
+      "deny_at": "High",
+      "fixable_only": true,
+      "exceptions": [
+        {
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "id": "CVE-2024-0001",
+          "package": "example",
+          "version": "1.2.3",
+          "until": "2025-01-01T00:00:00Z",
+          "reason": "Expired example only. Record the owner and review ticket here."
+        }
+      ]
+    }
+  ]
+}

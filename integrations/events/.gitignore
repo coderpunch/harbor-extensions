@@ -1,0 +1,7 @@
+/events
+/config.json
+/*.db
+/*.pem
+/.env
+/*.key
+/*.pfx

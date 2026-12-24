@@ -1,0 +1,44 @@
+name: Scan signed Harbor release
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the signed release inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --pattern 'release*.json' -D release
+          docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin <<< "$GH_TOKEN"
+      - name: Install pinned verifiers
+        run: |
+          scripts/install-cosign.sh "$RUNNER_TEMP/tools"
+          url=https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          curl -fsSL --retry 3 "$url" -o scanner.tgz
+          echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  scanner.tgz' | sha256sum -c -
+          tar -xzf scanner.tgz -C "$RUNNER_TEMP/tools" trivy
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - run: scripts/scan-release.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-scans
+          path: scans/
+          retention-days: 30
+          if-no-files-found: warn

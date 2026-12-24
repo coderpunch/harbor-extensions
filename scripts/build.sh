@@ -13,6 +13,7 @@ case ${1:-} in
     pkg=github.com/goharbor/harbor/src/pkg/version
     ldflags="-w -s -X $pkg.GitCommit=$(git rev-parse --short=8 HEAD) -X $pkg.ReleaseVersion=$(cat ../VERSION)"
     GOOS=linux GOARCH="$1" go build "${flags[@]}" -ldflags "$ldflags" -o ../../harbor_core ./core
+    GOOS=linux GOARCH="$1" go build "${flags[@]}" -ldflags "-s -w" -o ../../harbor_jobservice ./jobservice
     ;;
   *) echo 'Expected test, amd64 or arm64' >&2; exit 2 ;;
 esac

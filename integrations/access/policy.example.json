@@ -1,0 +1,17 @@
+{
+  "harbor": "https://registry.example.org",
+  "issuer": "https://login.example.org/realms/harbor",
+  "client_id": "harbor",
+  "projects": [
+    {
+      "tenant": "acme",
+      "name": "acme-apps",
+      "storage_gib": 100,
+      "groups": {
+        "harbor-acme-read": "guest",
+        "harbor-acme-write": "developer",
+        "harbor-acme-maintain": "maintainer"
+      }
+    }
+  ]
+}

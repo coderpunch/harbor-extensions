@@ -1,0 +1,8 @@
+{
+  "host": "harbor-east.example.org",
+  "ingressClass": "harbor",
+  "postgres": "postgres-east.example.org",
+  "redis": "redis-east.example.org",
+  "bucket": "example-harbor-east",
+  "region": "us-east-1"
+}

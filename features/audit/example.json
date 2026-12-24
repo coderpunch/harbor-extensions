@@ -1,0 +1,7 @@
+{
+  "enrich_description": true,
+  "json_stdout": true,
+  "otlp_endpoint": "https://collector.example.org/v1/logs",
+  "events": ["create_artifact", "pull_artifact", "delete_artifact", "login_user"],
+  "trusted_proxies": []
+}

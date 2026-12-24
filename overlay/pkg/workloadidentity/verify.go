@@ -5,10 +5,13 @@
 package workloadidentity
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,18 +28,48 @@ const Prefix = "wi-"
 var usernamePattern = regexp.MustCompile("^" + Prefix + "[a-z0-9][a-z0-9._-]{0,62}$")
 
 type binding struct {
-	Username  string            `json:"username"`
-	Issuer    string            `json:"issuer"`
-	JWKS      string            `json:"jwks_url"`
-	Subject   string            `json:"subject"`
-	Audience  string            `json:"audience"`
-	Claims    map[string]string `json:"claims"`
-	RobotID   int64             `json:"robot_id"`
-	RobotName string            `json:"robot_name"`
-	verifier  *oidc.IDTokenVerifier
+	Username         string            `json:"username"`
+	Issuer           string            `json:"issuer"`
+	JWKS             string            `json:"jwks_url"`
+	Subject          string            `json:"subject"`
+	Audience         string            `json:"audience"`
+	Claims           map[string]string `json:"claims,omitempty"`
+	SigningAlgorithm string            `json:"signing_algorithm,omitempty"`
+	CABundle         string            `json:"ca_bundle,omitempty"`
+	FederatedOnly    bool              `json:"federated_only,omitempty"`
+	RobotID          int64             `json:"robot_id"`
+	RobotName        string            `json:"robot_name"`
+	keys             *rotatingKeys
+	verifier         *oidc.IDTokenVerifier
 }
 
-type Verifier struct{ bindings map[string]binding }
+type configuration struct {
+	SecretlessPrefix string    `json:"secretless_prefix,omitempty"`
+	Bindings         []binding `json:"bindings"`
+}
+
+type Verifier struct {
+	bindings      map[string]binding
+	config        configuration
+	blockedByName map[string]bool
+	blockedByID   map[int64]bool
+}
+
+var active *Verifier
+
+func init() {
+	if path, enabled := os.LookupEnv("HARBOR_WORKLOAD_IDENTITY_CONFIG"); enabled {
+		v, err := Load(path)
+		if err != nil {
+			log.Fatal("invalid workload identity configuration: ", err)
+		}
+		active = v
+	}
+}
+
+// Active returns the immutable policy read once at startup. Nil means disabled.
+func Active() *Verifier { return active }
+
 type Target struct {
 	ID     int64
 	Name   string
@@ -60,39 +93,86 @@ func validURL(raw string) bool {
 
 func parse(r io.Reader, client *http.Client) (*Verifier, error) {
 	const limit = 1 << 20
-	var cfg struct {
-		Bindings []binding `json:"bindings"`
-	}
+	var cfg configuration
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil || len(data) > limit {
 		return nil, errors.New("cannot read bindings")
 	}
-	if problems, err := strict.UnmarshalStrict(data, &cfg); err != nil || len(problems) > 0 || len(cfg.Bindings) == 0 {
-		return nil, errors.New("expected nonempty, strict JSON bindings")
+	if problems, err := strict.UnmarshalStrict(data, &cfg); err != nil || len(problems) > 0 || cfg.Bindings == nil {
+		return nil, errors.New("expected strict JSON with a bindings array")
 	}
-	v := &Verifier{bindings: make(map[string]binding)}
-	keys := make(map[string]oidc.KeySet)
-	for _, b := range cfg.Bindings {
+	if len(cfg.Bindings) == 0 && cfg.SecretlessPrefix == "" {
+		return nil, errors.New("expected at least one binding or a secretless_prefix")
+	}
+	if cfg.SecretlessPrefix != "" && !prefixPattern.MatchString(cfg.SecretlessPrefix) {
+		return nil, errors.New("secretless_prefix must be a lowercase name ending in a hyphen")
+	}
+	v := &Verifier{
+		config:        cfg,
+		bindings:      make(map[string]binding),
+		blockedByID:   make(map[int64]bool),
+		blockedByName: make(map[string]bool),
+	}
+	// Key caches are isolated by trust roots and permitted algorithm.
+	type trust struct{ url, ca, algorithm string }
+	keys := make(map[trust]*rotatingKeys)
+	for i, b := range cfg.Bindings {
 		_, taken := v.bindings[b.Username]
 		if taken || !usernamePattern.MatchString(b.Username) || !validURL(b.Issuer) || !validURL(b.JWKS) ||
 			strings.TrimSpace(b.Subject) == "" || strings.TrimSpace(b.Audience) == "" ||
 			b.RobotID <= 0 || strings.TrimSpace(b.RobotName) == "" {
-			return nil, errors.New("invalid or duplicate binding")
+			return nil, fmt.Errorf("binding %d has a duplicate username or invalid required fields", i+1)
 		}
 		for key, value := range b.Claims {
 			if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
-				return nil, errors.New("empty claim constraint")
+				return nil, fmt.Errorf("binding %d has an empty claim constraint", i+1)
 			}
 		}
-		if keys[b.JWKS] == nil {
-			keys[b.JWKS] = newKeys(client, b.JWKS)
+		if b.SigningAlgorithm == "" {
+			b.SigningAlgorithm = oidc.RS256
 		}
-		b.verifier = oidc.NewVerifier(b.Issuer, keys[b.JWKS], &oidc.Config{
-			ClientID: b.Audience, SupportedSigningAlgs: []string{oidc.RS256},
+		if b.SigningAlgorithm != oidc.RS256 && b.SigningAlgorithm != oidc.ES256 {
+			return nil, fmt.Errorf("binding %d requires RS256 or ES256", i+1)
+		}
+		policy := trust{b.JWKS, b.CABundle, b.SigningAlgorithm}
+		if keys[policy] == nil {
+			k, err := newKeys(client, b.JWKS, b.CABundle, b.SigningAlgorithm)
+			if err != nil {
+				return nil, fmt.Errorf("binding %d: %w", i+1, err)
+			}
+			keys[policy] = k
+		}
+		b.keys = keys[policy]
+		b.verifier = oidc.NewVerifier(b.Issuer, b.keys, &oidc.Config{
+			ClientID: b.Audience, SupportedSigningAlgs: []string{b.SigningAlgorithm},
 		})
 		v.bindings[b.Username] = b
+		if b.FederatedOnly {
+			project, name, found := strings.Cut(b.RobotName, "+")
+			if !found || project == "" || name == "" {
+				return nil, fmt.Errorf("binding %d requires the full project robot name", i+1)
+			}
+			v.blockedByID[b.RobotID] = true
+			v.blockedByName[b.RobotName] = true
+		}
 	}
 	return v, nil
+}
+
+// Validate only parses the proposed settings. In particular, URLs supplied by
+// a browser are never fetched and no proposed policy replaces a mounted one.
+func Validate(raw []byte) error {
+	_, err := parse(bytes.NewReader(raw), http.DefaultClient)
+	return err
+}
+
+// Configuration returns the mounted GitOps document, excluding runtime state.
+func (v *Verifier) Configuration() json.RawMessage {
+	if v == nil {
+		return json.RawMessage(`{"bindings":[]}`)
+	}
+	data, _ := json.Marshal(v.config)
+	return data
 }
 
 // Verify never selects an issuer or key endpoint from untrusted token data.

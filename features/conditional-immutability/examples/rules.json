@@ -1,0 +1,14 @@
+{
+  "rules": [
+    {
+      "repository": "production/**",
+      "pushed_within": "24h",
+      "pulled_within": "168h",
+      "keep_last": 5
+    },
+    {
+      "repository": "staging/api",
+      "keep_last": 2
+    }
+  ]
+}

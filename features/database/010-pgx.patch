@@ -1,0 +1,130 @@
+diff --git a/src/common/dao/pgsql.go b/src/common/dao/pgsql.go
+index 9d25350..074f7bb 100644
+--- a/src/common/dao/pgsql.go
++++ b/src/common/dao/pgsql.go
+@@ -15,22 +15,25 @@
+ package dao
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"net"
+ 	"net/url"
+ 	"os"
+ 	"strconv"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/beego/beego/v2/client/orm"
+ 	migrate "github.com/golang-migrate/migrate/v4"
+-	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5" // import pgx driver for migrator
+-	_ "github.com/golang-migrate/migrate/v4/source/file"     // import local file driver for migrator
+-	_ "github.com/jackc/pgx/v5/stdlib"                       // registry pgx driver
++	pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"
++	_ "github.com/golang-migrate/migrate/v4/source/file" // import local file driver for migrator
++	_ "github.com/jackc/pgx/v5/stdlib"                   // registry pgx driver
+ 
+ 	"github.com/goharbor/harbor/src/common/models"
+ 	"github.com/goharbor/harbor/src/common/utils"
+ 	"github.com/goharbor/harbor/src/lib/log"
++	"github.com/goharbor/harbor/src/pkg/cpdatabase"
+ )
+ 
+ const defaultMigrationPath = "migrations/postgresql/"
+@@ -92,19 +95,38 @@ func (p *pgsql) Register(alias ...string) error {
+ 	if len(alias) != 0 {
+ 		an = alias[0]
+ 	}
+-	info := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s timezone=UTC",
+-		p.host, p.port, p.usr, p.pwd, p.database, p.sslmode)
+-
+-	if err := orm.RegisterDataBase(an, "pgx", info, orm.MaxIdleConnections(p.maxIdleConns),
+-		orm.MaxOpenConnections(p.maxOpenConns), orm.ConnMaxLifetime(p.connMaxLifetime)); err != nil {
++	// Coderpunch: apply identical pool bounds with either authentication path.
++	monitor, err := cpdatabase.NewPoolMonitor(an)
++	if err != nil {
++		return err
++	}
++	iam, err := cpdatabase.OpenIAM(p.host, p.port, p.usr, p.database, p.sslmode)
++	if err != nil {
+ 		return err
+ 	}
++	opts := []orm.DBOption{orm.MaxIdleConnections(p.maxIdleConns),
++		orm.MaxOpenConnections(p.maxOpenConns), orm.ConnMaxLifetime(p.connMaxLifetime)}
++	if iam != nil {
++		if err := orm.AddAliasWthDB(an, "pgx", iam, opts...); err != nil {
++			_ = iam.Close()
++			return err
++		}
++	} else {
++		info := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s timezone=UTC",
++			p.host, p.port, p.usr, p.pwd, p.database, p.sslmode)
++		if err := orm.RegisterDataBase(an, "pgx", info, opts...); err != nil {
++			return err
++		}
++	}
+ 
+ 	db, err := orm.GetDB(an)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	db.SetConnMaxIdleTime(p.connMaxIdleTime)
++	if monitor != nil {
++		go monitor.Run(context.Background(), db)
++	}
+ 
+ 	return nil
+ }
+@@ -145,24 +167,43 @@ func (p *pgsql) UpgradeSchema() error {
+ 
+ // NewMigrator creates a migrator base on the information
+ func NewMigrator(database *models.PostGreSQL) (*migrate.Migrate, error) {
+-	dbURL := url.URL{
+-		Scheme:   "pgx5",
+-		User:     url.UserPassword(database.Username, database.Password),
+-		Host:     net.JoinHostPort(database.Host, strconv.Itoa(database.Port)),
+-		Path:     database.Database,
+-		RawQuery: fmt.Sprintf("sslmode=%s", database.SSLMode),
+-	}
+-
+ 	// For UT
+ 	path := os.Getenv("POSTGRES_MIGRATION_SCRIPTS_PATH")
+ 	if len(path) == 0 {
+ 		path = defaultMigrationPath
+ 	}
+ 	srcURL := fmt.Sprintf("file://%s", path)
+-	m, err := migrate.New(srcURL, dbURL.String())
++	// Coderpunch: the migrator owns its pool and closes it independently of the ORM.
++	iam, err := cpdatabase.OpenIAM(database.Host, strconv.Itoa(database.Port), database.Username, database.Database, database.SSLMode)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	var m *migrate.Migrate
++	if iam != nil {
++		// Preserve the leading slash in pgx5.Open's advisory-lock identity.
++		drv, err := pgxmigrate.WithInstance(iam, &pgxmigrate.Config{DatabaseName: "/" + strings.TrimPrefix(database.Database, "/")})
++		if err != nil {
++			_ = iam.Close()
++			return nil, err
++		}
++		m, err = migrate.NewWithDatabaseInstance(srcURL, "pgx5", drv)
++		if err != nil {
++			_ = drv.Close()
++			return nil, err
++		}
++	} else {
++		dbURL := url.URL{
++			Scheme:   "pgx5",
++			User:     url.UserPassword(database.Username, database.Password),
++			Host:     net.JoinHostPort(database.Host, strconv.Itoa(database.Port)),
++			Path:     database.Database,
++			RawQuery: fmt.Sprintf("sslmode=%s", database.SSLMode),
++		}
++		m, err = migrate.New(srcURL, dbURL.String())
++		if err != nil {
++			return nil, err
++		}
++	}
+ 	m.Log = newMigrateLogger()
+ 	return m, nil
+ }

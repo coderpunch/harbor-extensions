@@ -4,6 +4,7 @@ set -euo pipefail
 
 archive=${1:?Expected OCI archive path}
 digest=${2:?Expected BuildKit index digest}
+component=${3:-core}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 skopeo inspect --raw "oci-archive:$archive" > "$tmp/index.json"
@@ -30,8 +31,28 @@ for arch in amd64 arm64; do
 done
 
 # Run the native binary without credentials, network access or a database.
-image=harbor-core-test:local
+image="harbor-$component-test:local"
 skopeo --override-arch amd64 copy "oci-archive:$archive" "docker-daemon:$image"
+case $component in
+  portal)
+    docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
+      cd /usr/share/nginx/html
+      grep -q /cp/panel.js index.html
+      test -s cp/panel.js && test -s cp/panel.css && test -s cp/features.json
+    '
+    exit 0
+    ;;
+  events) docker run --rm --network none "$image" --help; exit 0 ;;
+  jobservice)
+    instance=$(docker create --network none "$image")
+    docker cp "$instance:/harbor/harbor_jobservice" "$tmp/jobservice"
+    docker container rm -v "$instance" >/dev/null
+    python3 scripts/check-jobservice.py "$tmp/jobservice"
+    exit 0
+    ;;
+  core) ;;
+  *) echo "Unknown component $component" >&2; exit 1 ;;
+esac
 run=(docker run --rm --network none --entrypoint /harbor/harbor_core)
 "${run[@]}" "$image" -help > "$tmp/help.log" 2>&1
 grep -q '  -mode string' "$tmp/help.log"

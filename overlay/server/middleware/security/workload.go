@@ -4,9 +4,7 @@ package security
 
 import (
 	"context"
-	"log"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -19,21 +17,16 @@ import (
 )
 
 type workloadVerifier interface {
+	StaticBlocked(int64, string, string) bool
 	Verify(context.Context, string, string) (workloadidentity.Target, bool)
 }
 
 var workloads workloadVerifier
 
 func init() {
-	path, enabled := os.LookupEnv("HARBOR_WORKLOAD_IDENTITY_CONFIG")
-	if !enabled {
-		return
+	if v := workloadidentity.Active(); v != nil {
+		workloads = v
 	}
-	v, err := workloadidentity.Load(path)
-	if err != nil {
-		log.Fatal("invalid workload identity configuration: ", err)
-	}
-	workloads = v
 }
 
 // Stop on every recognized attempt. Harbor's normal generator chain tries
@@ -43,13 +36,20 @@ func handleWorkload(w http.ResponseWriter, r *http.Request, next http.Handler, v
 		return false
 	}
 	user, password, basic := r.BasicAuth()
-	if !basic || !strings.HasPrefix(user, workloadidentity.Prefix) {
+	if !basic {
+		return false
+	}
+	blocked := verify.StaticBlocked(0, user, "")
+	if !blocked && !strings.HasPrefix(user, workloadidentity.Prefix) {
 		return false
 	}
 	r.Header.Del("Authorization")
 	reject := func() bool {
 		lib_http.SendError(w, errors.UnauthorizedError(nil))
 		return true
+	}
+	if blocked {
+		return reject()
 	}
 	service := r.URL.Query()["service"]
 	if r.Method != http.MethodGet || r.URL.Path != "/service/token" || len(service) != 1 || service[0] != "harbor-registry" {
@@ -61,8 +61,10 @@ func handleWorkload(w http.ResponseWriter, r *http.Request, next http.Handler, v
 	}
 
 	robot, err := robots.Get(r.Context(), target.ID, &robot_ctl.Option{WithPermission: true})
+	// Internal scanner robots are project-scoped too, but hidden from users.
 	if err != nil || robot == nil || robot.ID != target.ID || robot.Name != target.Name ||
-		!robot.Editable || robot.Disabled || robot.Level != robot_ctl.LEVELPROJECT || robot.ProjectID <= 0 ||
+		!robot.Visible || !robot.Editable || robot.Disabled ||
+		robot.Level != robot_ctl.LEVELPROJECT || robot.ProjectID <= 0 ||
 		(robot.ExpiresAt != -1 && robot.ExpiresAt <= time.Now().Unix()) {
 		return reject()
 	}

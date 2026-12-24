@@ -1,0 +1,11 @@
+{
+  "repositories": [
+    {"project": "demo", "project_id": 7, "format": "npm", "url": "https://packages.internal:8443/"},
+    {"project": "demo", "project_id": 7, "format": "maven", "url": "https://packages.internal:8444/"},
+    {"project": "demo", "project_id": 7, "format": "pypi", "url": "https://packages.internal:8445/pypi/"},
+    {"project": "demo", "project_id": 7, "format": "cargo", "url": "https://packages.internal:8445/cargo/"},
+    {"project": "demo", "project_id": 7, "format": "nix", "url": "https://packages.internal:8445/nix/"},
+    {"project": "demo", "project_id": 7, "format": "go", "url": "https://packages.internal:8445/go/"},
+    {"project": "demo", "project_id": 7, "format": "homebrew", "url": "https://packages.internal:8445/homebrew/"}
+  ]
+}

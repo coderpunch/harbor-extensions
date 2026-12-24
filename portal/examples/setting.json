@@ -1,0 +1,10 @@
+{
+  "headerBgColor": {"lightMode": "#103344", "darkMode": "#0C2736"},
+  "loginTitle": "Welcome to Forge",
+  "loginBgImg": "forge-cover.svg",
+  "product": {
+    "name": "Forge Registry",
+    "logo": "forge.svg",
+    "introduction": "Company container images and software artifacts"
+  }
+}

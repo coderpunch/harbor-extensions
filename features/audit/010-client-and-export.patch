@@ -1,0 +1,47 @@
+diff --git a/src/pkg/auditext/manager.go b/src/pkg/auditext/manager.go
+index 31d6b5a..e0f8960 100644
+--- a/src/pkg/auditext/manager.go
++++ b/src/pkg/auditext/manager.go
+@@ -22,6 +22,7 @@ import (
+ 	auditV1 "github.com/goharbor/harbor/src/pkg/audit"
+ 	"github.com/goharbor/harbor/src/pkg/auditext/dao"
+ 	"github.com/goharbor/harbor/src/pkg/auditext/model"
++	"github.com/goharbor/harbor/src/pkg/cpaudit"
+ )
+ 
+ // Mgr is the global audit log manager instance
+@@ -80,6 +81,8 @@ func (m *manager) Create(ctx context.Context, audit *model.AuditLogExt) (int64,
+ 	if audit == nil {
+ 		return 0, nil
+ 	}
++	// Coderpunch: enrich native audit entries and enqueue optional exports.
++	audit = cpaudit.Observe(ctx, audit)
+ 	if len(config.AuditLogForwardEndpoint(ctx)) > 0 {
+ 		auditV1.LogMgr.DefaultLogger(ctx).WithField("operator", audit.Username).
+ 			WithField("time", audit.OpTime).WithField("resourceType", audit.ResourceType).
+diff --git a/src/server/middleware/notification/notification.go b/src/server/middleware/notification/notification.go
+index f7fe6c3..2ff6151 100644
+--- a/src/server/middleware/notification/notification.go
++++ b/src/server/middleware/notification/notification.go
+@@ -18,6 +18,7 @@ import (
+ 	"net/http"
+ 
+ 	"github.com/goharbor/harbor/src/lib"
++	"github.com/goharbor/harbor/src/pkg/cpaudit"
+ 	"github.com/goharbor/harbor/src/pkg/notification"
+ 	"github.com/goharbor/harbor/src/pkg/notifier/event"
+ 	"github.com/goharbor/harbor/src/server/middleware"
+@@ -29,9 +30,11 @@ func Middleware(skippers ...middleware.Skipper) func(http.Handler) http.Handler
+ 		res := lib.NewResponseRecorder(w)
+ 		evc := notification.NewEventCtx()
+ 		next.ServeHTTP(res, r.WithContext(notification.NewContext(r.Context(), evc)))
+-		if res.Success() || evc.MustNotify {
++		if (res.Success() || evc.MustNotify) && evc.Events.Len() > 0 {
++			// Coderpunch: attach immutable peer metadata before the async event hand-off.
++			eventCtx := cpaudit.WithClient(r)
+ 			for e := evc.Events.Front(); e != nil; e = e.Next() {
+-				event.BuildAndPublish(r.Context(), e.Value.(event.Metadata))
++				event.BuildAndPublish(eventCtx, e.Value.(event.Metadata))
+ 			}
+ 		}
+ 	}, skippers...)
