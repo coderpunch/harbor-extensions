@@ -6,8 +6,7 @@ on:
     branches: [main]
     paths-ignore:
       - '**/*.md'
-      - '.github/workflows/scan.yml'
-      - 'scripts/scan-release.sh'
+      - '.github/workflows/notify.yml'
 
 permissions: {}
 defaults:
@@ -73,7 +72,6 @@ jobs:
       - name: Build both architectures and check the OCI archives
         run: scripts/build-release.sh "${{ matrix.family }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
         with:
           name: release-input-${{ matrix.family }}
           path: release-out/
@@ -82,9 +80,68 @@ jobs:
           compression-level: 0
           retention-days: 2
 
+  vulnerability:
+    name: Scan eight candidate images
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-input-*
+          path: release-out
+          merge-multiple: true
+      - name: Install pinned Trivy
+        run: |
+          scripts/install-trivy.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - run: scripts/scan-candidate.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: candidate-scans
+          path: scans/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+  acceptance:
+    name: Disposable Harbor regression tests
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-input-*
+          path: release-out
+          merge-multiple: true
+      - name: Prepare candidate assets and isolated services
+        run: scripts/prepare-regression.sh "$RUNNER_TEMP/trial"
+      - name: Private push, pull, grants and latency
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" registry
+      - name: Jobservice scheduling and SFTP round trip
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" jobs
+      - name: Chromium sign-in, permissions, preferences and logout
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" browser
+      - name: Keycloak OIDC, group changes and revocation
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" identity
+      - name: Two-site write fencing, promotion and rollback
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" availability
+
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [checks, build]
+    needs: [checks, build, vulnerability, acceptance]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -123,13 +180,14 @@ jobs:
         with:
           name: signed-release
           path: release/
+          compression-level: 0
           if-no-files-found: error
           overwrite: true
 
   release:
     needs: publish
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -144,6 +202,10 @@ jobs:
         run: |
           [[ $(jq -r .tag release/release.json) == "$TAG" ]]
           [[ $(jq -r .commit release/release.json) == "$GITHUB_SHA" ]]
-          gh release create "$TAG" release/release.json release/release.sigstore.json \
+          for component in core jobservice portal events; do
+            expected=$(jq -er --arg c "$component" '.images[$c].archiveSHA256' release/release.json)
+            echo "$expected  release/harbor-$component.oci.tar" | sha256sum -c -
+          done
+          gh release create "$TAG" release/release.json release/release.sigstore.json release/*.oci.tar \
             -R "$GITHUB_REPOSITORY" --title "Harbor extensions $TAG" \
             --target "$GITHUB_SHA" --notes-file release/notes.md

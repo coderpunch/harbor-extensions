@@ -1,0 +1,44 @@
+name: Harbor Telegram alerts
+
+on:
+  workflow_run:
+    workflows: [Harbor extensions, Scan signed Harbor release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Send one labeled test to the monitoring chat
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+
+jobs:
+  alert:
+    # workflow_run executes on the default branch. Never run the triggering
+    # revision, download its artifacts, or interpolate its text into a shell.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.confirm) ||
+       (github.event_name == 'workflow_run' &&
+        contains(fromJSON('["failure","timed_out","startup_failure","action_required"]'), github.event.workflow_run.conclusion)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: harbor-alerts
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/notify-telegram.py
+          sparse-checkout-cone-mode: false
+      - name: Send a single Telegram notification
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/notify-telegram.py

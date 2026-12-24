@@ -1,0 +1,28 @@
+# Disposable registry regression test
+
+Run as an unprivileged user on a disposable Linux system with the
+[shared service prerequisites](../../access/acceptance/README.md), Python
+`bcrypt` and a Distribution 3.1.5 binary named `docker-registry` on PATH.
+This check starts no Keycloak or Java process. Keep the system offline
+and supply the Core executable and migrations from the same image.
+
+```sh
+python3 -I -B -u integrations/regression/registry/check.py \
+  --core /opt/test/harbor_core --migrations /opt/test/migrations/postgresql
+```
+
+The check starts a fresh database, Redis, Distribution and Core on loopback.
+It creates a private project, uploads an OCI image and checks that anonymous
+requests cannot fetch either its manifest or layer. A pull-only project robot
+must be able to resolve the tag, download the manifest by digest and verify
+the bytes of every referenced object. The same robot must fail to start an
+upload. Credentials and temporary storage are local to the trial.
+
+The performance check times 20 warm pulls through the local TLS frontend.
+Each pull includes a tag lookup and verification of the configuration and
+layer containing 64 KiB of random data. Authentication is outside the timed
+section. The 19th fastest sample must be at most 500 ms by default. Set
+`HARBOR_TEST_PULL_P95_MS` to a whole number from 1 to 5000 to override the
+limit. The sample batch also has a 60-second budget. These limits detect
+large slowdowns on a shared runner. They do not measure production throughput,
+cross-site latency or concurrent client capacity.

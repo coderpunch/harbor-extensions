@@ -14,13 +14,24 @@ releases can also pass signature verification.
 Download `release.json` and `release.sigstore.json` from the chosen
 [GitHub release](https://github.com/coderpunch/harbor-extensions/releases)
 into the current directory. Use Bash, jq, [Cosign 3.1.7](https://github.com/sigstore/cosign/releases/tag/v3.1.7)
-and read access to GHCR. Run these commands from a trusted checkout.
+and a trusted checkout. Registry verification needs GHCR read access.
 
 ```bash
 set -euo pipefail
 verify=(--key signing/cosign.pub --rekor-threshold=0 --timestamp-threshold=0)
 cosign verify-blob "${verify[@]}" --bundle release.sigstore.json release.json
 jq '{tag,commit,upstream,images}' release.json
+```
+
+New releases also provide a multi-platform OCI archive per component.
+Verify the signed inventory first and compare the downloaded file with its
+archive checksum. The archive checksum covers the entire tar file, while the
+image digest identifies the OCI index inside it.
+
+```bash
+component=core
+checksum=$(jq -er --arg c "$component" '.images[$c].archiveSHA256 | select(test("^[0-9a-f]{64}$"))' release.json)
+echo "$checksum  harbor-$component.oci.tar" | sha256sum -c -
 ```
 
 After checking those values, verify the Core image. Repeat for `jobservice`,

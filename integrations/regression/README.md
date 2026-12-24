@@ -1,0 +1,67 @@
+# Disposable Harbor regression tests
+
+The [image workflow](../../.github/workflows/image.yml) tests pull requests
+and code pushes to main. It downloads the same candidate OCI archives used
+by the publishing job. A failed gate stops publication. A successful check
+does not by itself grant permission to merge a pull request.
+
+## Coverage
+
+| Scenario | What fails the check |
+| --- | --- |
+| [Registry and latency](registry/README.md) | Anonymous reads, a push by a read-only robot, a failed authenticated push or pull, wrong OCI bytes, or p95 above 500 ms over 20 warm local pulls of a 64 KiB payload. |
+| [Jobservice](jobs/check.py) | A scheduling or revision error, failed pinned SFTP export or import, or an archive or restored image digest mismatch. |
+| [Portal](browser/session.mjs) | An ordinary account can administer features, the admin change fails to persist after reload, or logout fails to revoke access. Playwright serves the packaged Angular files and uses the real Core API. |
+| [Identity](../access/acceptance/README.md) | Keycloak OIDC sign-in with PKCE, onboarding, role changes, tenant isolation, quota updates or revocation on new grants fail. |
+| [Availability](availability/check.py) | Two isolated sites disagree on the test artifact, the write fence fails, promotion or rollback fails, or rollback proceeds after divergence. The trial supplies three auxiliary health endpoints. Operators still manage traffic routing. |
+
+The latency ceiling catches large slowdowns on one runner. It does not
+measure production capacity. The integration scenarios run on Linux amd64.
+The build and image scans cover Linux amd64 and arm64. Live cloud accounts,
+external SAML providers, multi-node failover and real DNS changes are outside
+these checks.
+
+## Run the same scenarios
+
+Use an unprivileged account on a disposable Ubuntu 24.04 VM. Match the
+hosted runner with Docker, Git, Chrome, Node.js, Java 21, jq and sudo.
+Set `JAVA_HOME_21_X64` to the JDK directory. Populate `release-out/` with
+the current workflow's three `release-input-*` artifacts. The preparation
+script installs OS packages and verifies the downloaded dependencies.
+Run from the repository root.
+
+```bash
+set -euo pipefail
+trial=$(mktemp -d)
+scripts/prepare-regression.sh "$trial"
+for scenario in registry jobs browser identity availability; do
+  scripts/run-regression.sh "$trial" "$scenario"
+done
+```
+
+Each scenario runs in a fresh network and PID namespace. The script enables
+loopback, drops privileges, clears inherited environment variables and runs
+the packaged executable with generated credentials and temporary storage.
+Destroy the VM after testing. Never use production passwords or services.
+
+## Scans and notifications
+
+Before signing, the [candidate scan](../../scripts/scan-candidate.sh) checks
+each platform of all four components. The [daily scan](../../.github/workflows/scan.yml)
+checks the latest signed release by digest at 03:23 UTC. Both fail for any
+High or Critical finding, including an unfixed one, or for a failed or
+incomplete scan. Review lower-severity findings in the JSON reports.
+A failed daily scan leaves existing releases and deployments intact.
+
+The [notification workflow](../../.github/workflows/notify.yml) reports
+failed builds, regression checks, publication and daily scans. It sends one
+message per failed run attempt with a link to GitHub. Successful and canceled
+runs are silent. The workflow runs trusted main code and reads job metadata
+only. It never executes a PR checkout or opens artifacts from the failed run.
+
+For a separate installation, create a GitHub Actions environment named
+`harbor-alerts` limited to the `main` branch. Store `TELEGRAM_BOT_TOKEN` and
+`TELEGRAM_CHAT_ID` as environment secrets. To check routing, open **Actions →
+Harbor Telegram alerts → Run workflow** on main and select the confirmation
+box. A successful run means Telegram accepted the test message. If delivery
+fails, check that workflow's log and the bot's chat permissions.

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Run one scenario per fresh network namespace. Do not pass runner credentials.
+set -euo pipefail
+dest=$(realpath "${1:?prepared directory}")
+scenario=${2:?scenario}
+case $scenario in
+  registry|availability) test_file="integrations/regression/$scenario/check.py"; extra=() ;;
+  browser) test_file=integrations/regression/browser/check.py; extra=(--portal "$dest/portal") ;;
+  jobs) test_file=integrations/regression/jobs/check.py; extra=(--jobservice "$dest/jobservice") ;;
+  identity) test_file=integrations/access/acceptance/run.py; extra=(--keycloak "$dest/keycloak") ;;
+  *) echo 'Unknown regression scenario' >&2; exit 2 ;;
+esac
+(( EUID != 0 ))
+# Limit the process tree to loopback and drop supplementary groups before testing.
+sudo /usr/bin/unshare --net --pid --fork --kill-child --mount-proc /bin/bash -ec '
+  ip link set lo up
+  exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs env -i "${@:3}"
+' -- "$(id -u)" "$(id -g)" \
+  HOME="$dest" LANG=C.UTF-8 JAVA_HOME="$JAVA_HOME_21_X64" \
+  NODE_PATH="$dest/node_modules" CHROMIUM_PATH="$(command -v google-chrome)" \
+  PATH="$dest/bin:/usr/lib/postgresql/16/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  /usr/bin/python3 -I -B -u "$test_file" --core "$dest/core" --migrations "$dest/migrations" "${extra[@]}"

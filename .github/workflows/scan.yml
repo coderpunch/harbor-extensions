@@ -29,16 +29,14 @@ jobs:
       - name: Install pinned verifiers
         run: |
           scripts/install-cosign.sh "$RUNNER_TEMP/tools"
-          url=https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
-          curl -fsSL --retry 3 "$url" -o scanner.tgz
-          echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  scanner.tgz' | sha256sum -c -
-          tar -xzf scanner.tgz -C "$RUNNER_TEMP/tools" trivy
+          scripts/install-trivy.sh "$RUNNER_TEMP/tools"
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - run: scripts/scan-release.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: release-scans
+          overwrite: true
           path: scans/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error

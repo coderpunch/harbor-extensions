@@ -5,7 +5,7 @@ release. A single [release](https://github.com/coderpunch/harbor-extensions/rele
 covers Linux amd64 and arm64. Deploy only the components you need. The
 registry and other unmodified services keep their matching upstream images.
 
-| Private image under `ghcr.io/coderpunch/` | Role |
+| Image under `ghcr.io/coderpunch/` | Role |
 | --- | --- |
 | `harbor-core` | Registry access rules, package gateway, workload identity, audit and database extensions |
 | `harbor-jobservice` | Native SFTP and model transfers, periodic scheduling and database extensions |
@@ -51,7 +51,7 @@ credentials in the browser.
 1. Start with a disposable Harbor installation. Download the release inventory
    and bundle. Follow the [verification guide](signing/README.md) using an
    independently trusted public key. Check the upstream version and commit.
-2. Authenticate to GHCR with private package read access. Set each selected
+2. Use GHCR or the downloadable OCI archives on the release page. Set each selected
    image by its signed index digest. For example, get the Core reference with
    `jq -r '.images.core | "\(.image)@\(.digest)"' release.json`.
    Use the same release for every customized component.
@@ -76,7 +76,10 @@ and SPDX SBOM, then publishes the signed inventory. A tag such as
 `v2.16.0-cp.6` identifies the upstream release and workflow run. A full rerun
 appends the attempt number. A [daily scan](.github/workflows/scan.yml)
 checks the latest signed release at 03:23 UTC and retains reports for 30 days.
-Findings are advisory. No workflow deploys to a cluster.
+The [regression checks](integrations/regression/README.md) run disposable
+Harbor instances before publication. High and Critical findings, incomplete
+scans and failed tests block the release. Failed runs trigger Telegram alerts.
+No workflow deploys to a cluster.
 
 Run `scripts/test-integrations.sh` with Go, Python 3.11+, PyYAML, Helm,
 Node.js, OpenSSL and Bash. For a local Core build, use Buildx, an amd64

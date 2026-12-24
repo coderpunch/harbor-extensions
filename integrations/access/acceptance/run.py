@@ -131,13 +131,15 @@ def frontend(core_port, cert, key):
                 for k, value in res.getheaders():
                     if k.lower() not in {"transfer-encoding", "connection", "content-length"}:
                         self.send_header(k, value)
-                self.send_header("Content-Length", str(len(data)))
+                length = res.getheader("Content-Length", "0") if self.command == "HEAD" else str(len(data))
+                self.send_header("Content-Length", length)
                 self.end_headers()
-                self.wfile.write(data)
+                if self.command != "HEAD":
+                    self.wfile.write(data)
             finally:
                 upstream.close()
 
-        do_GET = do_POST = do_PUT = do_DELETE = forward
+        do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = forward
 
     with ThreadingHTTPServer((IP, 0), Proxy) as server:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -153,7 +155,7 @@ def frontend(core_port, cert, key):
 
 
 @contextlib.contextmanager
-def services(work, args, env, ca, key):
+def services(work, args, env, ca, key, *, core_overrides=None, core_started=None):
     db, pg_pw, redis_pw, admin = work / "postgres", random_value(), random_value(), random_value() + "Ab!"
     pg_port, redis_port, core_port = port(), port(), port()
     local = f"http://{IP}:{core_port}"
@@ -196,12 +198,15 @@ def services(work, args, env, ca, key):
             for name in ("REGISTRY_URL", "PORTAL_URL", "JOBSERVICE_URL", "TRIVY_ADAPTER_URL",
                          "REGISTRY_CONTROLLER_URL", "TOKEN_SERVICE_URL"):
                 core_env[name] = disabled
+            core_env.update(core_overrides or {})
             with process("core", work, core_env, args.core) as core:
                 ready(core, local + "/api/v2.0/ping", True, "Harbor Core")
                 loopback_only(core.pid, "Harbor Core")
                 loopback_only(redis_process.pid, "Redis")
                 print("Harbor Core, PostgreSQL and Redis running on loopback")
                 public = serialization.load_pem_private_key(signing.read_bytes(), password=None).public_key()
+                if core_started is not None:
+                    core_started(core_env)
                 yield origin, admin, public
     finally:
         run("pg_ctl", "-D", db, "-m", "fast", "-w", "-t", "10", "stop", env=env)
@@ -347,15 +352,21 @@ def exercise(work, ca, harbor, broker):
     print("PASS explicit project revocation for newly issued grants and new sign-in")
 
 
-def main():
+def arguments(*extras):
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("core", "migrations", "keycloak"):
+    for option in ("core", "migrations", *extras):
         parser.add_argument("--" + option, type=Path, required=True)
     args = parser.parse_args()
     check(os.geteuid() != 0, "use an unprivileged disposable user")
     check(all(p.is_absolute() and p.exists() for p in vars(args).values()), "supply absolute local paths")
     print("Testing Core sha256", hashlib.sha256(args.core.read_bytes()).hexdigest())
     os.umask(0o077)
+    return args
+
+
+@contextlib.contextmanager
+def fixture():
+    """Each site owns its scratch directory, loopback certificate and service data."""
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         env = dict(PATH=os.environ["PATH"], HOME=tmp, LANG="C.UTF-8", TMPDIR=tmp, TZ="UTC")
@@ -365,7 +376,17 @@ def main():
         run("openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-sha256",
             "-days", "1", "-nodes", "-subj", "/CN=localhost", "-addext",
             "subjectAltName=DNS:localhost,IP:127.0.0.1", "-keyout", key, "-out", ca)
+        previous = session.verify
         session.verify = str(ca)
+        try:
+            yield work, env, ca, key
+        finally:
+            session.verify = previous
+
+
+def main():
+    args = arguments("keycloak")
+    with fixture() as (work, env, ca, key):
         with services(work, args, env, ca, key) as harbor:
             with keycloak(work, args, env, ca, key, harbor[0]) as broker:
                 exercise(work, ca, harbor, broker)

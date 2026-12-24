@@ -35,8 +35,10 @@ for component in "${components[@]}"; do
     cat "$dir/inspect.err" >&2
     exit 1
   fi
-  jq -cn --arg name "$component" --arg image "$image" --arg digest "$digest" \
-    '{key:$name,value:{image:$image,digest:$digest}}' >> release-out/images
+  cp "$dir/image.tar" "release/harbor-$component.oci.tar"
+  archive=$(sha256sum "release/harbor-$component.oci.tar" | cut -d' ' -f1)
+  jq -cn --arg name "$component" --arg image "$image" --arg digest "$digest" --arg archive "$archive" \
+    '{key:$name,value:{image:$image,digest:$digest,archiveSHA256:$archive}}' >> release-out/images
 done
 for component in "${components[@]}"; do
   dir="release-out/$component"
