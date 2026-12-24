@@ -33,6 +33,7 @@ def exercise(env, ca, portal, origin, admin):
                       "email": "viewer@example.test", "realname": "Test Viewer"})
         project = create("/api/v2.0/projects", {"project_name": "demo", "storage_limit": 1 << 30,
                                                 "metadata": {"public": "false"}})
+        group = create("/api/v2.0/usergroups", {"group_name": "north-reviewers", "group_type": 3})
         create("/api/cp/v1/organizations", {"action": "save", "organization": {
             "name": "north", "revision": "0", "budget_gib": 2,
             "policy": {"require_cosign": True},
@@ -46,6 +47,7 @@ def exercise(env, ca, portal, origin, admin):
     public = x509.load_pem_x509_certificate(ca.read_bytes()).public_key()
     spki = public.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     settings = dict(origin=origin, admin=auth, ordinary=ordinary, portal=str(portal),
+                    groupID=int(group.headers["Location"].rsplit("/", 1)[-1]),
                     pin=base64.b64encode(hashlib.sha256(spki).digest()).decode("ascii"))
     child = dict(env)
     for name in ("CHROMIUM_PATH", "NODE_PATH", "FONTCONFIG_PATH", "FONTCONFIG_FILE"):

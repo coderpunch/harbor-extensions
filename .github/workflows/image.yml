@@ -141,7 +141,7 @@ jobs:
 
   acceptance:
     name: Disposable Harbor regression tests
-    needs: build
+    needs: [build, version]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -149,6 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.version.outputs.revision }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -159,9 +160,15 @@ jobs:
         run: scripts/prepare-regression.sh "$RUNNER_TEMP/trial"
       - name: Private push, pull, grants and latency
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" registry
+      - name: Check audit delivery retries and retained native events
+        if: needs.version.outputs.line != '2.15'
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" audit
+      - name: Verify linked and flattened replication
+        if: needs.version.outputs.line != '2.15'
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" linked
       - name: Check concurrent private uploads, downloads and tenant isolation
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" scale
-      - name: Rehearse Harbor 2.15.5 to 2.16.0 schema migration and cold restore
+      - name: Rehearse supported stock schemas and cold restoration
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" schema
       - name: Jobservice scheduling and SFTP round trip
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" jobs

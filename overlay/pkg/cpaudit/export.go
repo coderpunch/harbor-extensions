@@ -4,12 +4,15 @@ package cpaudit
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -17,24 +20,28 @@ import (
 )
 
 type exporter struct {
-	cfg     config
-	trusted []netip.Prefix
-	queue   chan record
-	dropped atomic.Uint64
-	client  *http.Client
-	auth    string
-	stdout  io.Writer
+	cfg                                   config
+	trusted                               []netip.Prefix
+	otlp, jsonQueue                       chan record
+	dropped, rejected, delivered, retries atomic.Uint64
+	jsonDrops, jsonErrors                 atomic.Uint64
+	client                                *http.Client
+	auth                                  string
+	stdout                                io.Writer
 }
 
 // Explicit allowlist. Harbor's Payload and OperationDescription can contain
 // credentials and must not be included in either export.
 type record struct {
-	Time       time.Time `json:"time"`
-	Event      string    `json:"harbor_event"`
-	Username   string    `json:"username"`
-	Project    int64     `json:"project_id"`
-	Resource   string    `json:"resource"`
-	Successful bool      `json:"successful"`
+	Time         time.Time `json:"time"`
+	Event        string    `json:"harbor_event"`
+	Username     string    `json:"username,omitempty"`
+	UserHash     string    `json:"user_hash,omitempty"`
+	Operation    string    `json:"-"`
+	ResourceType string    `json:"-"`
+	Project      int64     `json:"project_id"`
+	Resource     string    `json:"resource"`
+	Successful   bool      `json:"successful"`
 	peer
 }
 
@@ -53,18 +60,45 @@ func (e *exporter) observe(ctx context.Context, a *model.AuditLogExt) *model.Aud
 		return a
 	}
 	client, _ := ctx.Value(clientKey{}).(peer)
-	if e.queue != nil {
+	if e.cfg.Pseudonymize {
+		client = peer{}
+	}
+	if e.otlp != nil || e.jsonQueue != nil {
 		r := record{
-			Event: event, Time: a.OpTime.UTC(), Username: clean(a.Username, 255), Project: a.ProjectID,
+			Event: event, Time: a.OpTime.UTC(), Project: a.ProjectID,
+			Operation: a.Operation, ResourceType: a.ResourceType,
 			Resource: clean(a.Resource, 1024), Successful: a.IsSuccessful, peer: client,
+		}
+		if e.cfg.Pseudonymize {
+			if a.Username != "" {
+				sum := sha256.Sum256([]byte(a.Username))
+				r.UserHash = hex.EncodeToString(sum[:])
+			}
+			// User and membership events can reference a different user.
+			if a.ResourceType == "user" || a.ResourceType == "member" ||
+				(a.Username != "" && strings.Contains(strings.ToLower(r.Resource), strings.ToLower(a.Username))) {
+				r.Resource = "[redacted]"
+			}
+		} else {
+			r.Username = clean(a.Username, 255)
 		}
 		if r.Time.IsZero() {
 			r.Time = time.Now().UTC()
 		}
-		select {
-		case e.queue <- r:
-		default:
-			e.dropped.Add(1)
+		// Keep a throttled collector from blocking JSON or native logging.
+		if e.jsonQueue != nil {
+			select {
+			case e.jsonQueue <- r:
+			default:
+				e.jsonDrops.Add(1)
+			}
+		}
+		if e.otlp != nil {
+			select {
+			case e.otlp <- r:
+			default:
+				e.dropped.Add(1)
+			}
 		}
 	}
 	if e.cfg.Enrich && client != (peer{}) {
@@ -85,34 +119,37 @@ func (e *exporter) observe(ctx context.Context, a *model.AuditLogExt) *model.Aud
 	return a
 }
 
-func (e *exporter) run() {
+func (e *exporter) runJSON() {
+	encoder := json.NewEncoder(e.stdout)
+	for r := range e.jsonQueue {
+		if encoder.Encode(r) != nil {
+			e.jsonErrors.Add(1)
+		}
+	}
+}
+
+func (e *exporter) runOTLP() {
+	for first := range e.otlp {
+		batch := []record{first}
+		// The only reader can drain a snapshot of the queue without waiting.
+		for n := min(len(e.otlp), 63); n > 0; n-- {
+			batch = append(batch, <-e.otlp)
+		}
+		unconfirmed := e.send(batch)
+		e.rejected.Add(unconfirmed)
+		e.delivered.Add(uint64(len(batch)) - unconfirmed)
+	}
+}
+
+func (e *exporter) reportLosses() {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	var rejected, writeErrors uint64
-	encoder := json.NewEncoder(e.stdout)
-	for {
-		select {
-		case <-ticker.C:
-			if n := e.dropped.Swap(0); n+rejected+writeErrors > 0 {
-				log.Printf("Harbor audit export in the last minute: %d queue drops, %d unconfirmed OTLP records, %d JSON write errors", n, rejected, writeErrors)
-				rejected, writeErrors = 0, 0
-			}
-		case first := <-e.queue:
-			batch := []record{first}
-			// This worker is the sole consumer. Drain the current burst without waiting.
-			for len(batch) < 64 && len(e.queue) > 0 {
-				batch = append(batch, <-e.queue)
-			}
-			if e.stdout != nil {
-				for _, r := range batch {
-					if encoder.Encode(r) != nil {
-						writeErrors++
-					}
-				}
-			}
-			if e.client != nil {
-				rejected += e.send(batch)
-			}
+	var dropped, rejected, skipped, failed uint64
+	for range ticker.C {
+		d, r, s, f := e.dropped.Load(), e.rejected.Load(), e.jsonDrops.Load(), e.jsonErrors.Load()
+		if d != dropped || r != rejected || s != skipped || f != failed {
+			log.Printf("Harbor audit export in the last minute: %d OTLP queue drops, %d unconfirmed OTLP records, %d JSON queue drops, %d JSON write errors", d-dropped, r-rejected, s-skipped, f-failed)
+			dropped, rejected, skipped, failed = d, r, s, f
 		}
 	}
 }

@@ -209,7 +209,7 @@ def services(work, args, env, ca, key, *, core_overrides=None, core_started=None
                     core_started(core_env)
                 yield origin, admin, public
     finally:
-        run("pg_ctl", "-D", db, "-m", "fast", "-w", "-t", "10", "stop", env=env)
+        run("pg_ctl", "-D", db, "-m", "fast", "-w", "-t", "30", "stop", env=env)
 
 
 @contextlib.contextmanager
@@ -325,30 +325,63 @@ def exercise(work, ca, harbor, broker):
     check(reconcile.reconcile(api, policy, bootstrap=True) == 1, "unexpected bootstrap plan")
     reconcile.reconcile(api, policy, apply=True, bootstrap=True, client_secret=secret_path)
     check(reconcile.reconcile(api, policy, bootstrap=True) == 0, "bootstrap drifted")
-    for project in ("acme-apps", "other-apps"):
+    for project in ("acme-apps", "other-apps", "org-apps"):
         api.request("POST", "/projects", dict(project_name=project, metadata={"public": "false"}))
     check(reconcile.reconcile(api, policy, apply=True) == 4, "quota or grants missing")
     check(reconcile.reconcile(api, policy) == 0, "grants or quota drifted")
     print("PASS issuer, private projects, exact group roles, quota and idempotence")
+    # Reuse the two real Harbor group identities with a separate project.
+    # Leave the reconciler as the sole owner of acme-apps.
+    def save_org(document):
+        session.cookies.clear()
+        try:
+            result = call(session, "POST", origin + "/api/cp/v1/organizations", auth=("admin", admin),
+                          headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"},
+                          json=dict(action="save", organization=document)).json()
+            check(result["principals_supported"], "organization group support unavailable")
+            return result["organizations"][0]
+        finally:
+            session.cookies.clear()
+
+    source = api.request("GET", "/projects/acme-apps")["project_id"]
+    grants = api.request("GET", f"/projects/{source}/members?page_size=100")
+    ids = {m["entity_name"]: m["entity_id"] for m in grants if m["entity_type"] == "g"}
+    groups = [dict(group_id=ids[name], group_name=name, group_type=reconcile.OIDC_GROUP, role=role)
+              for name, role in (("harbor-acme-read", "guest"), ("harbor-acme-write", "developer"))]
+    project_id = api.request("GET", "/projects/org-apps")["project_id"]
+    org = save_org(dict(name="acme", revision="0", budget_gib=4, members=[], groups=groups,
+                        projects=[dict(name="org-apps", project_id=project_id, quota_gib=2)]))
     cli = browser_login(origin, issuer, password)
     entitlement(origin, public, cli, "acme-apps", {"pull"})
     entitlement(origin, public, cli, "other-apps", set())
+    entitlement(origin, public, cli, "org-apps", {"pull"})
     print("PASS PKCE sign-in, onboarding, reader pull, denied push and second project isolation")
     change_groups(issuer, kc_admin)
     time.sleep(LIFETIME + 2)
     entitlement(origin, public, cli, "acme-apps", {"pull", "push"})
+    entitlement(origin, public, cli, "org-apps", {"pull", "push"})
     print("PASS Harbor CLI refresh picked up changed Keycloak group without another login")
     policy["projects"][0]["groups"]["harbor-acme-write"] = "guest"
     policy["projects"][0]["storage_gib"] = 75
     check(reconcile.reconcile(api, policy, apply=True) == 2, "role and quota changes failed")
     entitlement(origin, public, cli, "acme-apps", {"pull"})
+    # Reconciliation of a different project must not affect these grants.
+    entitlement(origin, public, cli, "org-apps", {"pull", "push"})
+    groups[1]["role"] = "guest"
+    org = save_org(dict(org, groups=groups))
+    entitlement(origin, public, cli, "org-apps", {"pull"})
     print("PASS role downgrade and quota change")
     policy["projects"][0]["groups"]["harbor-acme-write"] = "absent"
     check(reconcile.reconcile(api, policy, apply=True) == 1, "grant removal failed")
     entitlement(origin, public, cli, "acme-apps", set())
     check(reconcile.reconcile(api, policy, apply=True) == 0, "revoked role was recreated")
+    entitlement(origin, public, cli, "org-apps", {"pull"})
+    save_org(dict(org, groups=[]))
+    entitlement(origin, public, cli, "org-apps", set())
     fresh = browser_login(origin, issuer, password)
     entitlement(origin, public, fresh, "acme-apps", set())
+    entitlement(origin, public, fresh, "org-apps", set())
+    print("PASS managed organization OIDC group grants, independent downgrade and revocation")
     print("PASS explicit project revocation for newly issued grants and new sign-in")
 
 
@@ -387,7 +420,8 @@ def fixture():
 def main():
     args = arguments("keycloak")
     with fixture() as (work, env, ca, key):
-        with services(work, args, env, ca, key) as harbor:
+        settings = dict(QUOTA_UPDATE_PROVIDER="db", HARBOR_ORGANIZATIONS="true")
+        with services(work, args, env, ca, key, core_overrides=settings) as harbor:
             with keycloak(work, args, env, ca, key, harbor[0]) as broker:
                 exercise(work, ca, harbor, broker)
 

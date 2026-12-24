@@ -79,7 +79,7 @@ func TestLocalSQS(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer queue.db.Close()
-			h := handler(token, []Destination{{Name: "local", Kind: "sqs"}}, queue)
+			h := handler(token, "", []Destination{{Name: "local", Kind: "sqs"}}, queue)
 			if incoming(h, "POST", "/events", "Bearer "+token, "application/json", push).Code != 202 {
 				t.Fatal("ingress failed")
 			}
@@ -144,7 +144,7 @@ func TestLocalOpenSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer q.db.Close()
-	h := handler(token, []Destination{dest}, q)
+	h := handler(token, "", []Destination{dest}, q)
 	send := func(body string) {
 		t.Helper()
 		if incoming(h, "POST", "/events", "Bearer "+token, "application/json", body).Code != 202 {

@@ -4,5 +4,6 @@
   "workloadIdentity": true,
   "organizations": true,
   "reports": true,
+  "packages": true,
   "administration": true
 }

@@ -10,6 +10,8 @@ const original = {
     projects:[{project_id:7, name:'images', quota_gib:50}],
     members:[{user_id:5, username:'alice', role:'admin'}, {user_id:9, username:'bob', role:'none'}],
 };
+const team = {group_id:22, group_name:'qa-readers', group_type:3, role:'guest'};
+const managed = {...original, groups:[team], projects:[{...original.projects[0], allow_project_robots:true}]};
 
 test('new organizations start at revision zero with numeric IDs and whole GiB values', () => {
     const draft = structuredClone(original);
@@ -84,8 +86,47 @@ test('inherited project controls have explicit release and sparse save semantics
     }
 });
 
+test('registered groups require exact names, unique IDs, known providers and non-admin roles', () => {
+    const check = groups => organizationDraft({...original, groups}, original, true);
+    for (const [group_type, role] of [[1,'limited_guest'], [2,'guest'], [3,'developer'], [3,'none']]) {
+        const group = {...team, group_type, role};
+        assert.deepEqual(check([{...group, group_id:'22'}]).groups, [group]);
+    }
+    for (const group_id of ['0', -1, '1.5', '2147483648']) {
+        assert.throws(() => check([{...team, group_id}]), /Group ID/);
+    }
+    for (const group_name of ['', '    ', 'qa\0']) {
+        assert.throws(() => check([{...team, group_name}]), /registered Harbor group/);
+    }
+    for (const group_type of ['3', 0, 4, null]) {
+        assert.throws(() => check([{...team, group_type}]), /provider/);
+    }
+    for (const role of ['owner', 'admin', '']) {
+        assert.throws(() => check([{...team, role}]), /non-administrator role/);
+    }
+    assert.throws(() => check([{...team, manager:true}]), /Unsupported group/);
+    assert.throws(() => check([team, {...team, group_name:'other'}]), /only once/);
+    assert.throws(() => check([team, {...team, group_type:1, group_id:23}]), /only once/);
+    assert.throws(() => check(Array(101).fill(team)), /100 groups/);
+});
+
+test('omitted controls retain group grants and project-specific robot settings', () => {
+    assert.deepEqual(organizationDraft(original, managed, true), managed);
+    const released = {...original, groups:[], projects:[{...original.projects[0], allow_project_robots:false}]};
+    assert.deepEqual(organizationDraft(released, managed, true), released);
+    assert.deepEqual(organizationDraft(released, managed, false), managed);
+    assert.deepEqual(organizationDraft(managed, original, false), original);
+    const newProject = {project_id:99, name:'new', quota_gib:1};
+    const change = {...original, projects:[newProject, ...original.projects]};
+    assert.deepEqual(organizationDraft(change, managed, true), {...managed, projects:[newProject, ...managed.projects]});
+    for (const allow_project_robots of ['false', 1, null, {}]) {
+        assert.throws(() => organizationDraft({...original, projects:[{...newProject, allow_project_robots}]},
+            original, true), /Unsupported project robot/);
+    }
+});
+
 // Optional browser exercise with isolated Core responses and no registry traffic.
-test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async t => {
+async function harness(t) {
     const { chromium } = createRequire(import.meta.url)('playwright-core');
     const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH, headless:true});
     t.after(() => browser.close());
@@ -108,16 +149,26 @@ test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async 
         const root = document.getElementById('tab');
         document.querySelector('dialog').showModal();
         window.changes = [];
-        window.mount = (admin, writable, existing, status, localAdmin = admin, policy) => {
+        window.mount = (admin, writable, existing, status, localAdmin = admin, policy, principals) => {
             window.dispose?.();
-            const data = policy === undefined ? org : {...org, policy};
+            const data = {...org, ...principals, policy};
             window.dispose = mountOrganizations(root, {
                 isAdmin:localAdmin,
                 request:async (path, options) => {
+                    if (path.startsWith('/api/v2.0/usergroups?')) {
+                        const uri = new URL(path, location.href);
+                        if (!admin || !writable || options?.body) throw Error('Invalid group lookup');
+                        const name = uri.searchParams.get('group_name');
+                        if (name === 'unavailable') throw Error('Unavailable');
+                        if (name === 'pending') await new Promise(resolve => { window.finishLookup = resolve; });
+                        const item = {group_name:'qa-readers', id:22, group_type:3};
+                        return [item, {...item, id:99, group_name:'qa-readers-us'}];
+                    }
                     if (path !== '/api/cp/v1/organizations') throw Error('Incorrect path');
                     if (options.body) window.changes.push(options);
                     if (status >= 400 && (options.body || status !== 409)) throw Object.assign(Error('Changed'), {status});
                     return {system_admin:admin, writable, policy_supported:policy !== undefined,
+                        principals_supported:principals !== undefined,
                         organizations:existing ? [data] : []};
                 },
             });
@@ -127,11 +178,18 @@ test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async 
     const click = name => page.getByRole('button', {name, exact:true}).click();
     const count = async () => page.evaluate(() => window.changes.length);
     const fits = () => page.locator('section').evaluate(node => node.scrollWidth <= node.clientWidth);
+    return {page, click, count, fits, errors};
+}
+
+test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async t => {
+    const {page, click, count, fits, errors} = await harness(t);
     await click('New organization');
     assert.equal(await page.getByText('Inherited project policy').count(), 0);
+    assert.equal(await page.getByRole('button', {name:'Add group'}).count(), 0);
     await page.getByLabel('Organization name').fill('north');
     await page.getByLabel('Storage budget').fill('25');
     await click('Add project');
+    assert.equal(await page.getByLabel('Allow project robots').count(), 0);
     await page.getByLabel('Project name').fill('images');
     await page.getByLabel('Project ID').fill('7');
     await page.getByLabel('Quota (GiB)').fill('30');
@@ -248,5 +306,115 @@ test('organization forms in Chromium', {skip:!process.env.CHROMIUM_PATH}, async 
     await page.getByText(/Check the Portal and Core versions/).waitFor();
     assert.equal(await page.getByRole('form').count(), 0);
     assert.equal(await count(), 6);
+    assert.deepEqual(errors, []);
+});
+
+test('system admins review group grants and opt into project robots in Chromium',
+    {skip:!process.env.CHROMIUM_PATH}, async t => {
+    const {page, click, fits, errors, count} = await harness(t);
+    const open = async (admin, writable, data) => {
+        await page.evaluate(args => window.mount(...args), [admin, writable, true, 200, admin, undefined, data]);
+        await click('Open north');
+    };
+    const saved = () => page.evaluate(() => window.changes.at(-1).body.organization);
+    const robots = page.getByLabel('Allow project robots');
+    const groupRole = page.getByLabel('Group role');
+    const addGroup = page.getByRole('button', {name:'Add group'});
+    const confirm = page.getByRole('dialog', {name:'Save north?'});
+    await open(true, true, original);
+    assert.equal(await robots.isChecked(), false);
+    await robots.check();
+    await addGroup.click();
+    const name = page.getByLabel('Group name');
+    const id = page.getByLabel('Group ID');
+    const provider = page.getByLabel('Group provider');
+    await name.fill('qa-read');
+    await click('Find group');
+    await page.getByText(/No exact match/).waitFor();
+    assert.equal(await id.inputValue(), '');
+    await name.fill('unavailable');
+    await click('Find group');
+    await page.getByText(/Lookup unavailable/).waitFor();
+    await name.fill('pending');
+    await click('Find group');
+    await id.fill('15');
+    await page.evaluate(() => window.finishLookup());
+    assert.equal(await id.inputValue(), '15');
+    assert.equal(await page.getByText(/No exact match/).count(), 0);
+    await name.fill('qa-readers');
+    await click('Find group');
+    await page.getByText('Found OIDC group · ID 22', {exact:true}).waitFor();
+    assert.equal(await id.inputValue(), '22');
+    assert.equal(await provider.inputValue(), '3');
+    await name.fill('qa');
+    assert.equal(await id.inputValue(), '');
+    assert.equal(await provider.inputValue(), '');
+    await name.fill('qa-readers');
+    await id.fill('22');
+    await provider.selectOption('3');
+    assert.equal(await groupRole.locator('option[value=admin]').count(), 0);
+    assert.equal(await groupRole.inputValue(), 'none');
+    await groupRole.selectOption('guest');
+    assert.equal(await fits(), true);
+    await click('Review changes');
+    await confirm.getByText(/qa-readers \(Guest\)/).waitFor();
+    await confirm.getByText(/administrators can create and manage robot accounts in images/).waitFor();
+    await click('Back');
+    assert.equal(await count(), 0);
+    await click('Review changes');
+    await click('Confirm');
+    assert.deepEqual(await saved(), managed);
+
+    await open(true, true, managed);
+    await page.getByText('OIDC · ID 22', {exact:true}).waitFor();
+    assert.equal(await robots.isChecked(), true);
+    await groupRole.selectOption('developer');
+    await click('Review changes');
+    await confirm.getByText(/qa-readers \(Developer\)/).waitFor();
+    await click('Back');
+    await click('Remove group qa-readers');
+    await robots.uncheck();
+    await click('Review changes');
+    await confirm.getByText(/Revoke managed grants for qa-readers/).waitFor();
+    await confirm.getByText(/Remove existing project robots/).waitFor();
+    await click('Confirm');
+    assert.deepEqual(await saved(), {...original, groups:[], projects:[{...original.projects[0], allow_project_robots:false}]});
+
+    await open(true, true, managed);
+    await click('Remove project images');
+    await click('Add project');
+    await page.getByLabel('Project ID').fill('7');
+    assert.equal(await robots.isChecked(), true);
+    await page.getByLabel('Project ID').fill('8');
+    assert.equal(await robots.isChecked(), false);
+    await robots.check();
+    await page.getByLabel('Project ID').fill('9');
+    assert.equal(await robots.isChecked(), false);
+
+    await open(false, true, managed);
+    await page.getByText('Project robots allowed').waitFor();
+    await page.getByText('OIDC · ID 22', {exact:true}).waitFor();
+    await page.getByRole('group', {name:'group qa-readers'}).getByText('Guest').waitFor();
+    assert.equal(await groupRole.count(), 0);
+    assert.equal(await robots.count(), 0);
+    assert.equal(await addGroup.count(), 0);
+    assert.equal(await page.getByRole('button', {name:'Find group'}).count(), 0);
+    assert.equal(await page.getByRole('button', {name:/Remove group/}).count(), 0);
+    await page.getByLabel('Quota (GiB)').fill('91');
+    await click('Review changes');
+    await click('Confirm');
+    assert.deepEqual(await saved(), {...managed, projects:[{...managed.projects[0], quota_gib:91}]});
+
+    await open(true, false, managed);
+    assert.equal(await page.locator('form :is(input,select,button)').count(), 0);
+    assert.equal(await fits(), true);
+    await page.getByText('Project robots allowed').waitFor();
+    await open(true, true, {...managed, groups:[{...team, new_control:true}]});
+    await page.getByText(/Unsupported group settings/).waitFor();
+    assert.equal(await page.getByRole('form').count(), 0);
+    await open(true, true, {...managed, projects:[{...original.projects[0], allow_project_robots:'false'}]});
+    await page.getByText(/Unsupported project robot setting/).waitFor();
+    assert.equal(await page.getByRole('form').count(), 0);
+    assert.equal(await count(), 3);
     assert.deepEqual(errors, []);
 });

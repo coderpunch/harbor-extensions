@@ -4,5 +4,6 @@
   "workloadIdentity": false,
   "organizations": false,
   "reports": false,
+  "packages": false,
   "administration": false
 }

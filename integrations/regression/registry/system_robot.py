@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
 import requests
 
+import delegated_robot
 from fixture import request, run, token
 
 
@@ -19,19 +20,26 @@ def issuer(work, cert, key):
     jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(signing.public_key()))
     jwk.update(use="sig", kid="test", alg="RS256")
     document = json.dumps({"keys": [jwk]}).encode()
+    offline_contact = threading.Event()
 
     class Keys(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            if self.path != "/keys":
+            if self.path == "/keys":
+                response = document
+            elif self.path == "/.well-known/openid-configuration":
+                response = json.dumps({"issuer": url, "jwks_uri": url + "/keys"}).encode()
+            else:
+                if self.path.startswith("/offline"):
+                    offline_contact.set()
                 return self.send_error(404)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(document)))
+            self.send_header("Content-Length", str(len(response)))
             self.end_headers()
-            self.wfile.write(document)
+            self.wfile.write(response)
 
     with HTTPServer((run.IP, 0), Keys) as server:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -39,20 +47,25 @@ def issuer(work, cert, key):
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         url = f"https://{run.IP}:{server.server_port}"
         # Establish trust before the disposable Harbor database has any robots.
-        anchor = dict(username="wi-anchor", issuer=url, jwks_url=url + "/keys",
-                      ca_bundle=cert.read_text(), audience="urn:harbor-test", subject="anchor",
-                      robot_id=999998, robot_name="robot$private+anchor",
+        shared = dict(issuer=url, ca_bundle=cert.read_text(), subject="anchor",
                       api_access=True, federated_only=True, disabled=True)
+        anchor = dict(shared, username="wi-anchor", audience="urn:harbor-test",
+                      discovery_url=url + "/.well-known/openid-configuration",
+                      robot_id=999998, robot_name="robot$private+anchor")
+        direct = dict(shared, username="wi-direct", audience="urn:harbor-direct",
+                      jwks_url=url + "/keys", robot_id=999997, robot_name="robot$private+direct")
+        delegated, offline = delegated_robot.mount(url)
         policy = dict(allow_system_robots=True, secretless_system_prefix="federated-",
-                      secretless_prefix="federated-", bindings=[anchor])
+                      secretless_prefix="federated-", bindings=[anchor, direct, delegated])
         path = run.local_file(work / "workload.json", json.dumps(policy))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield path, signing
+            yield path, (signing, offline)
         finally:
             server.shutdown()
             thread.join()
+        run.check(not offline_contact.is_set(), "unexpected HTTP request to the offline issuer")
 
 
 def check_session_isolation(origin, admin, valid, invalid):
@@ -88,7 +101,9 @@ def check_permissions(api, item, credentials, read_basic):
               "repository write did not respect robot permissions")
 
 
-def exercise(origin, admin, public, signing):
+def exercise(origin, admin, public, keys):
+    signing, offline = keys
+
     def api(method, path, expected=200, body=None, *, auth=("admin", admin)):
         # Never carry an administrator session over to a workload request.
         run.session.cookies.clear()
@@ -99,6 +114,11 @@ def exercise(origin, admin, public, signing):
         return run.call(run.session, method, origin + "/api/" + path, expected,
                         auth=auth, json=body, headers=headers)
 
+    delegated_robot.reserve(api)
+    for username in ("wi-anchor", "wi-direct", delegated_robot.USERNAME):
+        result = api("POST", "cp/v1/identity", body={"username": username}).json()
+        run.check(result["usable_keys"] == 1, "unexpected verification key count")
+    print("PASS local OIDC discovery, direct JWKS and offline key probes")
     for project in ("second", "unassigned"):
         api("POST", "v2.0/projects", 201, {"project_name": project, "metadata": {"public": "false"}})
     role = dict(name="federated-builder", level="system", duration=1, permissions=[
@@ -235,3 +255,5 @@ def exercise(origin, admin, public, signing):
     exchange("second", "pull", [], status=401)
     api("GET", "v2.0/projects/second/repositories", 401, auth=credentials)
     print("PASS permission changes, disabled and deleted system robots enforced on next REST call and exchange")
+
+    delegated_robot.exercise(api, origin, offline, signing)

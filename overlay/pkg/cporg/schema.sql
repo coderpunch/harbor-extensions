@@ -31,6 +31,50 @@ CREATE TABLE IF NOT EXISTS public.cp_org_members_v1 (
     UNIQUE (organization,username)
 );
 
+CREATE TABLE IF NOT EXISTS public.cp_org_groups_v1 (
+    organization text NOT NULL REFERENCES public.cp_orgs_v1(name),
+    group_id integer NOT NULL REFERENCES public.user_group(id),
+    group_name text NOT NULL,
+    group_type smallint NOT NULL CHECK (group_type IN (1,2,3)),
+    role text NOT NULL CHECK (role IN ('developer','guest','limited_guest','none')),
+    PRIMARY KEY (organization,group_id),
+    UNIQUE (organization,group_name)
+);
+CREATE INDEX IF NOT EXISTS cp_org_group_reference_v1 ON public.cp_org_groups_v1 (group_id);
+
+-- An opt-in belongs to exactly one managed project. The FK also prevents
+-- older organization writers from unknowingly removing a live opt-in.
+CREATE TABLE IF NOT EXISTS public.cp_org_robots_v1 (
+    project_id integer PRIMARY KEY REFERENCES public.cp_org_projects_v1(project_id)
+);
+
+-- A separate trigger survives old Core versions reinstalling the v1 guards.
+CREATE OR REPLACE FUNCTION public.cp_org_group_guard_v1() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'cp_orgs_v1' THEN
+        -- Editors must first detach and verify the managed group grants.
+        IF EXISTS (SELECT FROM public.cp_org_groups_v1 WHERE organization = OLD.name) THEN
+            RAISE EXCEPTION 'organization controls this group roster' USING ERRCODE = '23514';
+        END IF;
+    ELSIF EXISTS (SELECT FROM public.cp_org_groups_v1 WHERE group_id = OLD.id)
+          AND (TG_OP = 'DELETE' OR NEW.id IS DISTINCT FROM OLD.id
+               OR NEW.group_name IS DISTINCT FROM OLD.group_name
+               OR NEW.group_type IS DISTINCT FROM OLD.group_type
+               OR NEW.ldap_group_dn IS DISTINCT FROM OLD.ldap_group_dn) THEN
+        RAISE EXCEPTION 'organization controls this group identity' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS cp_org_group_guard_v1 ON public.user_group;
+CREATE TRIGGER cp_org_group_guard_v1 BEFORE UPDATE OR DELETE ON public.user_group
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_group_guard_v1();
+DROP TRIGGER IF EXISTS cp_org_group_guard_v1 ON public.cp_orgs_v1;
+CREATE TRIGGER cp_org_group_guard_v1 BEFORE UPDATE OR DELETE ON public.cp_orgs_v1
+FOR EACH ROW EXECUTE FUNCTION public.cp_org_group_guard_v1();
+
 -- Both native Harbor APIs and background jobs write these tables. The managing
 -- transaction removes the association under locks and reinstates it before
 -- commit. There is no session flag that can accidentally leak into the pool.
@@ -87,6 +131,14 @@ BEGIN
         -- The public robot API always sets visible and a real creator ID.
         IF TG_OP = 'INSERT' AND NOT NEW.visible AND NEW.creator_type = 'local'
            AND NEW.creator_ref = 0 AND NEW.description = 'for scan' AND NEW.duration = -1 THEN
+            RETURN NEW;
+        END IF;
+        -- Allow Harbor's normal project robot lifecycle only with explicit
+        -- approval. Never convert a scanner robot or move an identity.
+        IF NEW.visible AND (TG_OP = 'INSERT' OR
+            (OLD.visible AND NEW.id = OLD.id AND NEW.project_id = OLD.project_id
+             AND NEW.name IS NOT DISTINCT FROM OLD.name))
+           AND EXISTS (SELECT FROM public.cp_org_robots_v1 WHERE project_id = NEW.project_id) THEN
             RETURN NEW;
         END IF;
         blocked := EXISTS (SELECT FROM public.cp_org_projects_v1

@@ -4,8 +4,14 @@ package cpaudit
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	collector "go.opentelemetry.io/proto/otlp/collector/logs/v1"
@@ -29,15 +35,25 @@ func marshal(records []record) ([]byte, error) {
 			Body:                 &common.AnyValue{Value: &common.AnyValue_StringValue{StringValue: r.Event}},
 			SeverityNumber:       logs.SeverityNumber_SEVERITY_NUMBER_INFO,
 			Attributes: []*common.KeyValue{
-				text("user.name", r.Username),
+				text("harbor.audit.operation", r.Operation),
+				text("harbor.audit.resource.type", r.ResourceType),
+				text("harbor.audit.resource.name", r.Resource),
 				text("harbor.resource", r.Resource),
 				{Key: "harbor.project.id", Value: &common.AnyValue{Value: &common.AnyValue_IntValue{IntValue: r.Project}}},
 				{Key: "harbor.success", Value: &common.AnyValue{Value: &common.AnyValue_BoolValue{BoolValue: r.Successful}}},
 			},
 		}
+		if r.UserHash != "" {
+			entry.Attributes = append(entry.Attributes, text("user.hash", r.UserHash))
+		} else if r.Username != "" {
+			entry.Attributes = append(entry.Attributes, text("user.name", r.Username))
+		}
+		outcome := "success"
 		if !r.Successful {
+			outcome = "failure"
 			entry.SeverityNumber = logs.SeverityNumber_SEVERITY_NUMBER_WARN
 		}
+		entry.Attributes = append(entry.Attributes, text("harbor.audit.outcome", outcome))
 		if r.IP != "" {
 			entry.Attributes = append(entry.Attributes, text("client.address", r.IP))
 		}
@@ -52,17 +68,68 @@ func marshal(records []record) ([]byte, error) {
 	}}})
 }
 
-// Return the count of unconfirmed records without logging request data,
-// credentials, collector URLs or server-supplied error messages.
+const retryWindow = 2 * time.Minute
+
+// retryAfter returns the minimum collector-requested delay. Saturate large
+// values at our total budget to avoid overflow or premature retransmission.
+func retryAfter(header string) time.Duration {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0
+	}
+	if strings.Trim(header, "0123456789") == "" {
+		n, err := strconv.ParseUint(header, 10, 64)
+		if err != nil || n >= uint64(retryWindow/time.Second) {
+			return retryWindow
+		}
+		return time.Duration(n) * time.Second
+	}
+	if when, err := http.ParseTime(header); err == nil {
+		return max(0, time.Until(when))
+	}
+	return 0
+}
+
+// Return the final count of unconfirmed records. A batch is serialized only
+// once, including its observation timestamps. Never retry JSON or Harbor's
+// database/syslog call, and never expose the destination or its responses.
 func (e *exporter) send(batch []record) uint64 {
 	n := uint64(len(batch))
 	body, err := marshal(batch)
 	if err != nil {
 		return n
 	}
-	req, err := http.NewRequest(http.MethodPost, e.cfg.Endpoint, bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(context.Background(), retryWindow)
+	defer cancel()
+	end, _ := ctx.Deadline()
+	backoff := time.Second
+	for {
+		rejected, retry, minimum := e.post(ctx, body, n)
+		if !retry {
+			return rejected
+		}
+		// Exponential delay with jitter, respecting both forms of Retry-After.
+		wait := max(minimum, backoff/2+rand.N(backoff/2))
+		if wait >= time.Until(end) {
+			return n
+		}
+		select {
+		case <-ctx.Done():
+			return n
+		case <-time.After(wait):
+		}
+		if ctx.Err() != nil {
+			return n
+		}
+		e.retries.Add(1)
+		backoff = min(backoff*2, 16*time.Second)
+	}
+}
+
+func (e *exporter) post(ctx context.Context, body []byte, n uint64) (rejected uint64, retry bool, minimum time.Duration) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.cfg.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return n
+		return n, false, 0
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	if e.auth != "" {
@@ -70,21 +137,30 @@ func (e *exporter) send(batch []record) uint64 {
 	}
 	resp, err := e.client.Do(req)
 	if err != nil {
-		return n
+		// Retry disconnects and timeouts. Repeating a failed trust check is
+		// unhelpful. Never relax TLS verification after an error.
+		var trust *tls.CertificateVerificationError
+		return n, ctx.Err() == nil && !errors.As(err, &trust), 0
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return n
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return n, true, retryAfter(resp.Header.Get("Retry-After"))
+	case http.StatusOK:
+		// Partial success is final under OTLP. A malformed success could
+		// already have been committed. Retrying it risks duplicating records.
+	default:
+		return n, false, 0
 	}
 	const limit = 65536
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	var result collector.ExportLogsServiceResponse
 	if err != nil || len(data) > limit || proto.Unmarshal(data, &result) != nil {
-		return n
+		return n, false, 0
 	}
-	rejected := result.GetPartialSuccess().GetRejectedLogRecords()
-	if rejected < 0 || uint64(rejected) > n {
-		return n
+	lost := result.GetPartialSuccess().GetRejectedLogRecords()
+	if lost < 0 || uint64(lost) > n {
+		return n, false, 0
 	}
-	return uint64(rejected)
+	return uint64(lost), false, 0
 }

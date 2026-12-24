@@ -15,24 +15,27 @@ import test_rollout as fixture
 
 
 class Cluster(fixture.Fake):
-    def __init__(self, failure=None):
+    def __init__(self, failure=None, source=m.DEFAULT):
         super().__init__()
         self.failure = failure
         self.phases = []
+        self.source = source
+        self.target_revision = 8 if source == m.TARGET else 9
 
     def run(self, tool, sub, *args, **kwargs):
         if (tool, sub) == ("helm", "template"):
             self.commands.append((tool, sub, *args))
             raw = fixture.REAL_RUN(tool, sub, *args)
             values = r.read_json(args[-1])
-            n = {"current": 7, "stopped": 8, "v2.16.0-cp.8": 9}[args[-1].stem]
+            n = {"current": 7, "stopped": 8, "v2.16.0-cp.8": self.target_revision}[args[-1].stem]
             self.releases[n] = (values, raw)
             return raw
         return super().run(tool, sub, *args, **kwargs)
 
     def helm(self, sub, args):
         if sub == "history":
-            chart, app = ("harbor-1.19.5", "2.15.5") if self.rev <= 8 else ("harbor-1.20.0", "2.16.0")
+            app = self.source if self.rev < self.target_revision else m.TARGET
+            chart = "harbor-" + m.SOURCES[app].chart
             if self.failure == "wrong-version":
                 app = "2.15.4"
             return json.dumps([dict(chart=chart, app_version=app, revision=self.rev, status=self.status)])
@@ -47,7 +50,8 @@ class Cluster(fixture.Fake):
         assert sub == "upgrade" and self.owner
         assert "--atomic" not in args and "--rollback-on-failure" not in args
         assert {"--no-hooks", "--reset-values", "--wait"} <= set(args)
-        assert args[1].name == ("source.tgz" if self.rev == 7 else "harbor.tgz")
+        expected = "harbor.tgz" if self.rev + 1 == self.target_revision else "source.tgz"
+        assert args[1].name == expected
         self.rev += 1
         assert r.read_json(args[args.index("-f") + 1]) == self.releases[self.rev][0]
         self.phases.append(self.rev)
@@ -71,7 +75,7 @@ class Cluster(fixture.Fake):
             dep["metadata"].update(generation=2, annotations={"meta.helm.sh/release-name": "harbor",
                                                            "meta.helm.sh/release-namespace": "harbor"})
             dep["status"] = {"observedGeneration": 2}
-            if self.rev != 8:
+            if self.rev == 7 or self.rev == self.target_revision:
                 dep["status"].update(replicas=3, readyReplicas=3, availableReplicas=3, updatedReplicas=3)
             elif self.failure == "terminating":
                 dep["status"].update(terminatingReplicas=1)
@@ -98,7 +102,8 @@ class Tests(fixture.Harness):
         self.enterContext(patch.object(m, "probe", side_effect=self.probe))
 
     def probe(self, args, work, site, version):
-        assert version == (190 if self.fake.rev == 9 else 181)
+        installed = m.SOURCES[self.fake.source].schema
+        assert version == (190 if self.fake.rev == self.fake.target_revision else installed)
         self.fake.phases.append(version)
         if self.fake.failure == f"schema-{self.fake.rev}":
             raise r.Refused("Wrong schema")
@@ -112,7 +117,118 @@ class Tests(fixture.Harness):
         self.args.kubeconfig = Path("/does/not/exist")
         self.args.pg_passfile = self.root/"password"
         self.args.migration_reviewed = self.args.traffic_isolated = True
-        self.fake = Cluster()
+        self.fake = Cluster(source=self.args.source_version)
+
+    def select(self, version):
+        self.fake = Cluster(source=version)
+        self.args.source_version = version
+        d = self.args.chart.parent
+        chart = {m.DEFAULT: "source.tgz", m.TARGET: "harbor.tgz"}.get(version, version+".tgz")
+        self.args.source_chart = d/chart
+        schema = m.SOURCES[version].schema
+        self.args.migration_sql = d/"190.sql" if schema < 190 else None
+        self.args.migration_181_sql = d/"181.sql" if schema == 180 else None
+
+    def test_all_reviewed_stock_sources(self):
+        paths = {"2.15.0": 180, "2.15.1": 180, "2.15.2": 180,
+                 "2.15.4": 181, "2.15.5": 181, "2.16.0": 190}
+        self.assertEqual(set(m.SOURCES), set(paths))
+        for version, schema in paths.items():
+            with self.subTest(version=version):
+                self.select(version)
+                self.args.apply = None
+                plan = self.invoke()["plan"]
+                self.assertEqual(plan["source"]["version"], version)
+                self.assertEqual(plan["database"]["from"], schema)
+                scripts = {str(n) for n in (181, 190) if n > schema}
+                self.assertEqual(set(plan["database"]["migrationsSHA256"]), scripts)
+                self.assertEqual("shutdown" in plan, schema != 190)
+                self.approve()
+                result = self.invoke()
+                self.assertEqual(result["revision"], 8 if schema == 190 else 9)
+                self.assertEqual([190, 8, 190] if schema == 190 else [schema, 8, schema, 9, 190],
+                                 self.fake.phases)
+                self.assertEqual(self.fake.owner, "")
+
+    def test_mixed_source_approval_or_script_rejected(self):
+        self.approve()
+        self.select("2.15.4")
+        with self.assertRaisesRegex(r.Refused, "migration approvals"):
+            self.invoke()
+        self.assertFalse(self.fake.actions())
+        self.select("2.15.2")
+        for key, invalid, message in (("source_chart", self.args.chart, "checksum"),
+                                       ("migration_181_sql", self.args.migration_sql, "checksum"),
+                                       ("migration_181_sql", None, "missing SQL"),
+                                       ("migration_sql", None, "missing SQL")):
+            with self.subTest(key=key), patch.object(self.args, key, invalid):
+                with self.assertRaisesRegex(r.Refused, message):
+                    self.invoke()
+        self.select("2.16.0")
+        self.args.migration_sql = self.args.chart.parent/"190.sql"
+        with self.assertRaisesRegex(r.Refused, "Unexpected or missing SQL"):
+            self.invoke()
+        self.assertFalse(self.fake.commands)
+
+    def test_adoption_no_shutdown_or_recovery_across_uncertain_state(self):
+        self.select("2.16.0")
+        self.approve()
+        for error in ("schema-7", "schema-8", "failed-8", "lost"):
+            with self.subTest(error=error):
+                self.fake = Cluster(error, source=m.TARGET)
+                with self.assertRaises(r.Refused):
+                    self.invoke()
+                if error == "schema-7":
+                    self.assertFalse(self.fake.actions())
+                    self.assertFalse(self.fake.owner)
+                else:
+                    self.assertTrue(self.fake.owner)
+                    self.assertEqual(self.fake.actions(), ["upgrade"])
+
+    def test_adoption_forbids_extra_changes(self):
+        self.select("2.16.0")
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            _, _, before, idle, after = m.build(self.args, Path(tmp))
+        self.assertIsNone(idle)
+        pins = r.read_json(r.HERE / "upstream-pins.json")
+        after.manifest["Deployment", "harbor-core"]["spec"]["replicas"] += 1
+        with self.assertRaisesRegex(r.Refused, "outside the three approved images"):
+            m.check_transition(before, idle, after, pins[m.TARGET], m.TARGET)
+        before.manifest["Deployment", "harbor-core"]["spec"]["template"]["spec"]["containers"][0]["image"] = "drift"
+        with self.assertRaisesRegex(r.Refused, "Unexpected source images"):
+            m.check_transition(before, idle, after, pins[m.TARGET], m.TARGET)
+
+    def test_offline_preparation(self):
+        # Point every download at local caches containing the already verified CI inputs.
+        cache = self.root/"cache"
+        cache.mkdir()
+        source = self.args.chart.parent
+        env = {"PATH": os.environ["PATH"], "HARBOR_CHART_TGZ": str(self.args.chart),
+               "HARBOR_STOCK_CACHE": str(cache)}
+        for version, profile in m.SOURCES.items():
+            self.select(version)
+            name = "harbor-" + profile.chart + ".tgz"
+            (cache/name).write_bytes(self.args.source_chart.read_bytes())
+        for version, (name, _) in m.SQL.items():
+            (cache/name).write_bytes((source/f"{version}.sql").read_bytes())
+
+        def prepare(version, dest):
+            return subprocess.run([r.HERE/"prepare-migration.sh", dest, version], env=env,
+                                  capture_output=True, timeout=15).returncode
+
+        for version, profile in m.SOURCES.items():
+            with self.subTest(version=version):
+                dest = self.root/version
+                self.assertEqual(prepare(version, dest), 0)
+                scripts = {f"{n}.sql" for n in m.SQL if n > profile.schema}
+                self.assertEqual({p.name for p in dest.iterdir()}, scripts | {"source.tgz", "harbor.tgz"})
+                self.assertEqual((dest/"source.tgz").read_bytes(),
+                                 (cache/("harbor-" + profile.chart + ".tgz")).read_bytes())
+                self.assertNotEqual(prepare(version, dest), 0)
+        self.assertNotEqual(prepare("2.15.3", self.root/"unknown"), 0)
+        (cache/m.SQL[181][0]).write_bytes(b"changed")
+        self.assertNotEqual(prepare("2.15.2", self.root/"tampered"), 0)
+        self.assertFalse((self.root/"tampered").exists())
 
     def test_preview(self):
         first = self.invoke()
@@ -183,10 +299,10 @@ class Tests(fixture.Harness):
         changed = copy.deepcopy(after)
         changed.manifest["Job", "migration-hook"] = {}
         with self.assertRaisesRegex(r.Refused, "allowlist"):
-            m.check_transition(before, idle, changed, pins["source"])
+            m.check_transition(before, idle, changed, pins[m.DEFAULT], m.DEFAULT)
         idle.manifest["Deployment", "harbor-core"]["spec"]["replicas"] = 1
         with self.assertRaisesRegex(r.Refused, "shutdown"):
-            m.check_transition(before, idle, after, pins["source"])
+            m.check_transition(before, idle, after, pins[m.DEFAULT], m.DEFAULT)
 
 
 class Probe(unittest.TestCase):

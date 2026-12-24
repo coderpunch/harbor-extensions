@@ -81,7 +81,7 @@ func TestLocalPubSub(t *testing.T) {
 	defer q.db.Close()
 	sender := &pubsubSender{client: client, topic: topic}
 	dest := Destination{Name: "local", Kind: "pubsub", BrokerConfig: BrokerConfig{PubSubTopic: topic}}
-	ingress := handler(token, []Destination{dest}, q)
+	ingress := handler(token, "", []Destination{dest}, q)
 	if res := incoming(ingress, "POST", "/events", "Bearer "+token, "application/json", push); res.Code != http.StatusAccepted {
 		t.Fatalf("unexpected ingress status %d", res.Code)
 	}

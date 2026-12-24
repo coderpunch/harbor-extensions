@@ -6,14 +6,15 @@ immutable releases to one or more standby sites. A standby accepts writes
 from the replication account only. Route clients to a regional DNS name.
 Choose the [guarded switchover](#guarded-switchover) for manual routing
 or [regional failover](#regional-failover-with-dns) to move the writer and
-a signed DNS record together. Prepare [scheduled encrypted backups](#scheduled-encrypted-backups)
+a signed DNS record together. For a lost primary, [pre-authorize recovery](region-loss.md)
+only with independent durable fencing and replication evidence. Prepare [scheduled encrypted backups](#scheduled-encrypted-backups)
 before a cut. Operators provide the infrastructure, isolate client writes
 and approve the recovery point.
 
 This directory targets [Harbor Helm 1.20.0](https://github.com/goharbor/harbor-helm/tree/v1.20.0)
 and Harbor 2.16.0. Run the examples from `integrations/availability` with
 Python 3.11+, Helm 3 or 4, Bash, curl and sha256sum. The tests also use
-PyYAML. `./test.sh` verifies the official package checksum, renders it
+PyYAML and OpenSSL. `./test.sh` verifies the official package checksum, renders it
 locally and exercises the API logic with mock responses. It also runs
 [loopback drills](#regional-drills) when the local tools and unprivileged
 account are available. For offline use, set `HARBOR_CHART_TGZ` to an
@@ -478,6 +479,16 @@ failed checks stop processing. The watch exits after one promotion.
 Omit `--watch` to test the trigger once. Expiry after fencing can leave
 both sites closed. Always inspect state before lifting isolation.
 
+### Unreachable primary
+
+[Pre-authorized regional recovery](region-loss.md) can promote a verified
+standby with a stopped or unreachable source. Approval requires both sites
+while healthy. Activation requires fresh agreement from an independent
+fencing authority and a separate replication controller. Their [HTTPS
+adapters](evidence_server.md) cannot infer either fact from a timeout.
+With asynchronous Harbor replication alone, use the operator-led recovery
+procedure below.
+
 ### Regional drills
 
 The deterministic tests run without DNS access. To require the local
@@ -506,14 +517,18 @@ random 64 KiB payload. It runs these checks in order.
 1. Push the same image to two independent local sites. Check parity and
    authenticated write fences, promote and roll back with signed BIND
    changes, and verify TLS health and registry token challenges.
-2. Capture the fenced site's database, registry, sample configuration,
-   encryption key and token signing key in a GnuPG archive. Shut down both
-   original sites and remove their directories **before** restoring.
-3. Flip one byte of a copy. Confirm the restore refuses that copy without
+2. Review a fresh plan and stop the original writer. Check that absent
+   or one-sided evidence leaves the standby fenced. Two local TLS witnesses
+   present matching simulated controller observations. Verify signed DNS
+   cutover and promotion. Create accounts on the new writer and fence it.
+3. Capture the fenced site's database, registry, sample configuration,
+   encryption key and token signing key in a GnuPG archive. Shut down the
+   remaining site and remove both directories **before** restoring.
+4. Flip one byte of a copy. Confirm the restore refuses that copy without
    creating the destination or issuing a receipt. Restore the original
    into a new PostgreSQL cluster through a private socket. Check the
    receipt, database and files. Remove the role's database creation grant.
-4. Start new Core, Redis and Distribution processes using the recovered
+5. Start new Core, Redis and Distribution processes using the recovered
    database, objects and keys. The DB connection uses loopback TLS. Fresh
    listener configuration and internal credentials replace disposable
    endpoints. Check the write fence and private project settings. Verify
@@ -524,7 +539,9 @@ random 64 KiB payload. It runs these checks in order.
 
 The optional `--report` requires an absolute path that does not yet exist.
 The drill emits aggregate JSON after successful teardown. `seconds` includes
-`dnsRoundTrip`, `capture`, `restore`, `bootAndVerify` and `total`.
+`dnsRoundTrip`, `offlinePromotion`, `capture`, `restore`, `bootAndVerify`
+and `total`. The offline promotion starts after both controllers have
+published their evidence. It excludes failure detection and fencing time.
 `recoveryToVerifiedPull` measures the time from target database setup
 through the verified image pull, including the negative archive check.
 `archiveBytes` measures encrypted storage. `verifiedImageBytes` counts the
@@ -532,9 +549,10 @@ manifest once plus its referenced blobs. Check `deniedReads` and
 `verifiedBlobs` for completed verification counts. A failed run exits
 nonzero and cannot supply a successful result.
 
-The test zone maps to loopback ports with per-run certificates. Only the
+The test zone maps to loopback ports with per-run certificates. The
 health endpoints for absent Portal, registryctl and Jobservice components
-use stand-ins. The test populates both regions separately. Measure
+use stand-ins. The test populates both regions separately and simulates
+the independent isolation and storage control planes. Measure
 replication lag, public DNS propagation, real ingress, multi-node behavior,
 object storage and production-sized recovery times in staging before
 setting site recovery objectives.
@@ -557,8 +575,9 @@ setting site recovery objectives.
    Recheck the chart checksum, application version, secret handling and
    API contracts before changing the supported upstream release.
 3. During a regional outage, use your independent infrastructure controls
-   to fence the old writer including robots and automation. The guarded CLI
-   refuses a transition while either site is unreachable. Pause outbound
+   to fence the old writer including robots and automation. The standard
+   failover command requires both sites. Without a pre-authorized
+   [source-loss plan](region-loss.md), keep control manual. Pause outbound
    replication where possible. Verify the standby independently, identify
    any missing releases and obtain an
    explicit decision on data loss. Keep writes closed until fencing and

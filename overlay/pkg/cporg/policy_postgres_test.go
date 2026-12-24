@@ -57,7 +57,7 @@ func TestPolicyPostgreSQL(t *testing.T) {
 		return v.Organizations[0]
 	}
 	policy := Policy{AutoScan: true, AutoSBOM: true, RequireCosign: true, BlockSeverity: "high"}
-	initial := Organization{Name: "org", Revision: "0", BudgetGiB: 25, Projects: []Project{{7, "frontend", 10}}, Members: []Member{{3, "alice", "admin"}}, Policy: &policy}
+	initial := Organization{Name: "org", Revision: "0", BudgetGiB: 25, Projects: []Project{{ProjectID: 7, Name: "frontend", QuotaGiB: 10}}, Members: []Member{{3, "alice", "admin"}}, Policy: &policy}
 	org := save(root, initial)
 	verify("SELECT value FROM project_metadata WHERE project_id=7 AND name='severity'", "medium")
 	verify("SELECT value FROM project_metadata WHERE project_id=8 AND name='severity'", "critical")
@@ -65,7 +65,7 @@ func TestPolicyPostgreSQL(t *testing.T) {
 	if err := bootstrap(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	org.Projects = append(org.Projects, Project{8, "backend", 10})
+	org.Projects = append(org.Projects, Project{ProjectID: 8, Name: "backend", QuotaGiB: 10})
 	org = save(root, org)
 	verify("SELECT count(*) FROM cp_org_policy_v1", "2")
 	verify("SELECT value FROM project_metadata WHERE project_id=8 AND name='severity'", "high")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rehearse Harbor 2.15.5 → 2.16.0 with private PostgreSQL 16 clusters and synthetic data."""
+"""Rehearse Harbor 2.15 and 2.16 database transitions with private PostgreSQL 16 clusters and synthetic data."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -14,7 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema_checks import query
 
 
-SOURCE = "4ae221f84ed9ee2a94e6e1a62331d7509aeaff0903781f10a4dfe09335010010"
+HISTORIES = {
+    180: "8d3e9f544d9f0e69d4f1950f62f86275a262d5db07ed6368ee41aca596f4f9ec",
+    181: "4ae221f84ed9ee2a94e6e1a62331d7509aeaff0903781f10a4dfe09335010010",
+}
 TARGET = "44ae8267d523832c743cc6ea541cf97f646f8d0f418061453cd3a73056dc12f8"
 # Exercise changed tables, relationships and existing quota settings. All rows
 # live exclusively inside the disposable PostgreSQL clusters below.
@@ -160,8 +163,12 @@ class Trial:
         require(self.sql(f"BEGIN; UPDATE schema_migrations SET dirty=true; {probe} ROLLBACK;") == b"f",
                 "Dirty migration state accepted")
 
-    def check_preflight(self):
-        probe = f"SET LOCAL ROLE schema_reader; SET LOCAL search_path=pg_catalog; {query(181)};"
+    def check_preflight(self, version):
+        probe = f"SET LOCAL ROLE schema_reader; SET LOCAL search_path=pg_catalog; {query(version)};"
+        other = 181 if version == 180 else 180
+        drift = f"BEGIN; UPDATE schema_migrations SET version={other}; "
+        require(self.sql(drift + query(other) + "; ROLLBACK;") == b"f",
+                "Ledger version accepted despite mismatched column types")
         for edit in ("INSERT INTO role(name) VALUES ('GUEST')",
                      "UPDATE project_member SET role=999 WHERE project_id=7"):
             require(self.sql(f"BEGIN; {edit}; {probe} ROLLBACK;") == b"f",
@@ -177,16 +184,17 @@ class Trial:
         else:
             raise RuntimeError("Unindexable SBOM passed migration checks")
 
-    def exercise(self, old, new):
+    def exercise(self, old, new, version):
         with self.cluster("source"):
             self.sql("CREATE TABLE schema_migrations(version bigint PRIMARY KEY, dirty boolean NOT NULL);")
             self.apply(old)
             self.sql(SEED + PROBE_GRANTS)
-            self.verify(181)
-            self.check_preflight()
+            self.verify(version)
+            if version < 190:
+                self.check_preflight(version)
             expected = self.sql(SNAPSHOT)
             self.run("pg_dump", "-w", "-Fc", "-f", "before.dump", "postgres")
-            print("PASS 2.15.5 schema 181, seeded data, preflight refusals and backup")
+            print(f"PASS source schema {version}, seeded data, preflight and backup")
             self.apply(new)
             self.verify(190)
             self.sql(CHECK_CONSTRAINTS)
@@ -195,30 +203,37 @@ class Trial:
 
         with self.cluster("recovery"):
             self.run("pg_restore", "-w", "--single-transaction", "-d", "postgres", "before.dump")
-            self.verify(181)
+            self.verify(version)
             require(self.sql(SNAPSHOT) == expected, "Fixture data changed during recovery")
-            require(self.sql("SELECT to_regclass('public.idx_sbom_report_sbom_digest') IS NULL;") == b"t",
-                    "Restored database unexpectedly contains version 190 objects")
-            print("PASS pre-upgrade dump restored at schema 181 on fresh PostgreSQL 16")
+            if version < 190:
+                require(self.sql("SELECT to_regclass('public.idx_sbom_report_sbom_digest') IS NULL;") == b"t",
+                        "Restored database unexpectedly contains version 190 objects")
+            else:
+                self.sql(CHECK_CONSTRAINTS)
+            print(f"PASS original dump restored at schema {version} on fresh PostgreSQL 16")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--source", type=Path, help="Optional separate 2.15.5 make/migrations/postgresql")
+    parser.add_argument("--source", type=Path, help="Optional separate 2.15.x make/migrations/postgresql")
+    parser.add_argument("--schema", type=int, choices=(180, 181, 190), help="Run only this starting schema")
     parser.add_argument("--target", type=Path, required=True, help="2.16.0 make/migrations/postgresql")
     args = parser.parse_args()
     require(os.geteuid() != 0, "Run as an unprivileged account")
     os.umask(0o077)
     new = migrations(args.target, TARGET)
-    # The first 38 up migrations are byte-identical. Always verify both release
-    # manifests even when the regression runner supplies only the newer tree.
-    if args.source is None:
-        old = verified({k: v for k, v in new.items() if k != "0190_2.16.0_schema.up.sql"}, SOURCE)
-    else:
-        old = migrations(args.source, SOURCE)
-    require(all(new.get(k) == v for k, v in old.items()), "Source migration history changed")
-    with tempfile.TemporaryDirectory(prefix="schema-", dir="/tmp") as folder:
-        Trial(Path(folder)).exercise(old, {k: v for k, v in new.items() if k not in old})
+    # Exact prefixes of the target history match the two older upstream histories.
+    # Keep the original --source command's default of 181 for a separate source.
+    versions = [args.schema] if args.schema else ([181] if args.source else [180, 181, 190])
+    for version in versions:
+        pinned = TARGET if version == 190 else HISTORIES[version]
+        if args.source is None:
+            old = verified({k: v for k, v in new.items() if int(k[:4]) <= version}, pinned)
+        else:
+            old = migrations(args.source, pinned)
+        require(all(new.get(k) == v for k, v in old.items()), "Source migration history changed")
+        with tempfile.TemporaryDirectory(prefix="schema-", dir="/tmp") as folder:
+            Trial(Path(folder)).exercise(old, {k: v for k, v in new.items() if k not in old}, version)
 
 
 if __name__ == "__main__":

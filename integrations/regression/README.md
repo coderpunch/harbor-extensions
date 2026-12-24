@@ -10,20 +10,22 @@ does not by itself grant permission to merge a pull request.
 | Scenario | What fails the check |
 | --- | --- |
 | [Registry and latency](registry/README.md) | Anonymous reads, a push by a read-only robot, a failed authenticated push or pull, incorrect federated registry or REST permissions, password restrictions or revocation, wrong OCI bytes, or p95 above 500 ms over 20 warm local pulls of a 64 KiB payload. |
+| [Audit delivery](audit/check.py) | Retryable outages lose events, permanent errors loop or the native audit trail differs from the three issued requests. |
+| [Linked replication](../linked-replication/README.md) | Permission checks, ranked selection, copy by digest or conflict handling fail. |
 | [Concurrent clients](scale/README.md) | Incorrect private image bytes, cross-project access, incomplete work, excessive latency or a throughput regression in the bounded workload. |
-| [Schema change](../upgrades/drill_schema.md) | The packaged SQL fails the pinned 2.15.5 or 2.16.0 checksum, loses seeded data, fails a migration probe or cannot restore a pre-upgrade dump. |
+| [Schema change](../upgrades/drill_schema.md) | The packaged SQL fails the pinned checksum for a supported starting schema, loses seeded data, fails a migration probe or cannot restore a pre-upgrade dump. |
 | [Jobservice](jobs/check.py) | A scheduling or revision error, failed pinned SFTP export or import, or an archive or restored image digest mismatch. |
 | [Portal controls](../../portal/test/browser.mjs) | The packaged Portal fails to render or edit bindings, branding, settings, organization controls or reports against simulated responses. |
 | [Portal](browser/session.mjs) | A delegate sees system controls or cannot update quotas, a report download fails, branding and change history disagree, or logout fails to revoke access. Playwright serves the packaged Angular files and uses the real Core API. |
 | [Organizations and reports](tenancy/check.py) | Membership leaks across projects, a quota exceeds the shared budget, inherited policy permits an unsigned or unscanned pull, a stale write succeeds, a missing scan counts as passing or a scoped CSV differs from the pushed image. |
 | [Identity](../access/acceptance/README.md) | Keycloak OIDC sign-in with PKCE, onboarding, role changes, tenant isolation, quota updates or revocation on new grants fail. |
 | [Availability](availability/check.py) | Two isolated sites disagree on the test artifact, the write fence fails, promotion or rollback fails, or rollback proceeds after divergence. The trial supplies three auxiliary health endpoints. This scenario leaves DNS unchanged. |
-| [Regional recovery](../availability/drill.py) | Signed DNS switching or reversal fails, a corrupt archive passes verification, or a fresh installation fails to enforce permissions and serve the private image after losing both sites. |
+| [Regional recovery](../availability/drill.py) | Signed DNS switching or reversal fails, a standby promotes without both fencing and replication evidence, a corrupt archive passes verification, or a fresh installation fails to enforce permissions and serve the private image after losing both sites. |
 
 The latency ceiling catches large slowdowns on one runner. It does not
 measure production capacity. The integration scenarios run on Linux amd64.
 The build and image scans cover Linux amd64 and arm64. Live cloud accounts,
-external SAML providers, multi-node failover and public DNS changes are outside
+external SAML providers, independent physical hosts and public DNS changes are outside
 these checks.
 
 ## Run the same scenarios
@@ -39,7 +41,7 @@ Run from the repository root.
 set -euo pipefail
 trial=$(mktemp -d)
 scripts/prepare-regression.sh "$trial"
-for scenario in registry scale schema jobs portal browser tenancy identity availability recovery; do
+for scenario in registry audit linked scale schema jobs portal browser tenancy identity availability recovery; do
   scripts/run-regression.sh "$trial" "$scenario"
 done
 ```
@@ -53,7 +55,14 @@ Destroy the VM after testing. Never use production passwords or services.
 
 Every Sunday at 05:17 UTC, the [rehearsal workflow](../../.github/workflows/rehearsal.yml)
 authenticates the current signed release inventory and checks the Core archive
-digest before running `scale-stress` and `recovery`. You can also dispatch it
+digest before exercising four scenarios. The [stress test](scale/README.md)
+uses concurrent readers and writers. The [cluster test](cluster/README.md)
+interrupts an upload and verifies the surviving and replacement replicas.
+The [two-guest trial](nodes/check.py) runs Core under two independent Linux
+kernels on a single runner. The [recovery drill](../availability/drill.py)
+uses signed DNS updates and an encrypted backup.
+
+You can also dispatch the rehearsal
 on main. Review `weekly-drills` for the release identity, workload timings
 and restore measurements. Results expire after 90 days. The candidate job
 retains `release-drills` with the smoke and recovery reports for 30 days.

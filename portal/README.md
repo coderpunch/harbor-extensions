@@ -16,8 +16,9 @@ Mount this individual file, leaving the scripts in the same directory intact.
 | `branding` | Use the configured title and any published branding overrides. |
 | `bookmarks` | Show Registry tools in the signed-in header and allow local favorites. |
 | `organizations` | Show the organization directory, project policy, quotas and member roles to system administrators and authorized delegates. Requires `HARBOR_ORGANIZATIONS=true`. |
+| `packages` | Let signed-in users [inspect package details and setup instructions](packages.md) for eligible repositories they can read. |
 | `reports` | Show scan coverage, project policies and findings to system administrators. Requires `HARBOR_SECURITY_REPORTS=true`. |
-| `workloadIdentity` | Show workload identity administration in Registry tools to system administrators. Requires the matching Core extension. |
+| `workloadIdentity` | Show the system administrator binding editor and [delegated project robot controls](identity.md). Requires the matching Core extension. |
 | `administration` | Show the **Features** tab to system administrators and read Portal preferences from Core. Requires the matching Core feature management API. |
 
 Route `/cp/` to Portal and `/api/` to Core on the same host. Preserve Host
@@ -39,8 +40,8 @@ HARBOR_PORTAL_DEFAULTS='{"branding":true,"bookmarks":true,"workloadIdentity":tru
 With administration enabled, Portal reads the three public preferences
 from `GET /api/cp/v1/portal` on page load. Core defaults each preference to
 false unless configured. The mounted flags serve as fallback if the API is
-unavailable. The deployment controls the administration, organizations and reports
-flags. A published theme overrides individual fields of the mounted theme
+unavailable. The deployment controls the administration, organizations, packages
+and reports flags. A published theme overrides individual fields of the mounted theme
 when branding is enabled. Keep secrets out of public theme values.
 
 Sign in as a Harbor system administrator and open **Registry tools → Features**.
@@ -95,6 +96,20 @@ A delegated administrator can reallocate that budget and assign non-admin
 roles to approved accounts. Project membership and quota changes affect
 the native registry. Check access using newly issued credentials. A stale
 revision requires a reload and review of the new state.
+
+### Grant group access and allow project robots
+
+In **Organizations**, system administrators can assign a registered LDAP,
+HTTP or OIDC group to a non-administrator role. Verify the group ID, name
+and provider. Check the inherited access of group members before saving.
+Delegates can inspect group assignments. A membership change can affect
+every project under that organization.
+
+Leave **Allow project robots** off unless the project needs its own
+automation. When enabled, Harbor's project permissions govern robot
+management. Remove the project's visible robots before turning the option
+off, releasing that project or deleting its organization. Finish updating
+all Core replicas before granting these new permissions.
 
 ### Inherit security settings across projects
 
@@ -183,14 +198,16 @@ administrator's session on every request.
    **Find system robots** to search across projects instead. Check every
    project grant and confirm the robot can lose password access. The draft pins the robot ID and name and sets
    `federated_only` to true. Review this carefully for an existing account.
-3. Complete issuer, signing key URL, audience, subject and required claim
-   restrictions in the JSON editor. Use only public CA certificates.
+3. Choose **Issuer and claims → Edit trust** to set the issuer, audience,
+   subject, key source and conditions for one binding. Choose **Apply to
+   draft** and check the JSON. The [workload identity guide](identity.md)
+   covers offline keys, discovery, nested claims and project delegation.
    Keep registry-only access unless the workload needs Harbor REST calls.
    To allow those calls, set `api_access` and `federated_only` to true and
    configure the same issuer trust in Core. Check the **REST API enabled**
    label and review the robot's native permissions before saving.
 4. **Validate** checks the draft in Core without making external requests.
-   **Test keys** checks connectivity for an already mounted binding.
+   **Test keys** checks the active online or offline key source.
 5. **Pause in draft** sets a binding's `disabled` field. Pausing prevents new
    exchanges and new workload REST calls while preserving static login
    restrictions. Review the JSON.
@@ -201,10 +218,10 @@ administrator's session on every request.
 When management is writable and Core has a mounted identity policy, **Save
 live bindings** validates the complete draft against the mounted trust
 settings before asking for confirmation. Keep the same secretless prefix
-and existing static login restrictions. Use only preconfigured issuer, key
-URL, signing algorithm, public CA and audience combinations. A conflicting
-revision discards the stale draft and reloads the current bindings. Review
-and reapply edits to that version. Saving bindings leaves the separate
+and existing static login restrictions. Use only mounted issuer trust,
+including key source, signing algorithm, CA, audience and inherited rules.
+A conflicting revision discards the stale draft and reloads the current
+bindings. Review and reapply edits to that version. Saving bindings leaves the separate
 sign-in switch unchanged.
 
 ## Check and roll back
@@ -218,8 +235,9 @@ docker buildx build -f portal/Dockerfile --load -t harbor-portal-check .
 
 Before deployment, check the logo and login screen while signed out. Verify
 a saved view and a tag with ordinary project permissions. Confirm that only
-a system administrator can see and validate bindings. Test the toolbar with
-the configured Portal theme after upstream upgrades.
+a system administrator can see and validate the complete policy. If delegation
+is enabled, test the [project access boundaries](identity.md#verify-access).
+Test the toolbar with the configured Portal theme after upstream upgrades.
 
 Before rollback, stop any unwanted schedules and review saved settings in Core.
 Before reverting Core to cp.8, use **Restore defaults** for any live theme and

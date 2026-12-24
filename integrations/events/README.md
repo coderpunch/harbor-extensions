@@ -1,9 +1,9 @@
 # Harbor event bridge
 
-Run this optional service beside Harbor. One authenticated Harbor webhook
-can send each event to several destinations. Each destination has its own
-filters, worker and persistent retry queue. Harbor Core needs no patch or
-new credentials for the downstream systems.
+Run this optional service beside Harbor. Route authenticated Harbor webhooks
+and, optionally, [Core audit records](#forward-core-audit-events) to one
+or more destinations. Each destination has its own filters, worker and
+persistent retry queue. Only the bridge needs downstream credentials.
 
 ## Build and test
 
@@ -24,7 +24,10 @@ Run `CGO_ENABLED=1 go test -race ./...` with a C compiler for the race check.
 
 The [optional local integration suite](live_local/README.md) exercises
 a Kafka broker, OpenSearch, the Google Pub/Sub emulator and an SQS-compatible
-server. It runs separately using verified release packages on disk.
+server. It runs separately using verified release packages on disk. The
+[SNS integration test](live_local/sns.md) exercises standard and FIFO delivery
+through a local Moto emulator. It can also run the Core audit notifier
+through the bridge with both standard and pseudonymized logging.
 
 For a standalone process, copy [config.example.json](config.example.json)
 to `config.json`. Keep only the intended destinations and replace the example
@@ -102,17 +105,98 @@ authenticated queue status. No test message is generated on startup.
 | `GET /status` | Requires the same authorization. Returns `queued_bytes` and `limit_bytes` without payloads. |
 | `GET /healthz` | Returns 204 when the HTTP listener is up. It does not contact remote destinations. |
 
-The bridge accepts [Harbor Default events](https://github.com/goharbor/harbor/blob/v2.16.0/src/pkg/notifier/formats/default.go)
+The webhook path accepts [Harbor Default events](https://github.com/goharbor/harbor/blob/v2.16.0/src/pkg/notifier/formats/default.go)
 up to 900 KiB with `type` and a positive Unix-seconds `occur_at`.
 CloudEvents envelopes and oversized requests are rejected. Check broker
 and proxy message size limits before enabling large scan reports.
 
+## Forward Core audit events
+
+The audit endpoint is disabled by default. Use this feature with the matching
+[Core audit exporter](../../features/audit/README.md). Keep native audit
+storage enabled. Forwarded events are a restricted view of Harbor audit
+records.
+
+1. Reserve a **dedicated** topic or other destination for audit events. Never
+   combine raw webhooks and audit output on the same receiver, since a
+   webhook sender controls its JSON. The bridge refuses to share the same
+   SNS ARN across the two sources. Separate deployments and volumes provide
+   independent capacity and trust boundaries.
+2. Add a destination like the one below. Set a random, independent
+   `HARBOR_AUDIT_TOKEN` of at least 32 printable ASCII characters without
+   spaces in the bridge environment. Keep `HARBOR_WEBHOOK_TOKEN` separate.
+   It still authorizes webhooks and status requests. Do not reuse either
+   credential for outgoing requests.
+3. Allow the Core replicas to reach the service over HTTPS. Direct HTTP
+   listeners with audit enabled must bind to a loopback IP behind a trusted
+   local TLS proxy. Limit access to the audit path to Core. The bearer
+   credential authenticates the sender. OTLP resource labels alone convey
+   no authority.
+4. Mount a private, read-only file on each Core replica with one line,
+   `Bearer ` followed by the audit token. Configure the Core exporter
+   as shown below. Review the topic subscriptions and filters, restart the
+   bridge, then restart the Core replicas. Run a permitted pull in a selected
+   project and check the native log, the subscriber and the queue status.
+
+This example goes in the bridge's `destinations` list.
+
+```json
+{
+  "name": "audit-sns",
+  "kind": "sns",
+  "source": "audit",
+  "sns_topic_arn": "arn:aws:sns:us-east-1:123456789012:harbor-audit",
+  "types": ["pull_artifact", "delete_artifact"],
+  "project_ids": [7]
+}
+```
+
+Mount this separate example as Core's `HARBOR_AUDIT_EXPORT_CONFIG` file.
+
+```json
+{
+  "otlp_endpoint": "https://harbor-events.harbor.svc/v1/logs",
+  "authorization_file": "/run/secrets/harbor-audit-authorization",
+  "pseudonymize": true,
+  "events": ["pull_artifact", "delete_artifact"]
+}
+```
+
+The bridge accepts uncompressed [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/#otlphttp)
+protobuf on `POST /v1/logs`. It expects a single `harbor-core` resource and
+`coderpunch.harbor.audit` scope with 1–64 records in at most 512 KiB.
+The optional `types` filter matches the [approved audit event names](audit.go).
+The optional `project_ids` filter accepts positive numeric IDs. Omit it
+to receive global events. Webhook-only `projects`, `repositories` and
+`artifact_index` settings cannot be used for audit destinations.
+
+Each matching record becomes a JSON message containing `source` (audit),
+`type`, `project_id`, `successful`, `occur_at` (Unix seconds) and two decimal
+strings for the event and observation times in nanoseconds,
+`time_unix_nano` and `observed_time_unix_nano`. If Core supplies a pseudonymous
+user checksum, the message includes `user_hash`. Treat the checksum as
+sensitive since predictable usernames can be matched. The bridge excludes
+raw usernames, resource names, client addresses, user agents, message bodies
+and unrecognized fields before queueing or forwarding.
+
+A 200 protobuf response confirms that all selected records and destinations
+were committed together. Fully filtered batches also receive 200. A malformed batch returns 400 without committing any records.
+The bridge returns 429 when busy or 503 when the queue cannot accept the
+batch. Core can retry these responses within its bounded retry window.
+Monitor Core's `audit_log_otlp_dropped_total` and check downstream delivery
+separately. If an acknowledgment is lost, a replay can duplicate accepted
+records. Consumers should use the stable event ID for deduplication.
+
+To disable the route, stop sending from Core, let the queue drain, remove
+all audit destinations and restart the bridge. Pending work blocks a switch
+between source types under the same destination name.
+
 ## Route events
 
 The JSON configuration accepts 1–32 destinations with distinct, stable
-names. Each optional filter is an exact, case-sensitive allowlist. A
-destination must pass all its configured filters. Omitted or empty lists
-accept all values. Events without repository metadata skip a destination
+names. The default source is `webhook`. Each optional filter is an exact,
+case-sensitive allowlist. A destination must pass all its configured
+filters. Omitted or empty lists accept all values. Events without repository metadata skip a destination
 with an active project or repository filter.
 
 | Filter | Harbor field | Example |
@@ -180,6 +264,9 @@ reconstruct historic inventory, missed events or complete tag lists.
   regional `sqs_queue_url`. Grant `sqs:SendMessage` on that queue. For a
   FIFO queue use a `.fifo` URL and supply `sqs_group_id`. The ID is sent as
   the `event_id` message attribute and as the FIFO deduplication ID.
+* **sns** publishes the original Harbor JSON to an existing Amazon SNS topic.
+  Set `sns_topic_arn` as shown in the [example](config.example.json). See
+  [Amazon SNS topics](#amazon-sns-topics) for permissions and size limits.
 * **pubsub** publishes to `projects/PROJECT/topics/TOPIC` with Google
   Application Default Credentials. Grant the publisher role on that topic.
   The `event_id` attribute accompanies the original JSON bytes.
@@ -189,13 +276,56 @@ credential file for cloud destinations. The sample Pod has no cloud
 identity configured. For internal CA roots, mount a combined CA bundle
 and set `SSL_CERT_FILE` to its path.
 
+### Amazon SNS topics
+
+Grant the bridge's AWS identity `sns:Publish` on one reviewed topic ARN
+per destination. Check who can subscribe before routing sensitive events.
+For example, this destination publishes artifact pushes to a FIFO topic.
+
+```json
+{
+  "name": "notifications",
+  "kind": "sns",
+  "types": ["PUSH_ARTIFACT"],
+  "sns_topic_arn": "arn:aws:sns:us-east-1:123456789012:artifacts.fifo",
+  "sns_group_id": "harbor"
+}
+```
+
+Remove `sns_group_id` for a standard topic. The bridge uses AWS SDK default
+credentials and derives the signing region from the ARN. It accepts the
+`aws`, `aws-cn` and `aws-us-gov` partitions. It sends a signed
+[Publish request](https://docs.aws.amazon.com/sns/latest/api/API_Publish.html)
+over HTTPS to the SDK's regional SNS endpoint. The publisher ignores custom
+endpoint URL overrides and refuses redirects. Mobile endpoints and direct
+SMS targets are unsupported. Use a trusted runtime and AWS profile for
+credential discovery.
+
+Subscribers receive the unmodified JSON as the SNS message and a string
+attribute named `event_id`. For FIFO topics the bridge also sends this ID
+as the deduplication ID. Set raw delivery on an SQS subscription to receive
+the JSON directly as its message body. A successful bridge delivery means
+SNS acknowledged publication with a message ID. Monitor subscription
+failures separately.
+
+The bridge assumes the [topic size limit](https://docs.aws.amazon.com/sns/latest/api/API_CreateTopic.html)
+is 262,144 bytes. If the topic uses a custom `MaximumMessageSize`, set
+`sns_max_message_bytes` to that value (1,024–1,048,576) on this destination.
+Changing this setting leaves the AWS topic unchanged. The bridge reserves
+78 bytes for the [event ID attribute](https://docs.aws.amazon.com/sns/latest/dg/sns-message-attributes.html).
+The original 900 KiB ingress limit still applies. Events matching an SNS
+destination must be UTF-8. Invalid encoding returns 400. An event exceeding
+a matching topic limit returns 413. Both errors reject the entire event
+before writing any copies. Use filters or separate bridges for large reports.
+
 ## Delivery and recovery
 
 * Delivery is **at least once**. An event ID is the SHA-256 hex digest of
-  the exact incoming JSON bytes. Harbor retries, or a crash between a remote
-  acknowledgment and the local commit, can cause duplicates. Consumers
+  the outgoing event JSON bytes before destination-specific wrapping. For
+  webhooks this is the original body. Retries or a crash between a remote
+  acknowledgment and the local commit can cause duplicates. Consumers
   should tolerate them. Retries can reorder events, including submissions
-  to a FIFO queue.
+  to a FIFO queue or topic.
 * One bbolt transaction stores all matching copies. Workers retry failed
   copies independently with exponential backoff from one second to five
   minutes. Each send gets a 20-second deadline. Permanent failures stay

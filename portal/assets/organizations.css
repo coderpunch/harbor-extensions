@@ -52,5 +52,19 @@
 .cp-organizations .cp-org-item > label { flex: 1 1 105px; min-width: 0; }
 .cp-organizations .cp-org-item > label:has(select) { flex-basis: 155px; }
 .cp-organizations .cp-org-item > span { align-self: center; }
+.cp-organizations .cp-org-item > .cp-org-robots { flex: 1 0 100%; font-size: 13px; }
+.cp-organizations .cp-org-group-fields > .cp-org-lookup {
+  display: flex;
+  gap: 8px;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+.cp-organizations .cp-org-lookup label { flex: 1 1 140px; min-width: 0; }
+.cp-organizations .cp-org-lookup p { flex-basis: 100%; }
+.cp-organizations .cp-org-lookup p:empty { display: none; }
+.cp-organizations .cp-org-group-fields > label:nth-child(2) { flex-basis: 80px; }
+.cp-organizations .cp-org-group-fields > label:has(select) { flex-basis: 140px; }
+.cp-organizations .cp-confirm { overflow: auto; }
 .cp-organizations .cp-buttons { margin-top: 20px; padding-top: 15px; border-top: 1px solid var(--line); }
 .cp-dialog .cp-organizations fieldset > button + p { margin-top: 16px; }

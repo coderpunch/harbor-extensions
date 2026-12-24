@@ -29,6 +29,12 @@ jobs:
         run: scripts/prepare-regression.sh "$RUNNER_TEMP/trial" core
       - name: Concurrent multi-project workload
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" scale-stress
+      - name: Verify shared state and Core failover during uploads
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" cluster
+      - name: Prepare two isolated Linux guests
+        run: bash integrations/regression/nodes/prepare.sh "$RUNNER_TEMP/trial/nodes"
+      - name: Verify service continuity across two Linux guests
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" nodes
       - name: Recover private data after both source sites stop
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" recovery
@@ -39,6 +45,8 @@ jobs:
           path: |
             ${{ runner.temp }}/trial/scale-stress.json
             ${{ runner.temp }}/trial/recovery.json
+            ${{ runner.temp }}/trial/cluster.json
+            ${{ runner.temp }}/trial/nodes.json
             release-out/core/release.json
             release-out/core/release.sigstore.json
           retention-days: 90

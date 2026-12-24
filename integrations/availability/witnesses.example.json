@@ -1,0 +1,11 @@
+{
+  "fence": {
+    "host": "fence.example.org",
+    "pin": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "replica": {
+    "host": "replay.example.org",
+    "pin": "4444444444444444444444444444444444444444444444444444444444444444"
+  },
+  "journal": "/var/lib/harbor-recovery/used"
+}

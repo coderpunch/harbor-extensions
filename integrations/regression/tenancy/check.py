@@ -53,10 +53,11 @@ def exercise(origin, password, public):
     delegate = ("delegate", run.random_value() + "1Ab!")
     reader = ("reader", run.random_value() + "1Ab!")
 
-    def api(auth, path, expected=200, body=None):
+    def api(auth, path, expected=200, body=None, *, method=None):
         # Never reuse an administrator's session between simulated users.
         run.session.cookies.clear()
-        return run.call(run.session, "GET" if body is None else "POST", origin + path, expected,
+        method = method or ("GET" if body is None else "POST")
+        return run.call(run.session, method, origin + path, expected,
                         auth=auth, headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"}, json=body)
 
     def create(resource, body):
@@ -95,7 +96,8 @@ def exercise(origin, password, public):
     save(admin, dict(name="north", revision="0", budget_gib=4, projects=[app, tools], members=members))
     save(admin, dict(name="south", revision="0", budget_gib=2, projects=[other], members=[]))
     scope = api(delegate, ORGS).json()
-    run.check(scope["writable"] and scope["policy_supported"] and not scope["system_admin"] and
+    run.check(scope["writable"] and scope["policy_supported"] and scope["principals_supported"] and
+              not scope["system_admin"] and
               len(scope["organizations"]) == 1,
               "delegate received the wrong organization scope")
     [north] = scope["organizations"]
@@ -144,13 +146,93 @@ def exercise(origin, password, public):
               "CSV coverage differs from the scoped artifact inventory")
     print("PASS system administrator checks, scoped report and unscanned OCI image coverage CSV")
 
+    # Register an OIDC group through Harbor, then inspect the native grant on
+    # each project. No external identity provider is contacted in this trial.
+    group_name = "north-reviewers"
+    group_id = create("usergroups", dict(group_name=group_name, group_type=3))
+    group = dict(group_id=group_id, group_name=group_name, group_type=3, role="guest")
+
+    def check_group(role):
+        for name in ("apps", "tools", "other"):
+            rows = api(admin, f"/api/v2.0/projects/{name}/members").json()
+            actual = [(r["entity_id"], r["entity_name"], r["role_id"]) for r in rows if r["entity_type"] == "g"]
+            desired = [(group_id, group_name, role)] if role and name != "other" else []
+            run.check(actual == desired, "native group membership inconsistent with organization")
+
+    [current] = api(delegate, ORGS).json()["organizations"]
+    projects = [dict(app, quota_gib=3, allow_project_robots=True), tools]
+    save(delegate, dict(current, groups=[group]), 403)
+    save(delegate, dict(current, projects=projects), 403)
+    save(admin, dict(current, groups=[dict(group, group_name="different")]), 409)
+    save(admin, dict(current, groups=[dict(group, role="admin")]), 400)
+    check_group(None)
+    save(admin, dict(current, groups=[group], projects=projects))
+    check_group(3)
+    [current] = api(delegate, ORGS).json()["organizations"]
+    save(delegate, dict(current, groups=[]), 403)
+    save(delegate, dict(current, groups=[dict(group, role="developer")]), 403)
+    save(delegate, dict(current, projects=[dict(projects[0], allow_project_robots=False), tools]), 403)
+    print("PASS organization group assignment, tenant boundaries and delegate restrictions")
+
+    # Only apps allows native project robots. Even a system administrator
+    # cannot create one in tools while its database guard is active.
+    robots = "/api/v2.0/robots"
+
+    def robot_spec(name):
+        return dict(name="org-reader", level="project", duration=1, permissions=[
+            dict(kind="project", namespace=name, access=[dict(resource="repository", action="pull")])])
+
+    # Harbor surfaces this project constraint as an internal error.
+    api(admin, robots, 500, robot_spec("tools"))
+    robot = api(admin, robots, 201, robot_spec("apps")).json()
+    credentials = (robot["name"], robot["secret"])
+    robot_path = f"{robots}/{robot['id']}"
+    run.session.cookies.clear()
+    run.entitlement(origin, public, credentials, "apps", {"pull"})
+    run.entitlement(origin, public, credentials, "tools", set())
+    robot_grant = token(origin, credentials, "apps/app")
+    path = "apps/app/manifests/latest"
+    run.check(request(origin, robot_grant, "GET", path).content == manifest, "project robot pull failed")
+    request(origin, robot_grant, "POST", "apps/app/blobs/uploads/", 401, b"")
+    # Older clients omit both fields. A quota save must keep the opt-in and
+    # the group. An explicit revocation cannot leave orphaned robots.
+    older = dict(current, projects=[dict(app, quota_gib=2), tools])
+    del older["groups"]
+    [current] = save(delegate, older)["organizations"]
+    check_group(3)
+    save(admin, dict(current, projects=[dict(app, allow_project_robots=False), tools]), 409)
+    save(admin, dict(current, projects=[tools]), 409)
+    api(admin, ORGS, 409, dict(action="delete", organization=dict(name="north", revision=current["revision"])))
+    live = api(admin, robot_path).json()
+    api(admin, robot_path, body=dict(live, disable=True), method="PUT")
+    run.check(api(admin, robot_path).json()["disable"], "native disable failed")
+    run.session.cookies.clear()
+    request(origin, token(origin, credentials, "apps/app"), "GET", path, 401)
+    save(admin, dict(current, projects=[tools]), 409)
+    api(admin, robot_path, body=dict(live, disable=False), method="PUT")
+    run.session.cookies.clear()
+    run.entitlement(origin, public, credentials, "apps", {"pull"})
+    api(admin, robot_path, method="DELETE")
+    api(admin, robot_path, 404)
+    # Previously issued grants may remain valid until expiry. A new exchange
+    # using the deleted account must provide no access to the private image.
+    run.session.cookies.clear()
+    request(origin, token(origin, credentials, "apps/app"), "GET", path, 401)
+    save(admin, dict(current, groups=[dict(group, role="developer")],
+                     projects=[dict(app, quota_gib=3, allow_project_robots=False), tools]))
+    check_group(2)
+    api(admin, robots, 500, robot_spec("apps"))
+    [current] = api(delegate, ORGS).json()["organizations"]
+    save(admin, dict(current, groups=[]))
+    check_group(None)
+    print("PASS project robot opt-in, read-only grants, cleanup before release and group revocation")
+
     # A project with a stricter threshold keeps it. Check both explicit and
     # absent metadata keys again after release, including the separate tenant.
     original = [metadata(p) for p in (app, tools, other)]
     run.check(original[1].get("severity") == "medium", "missing stricter native policy")
     run.session.cookies.clear()
     grant = token(origin, reader, "apps/app")
-    path = "apps/app/manifests/latest"
     run.check(request(origin, grant, "GET", path).content == manifest, "initial reader pull failed")
     [current] = api(delegate, ORGS).json()["organizations"]
     policy = dict(auto_scan=True, auto_sbom_generation=True, require_cosign=True, block_severity="high")

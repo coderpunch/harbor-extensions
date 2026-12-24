@@ -23,9 +23,11 @@ func extensionHandler(path string) http.HandlerFunc {
 		return cporg.ServeHTTP
 	case path == cpreports.Path || strings.HasPrefix(path, cpreports.Path+"/"):
 		return cpreports.ServeHTTP
+	case path == cpadmin.ProjectIdentityPath:
+		return cpadmin.ServeProjectIdentity
 	case path == "/api/cp/v1/identity":
 		return security.WorkloadIdentityAdmin
-	case strings.HasPrefix(path, "/api/cp/v1/pkg/"):
+	case path == cppackages.PortalPath || strings.HasPrefix(path, "/api/cp/v1/pkg/"):
 		return servePackages
 	default:
 		return nil
@@ -35,6 +37,10 @@ func extensionHandler(path string) http.HandlerFunc {
 func servePackages(w http.ResponseWriter, r *http.Request) {
 	if !cpadmin.PackagesAllowed(r.Context()) {
 		http.NotFound(w, r)
+		return
+	}
+	if r.URL.Path == cppackages.PortalPath {
+		cppackages.ServePortal(w, r)
 		return
 	}
 	cppackages.ServeHTTP(w, r)

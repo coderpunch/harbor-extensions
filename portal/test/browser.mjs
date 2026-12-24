@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Run manually against an extracted Portal image with a simulated same-origin Core.
 // No service credentials are used. The launched browser has no live API routes.
+import {testIdentity} from './identity-browser.mjs';
+import {testPackages} from './packages-browser.mjs';
 import {testSettings} from './settings-browser.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -270,6 +272,8 @@ try {
     await button('Close').click();
 
     await testSettings(page, host);
+    await testIdentity(page, host);
+    await testPackages(page, host);
     admin = false;
     calls.length = 0;
     await visit();

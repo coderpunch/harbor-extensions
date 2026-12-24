@@ -63,6 +63,11 @@ fails. Destroy the disposable environment if the process is forcibly killed.
 5. The reconciler changes the writer role to guest and lowers the quota to
    75 GiB. A newly issued token has only pull. Removing the project grant
    leaves no access with the CLI credential or after a new login.
+6. The [organization API](../../../features/organizations/README.md) grants
+   the same OIDC groups access to a separate project. Changes to the
+   reconciled project leave the managed grants unchanged. The organization
+   API downgrades the role to guest and then removes it. The next exchange
+   and a fresh sign-in both confirm revocation.
 
 The test uses a user in the local Keycloak realm. External SAML, Entra,
 GitHub, GitLab and LDAP/AD connections still require separate staging tests.

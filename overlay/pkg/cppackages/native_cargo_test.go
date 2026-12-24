@@ -194,7 +194,7 @@ func TestCargoClient(t *testing.T) {
 	store := nativeStore{repo: repoName, registry: &registryClient{base: backendURL, authorization: serviceAuth, transport: server.Client().Transport}}
 	const route = "/api/cp/v1/pkg/cargo/demo/"
 	srv := httptest.NewUnstartedServer(nil)
-	repo := repository{URL: "https://" + srv.Listener.Addr().String() + "/", Format: "cargo", Project: "demo", Publish: true}
+	repo := repository{URL: "https://" + srv.Listener.Addr().String() + "/", Format: "cargo", Project: "demo", ID: 7, Publish: true}
 	base := strings.TrimSuffix(repo.URL, "/") + route
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
@@ -207,6 +207,17 @@ func TestCargoClient(t *testing.T) {
 			return
 		}
 		suffix := strings.TrimPrefix(r.URL.Path, route)
+		// The standalone OCI server has no Harbor PostgreSQL catalog.
+		// Substitute candidate names only. Load actual indexes through OCI.
+		if suffix == cargoSearchPath && cargoSearchQuery(r, suffix) {
+			repo.serveCargoAPI(w, r, suffix, store, func(_ context.Context, _ repository, term string) ([]string, error) {
+				if term != "fixture" {
+					t.Errorf("unexpected term: %q", term)
+				}
+				return []string{"fixture", "fixture2"}, nil
+			})
+			return
+		}
 		repo.serveNative(w, r, suffix, false, store, func(context.Context, string) (func(), error) { return func() {}, nil })
 	})
 	srv.StartTLS()
@@ -258,6 +269,13 @@ fixture2 = { version = "=1.3.0", registry = "gateway", features = ["extra"] }
 	run("publisher", "publish", "--registry", "gateway", "--no-verify", "--allow-dirty")
 	run("publisher2", "publish", "--registry", "gateway", "--no-verify", "--allow-dirty")
 	run("reader", "fetch")
+	results, err := cargo("reader", "search", "fixture", "--registry", "gateway", "--limit", "1")
+	require.NoError(t, err, string(results))
+	require.Contains(t, string(results), `fixture = "1.2.3"`)
+	require.NotContains(t, string(results), `fixture2 =`)
+	owners, err := cargo("reader", "owner", "--list", "fixture", "--registry", "gateway")
+	require.NoError(t, err, string(owners))
+	require.Contains(t, string(owners), "harbor:demo")
 	cached, err := filepath.Glob(filepath.Join(dir, "cargo/registry/cache/*/fixture-1.2.3.crate"))
 	require.NoError(t, err)
 	require.Len(t, cached, 1)
@@ -291,4 +309,8 @@ fixture2 = { version = "=1.3.0", registry = "gateway", features = ["extra"] }
 			run("reader", "fetch")
 		}
 	}
+}
+
+func serveCargo(w http.ResponseWriter, r *http.Request, suffix, baseURL string, store packageStore) bool {
+	return (repository{Format: "cargo", Project: "demo", ID: 7}).serveCargo(w, r, suffix, baseURL, store)
 }

@@ -6,6 +6,7 @@ const roles = new Map([
     ['none', 'No access'], ['limited_guest', 'Limited guest'], ['guest', 'Guest'],
     ['developer', 'Developer'], ['admin', 'Administrator'],
 ]);
+const providers = new Map([[1, 'LDAP'], [2, 'HTTP'], [3, 'OIDC']]);
 const requirements = new Map([
     ['auto_scan', 'Scan images on push'],
     ['auto_sbom_generation', 'Generate SBOMs on push'],
@@ -37,6 +38,34 @@ function unique(items, id, name, kind) {
             throw Error('Each ' + kind + ' can appear only once.');
         }
     }
+}
+
+function groupValues(entries) {
+    if (!Array.isArray(entries) || entries.length > 100) throw Error('Use up to 100 groups.');
+    const groups = entries.map(group => {
+        if (!group || Object.keys(group).some(key => !['group_id', 'group_name', 'group_type', 'role'].includes(key))) {
+            throw Error('Unsupported group settings. Check the Portal and Core versions before editing.');
+        }
+        const {group_name, group_type, role} = group;
+        if (typeof group_name !== 'string' || !group_name.trim() || group_name.includes('\0')) {
+            throw Error('Enter the registered Harbor group name.');
+        }
+        if (!providers.has(group_type)) throw Error('Choose a group provider.');
+        if (!roles.has(role) || role === 'admin') throw Error('Choose a non-administrator role for ' + group_name + '.');
+        return {group_id:positive(group.group_id, 'Group ID', maxID), group_name, group_type, role};
+    });
+    unique(groups, 'group_id', 'group_name', 'group');
+    return groups;
+}
+
+// Removing a row and entering the same ID again preserves its saved setting.
+// Only an explicit false disables robots on an existing project.
+function robotSetting(project, original) {
+    const value = project.allow_project_robots === undefined ?
+        original?.projects.find(p => p.project_id === Number(project.project_id))?.allow_project_robots :
+        project.allow_project_robots;
+    if (value !== undefined && typeof value !== 'boolean') throw Error('Unsupported project robot setting.');
+    return value;
 }
 
 // A missing policy leaves the saved rules alone. An explicit empty object
@@ -78,10 +107,13 @@ export function organizationDraft(draft, original, systemAdmin) {
     const projects = draft.projects.map((entry, i) => {
         const source = systemAdmin ? entry : original.projects[i];
         if (!source.name.trim()) throw Error('Enter a project name.');
-        return {
+        const result = {
             project_id: positive(source.project_id, 'Project ID', maxID), name: source.name,
             quota_gib: positive(entry.quota_gib, 'Quota for ' + source.name, maxQuotaGiB),
         };
+        const robots = robotSetting(source, original);
+        if (robots !== undefined) result.allow_project_robots = robots;
+        return result;
     });
     unique(projects, 'project_id', 'name', 'project');
     if (projects.reduce((sum, p) => sum + p.quota_gib, 0) > budget_gib) {
@@ -99,11 +131,38 @@ export function organizationDraft(draft, original, systemAdmin) {
     const result = {name, revision: original?.revision ?? '0', budget_gib, projects, members};
     const policy = systemAdmin && draft.policy !== undefined ? draft.policy : original?.policy;
     if (policy !== undefined) result.policy = policyValues(policy);
+    const groups = systemAdmin && draft.groups !== undefined ? draft.groups : original?.groups;
+    if (groups !== undefined) result.groups = groupValues(groups);
     return result;
 }
 
 function count(list, kind) {
     return list.length + ' ' + kind + (list.length === 1 ? '' : 's');
+}
+
+function principalChanges(organization, original) {
+    const notes = [];
+    const groups = organization.groups || [];
+    const old = original?.groups || [];
+    const changed = groups.filter(g => !old.some(o => o.group_id === g.group_id &&
+        o.group_name === g.group_name && o.group_type === g.group_type && o.role === g.role));
+    const removed = old.filter(o => !groups.some(g => g.group_id === o.group_id));
+    if (changed.length) {
+        notes.push('Group roles for all projects · ' + changed.map(g => g.group_name + ' (' + roles.get(g.role) + ')').join(', ') + '.');
+    }
+    if (removed.length) notes.push('Revoke managed grants for ' + removed.map(g => g.group_name).join(', ') + '.');
+    const previous = original?.projects || [];
+    const enabled = organization.projects.filter(p => p.allow_project_robots &&
+        !previous.some(o => o.project_id === p.project_id && o.allow_project_robots));
+    if (enabled.length) {
+        notes.push('Project administrators can create and manage robot accounts in ' +
+            enabled.map(p => p.name).join(', ') + ' under Harbor permissions.');
+    }
+    if (previous.some(o => o.allow_project_robots &&
+        !organization.projects.some(p => p.project_id === o.project_id && p.allow_project_robots))) {
+        notes.push('Remove existing project robots before blocking them or releasing the project.');
+    }
+    return notes.length ? ' ' + notes.join(' ') : '';
 }
 
 function field(parent, title, item, key, numeric = false) {
@@ -115,18 +174,97 @@ function field(parent, title, item, key, numeric = false) {
     return control;
 }
 
-function roleField(parent, member, systemAdmin, editable) {
-    if (!editable || (!systemAdmin && member.role === 'admin')) {
+function roleField(parent, member, canAppointAdmin, editable, title = 'Role') {
+    if (!editable || (!canAppointAdmin && member.role === 'admin')) {
         parent.append(el('span', roles.get(member.role), 'cp-pill'));
         return;
     }
-    const label = el('label', 'Role'), menu = el('select');
-    for (const [role, title] of roles) {
-        if (systemAdmin || role !== 'admin') menu.append(new Option(title, role));
+    const label = el('label', title), menu = el('select');
+    for (const [role, name] of roles) {
+        if (canAppointAdmin || role !== 'admin') menu.append(new Option(name, role));
     }
     menu.value = member.role;
     menu.addEventListener('change', () => { member.role = menu.value; });
     label.append(menu);
+    parent.append(label);
+}
+
+function providerField(parent, group) {
+    const label = el('label', 'Group provider'), menu = el('select');
+    menu.required = true;
+    menu.append(new Option('Choose', ''));
+    for (const [type, name] of providers) menu.append(new Option(name, type));
+    menu.value = group.group_type || '';
+    menu.addEventListener('change', () => { group.group_type = Number(menu.value); });
+    label.append(menu);
+    parent.append(label);
+    return menu;
+}
+
+function groupFields(row, group, request) {
+    row.classList.add('cp-org-group-fields');
+    const lookup = el('div', '', 'cp-org-lookup');
+    row.append(lookup);
+    const name = field(lookup, 'Group name', group, 'group_name');
+    const id = field(row, 'Group ID', group, 'group_id', true);
+    const provider = providerField(row, group);
+    const status = el('p');
+    status.setAttribute('role', 'status');
+    let modified = false;
+    let populated = false;
+    name.addEventListener('input', () => {
+        if (!populated) return;
+        id.value = group.group_id = '';
+        provider.value = group.group_type = '';
+        populated = false;
+    });
+    row.addEventListener('input', () => { modified = true; status.textContent = ''; });
+    const find = action('Find group', async () => {
+        if (!name.value.trim()) { name.focus(); return; }
+        const query = new URLSearchParams({group_name:name.value, page_size:'100'});
+        modified = false;
+        find.disabled = true;
+        status.textContent = 'Checking Harbor…';
+        try {
+            const rows = await request('/api/v2.0/usergroups?' + query);
+            if (modified || !row.isConnected) return;
+            // The native directory uses fuzzy matching. Only fill a unique exact match.
+            const matches = rows.filter(g => g.group_name === name.value);
+            const match = matches[0];
+            if (matches.length !== 1 || !providers.has(match.group_type) || !inRange(match.id, maxID)) {
+                status.textContent = 'No exact match in the first 100 results. Check the name or enter the details manually.';
+                return;
+            }
+            id.value = group.group_id = match.id;
+            provider.value = group.group_type = match.group_type;
+            populated = true;
+            status.textContent = 'Found ' + providers.get(match.group_type) + ' group · ID ' + match.id;
+        } catch {
+            if (!modified) status.textContent = 'Lookup unavailable. Enter the group ID and provider manually.';
+        } finally {
+            find.disabled = false;
+        }
+    });
+    lookup.append(find, status);
+}
+
+function robotField(parent, project, original, editable, idField) {
+    const allowed = robotSetting(project, original) === true;
+    if (!editable) {
+        parent.append(el('p', allowed ? 'Project robots allowed' : 'Project robots blocked', 'cp-org-robots'));
+        return;
+    }
+    const label = el('label', 'Allow project robots', 'cp-check cp-org-robots');
+    const control = el('input');
+    control.type = 'checkbox';
+    control.checked = allowed;
+    control.addEventListener('input', () => { project.allow_project_robots = control.checked; });
+    idField?.addEventListener('input', () => {
+        // Never carry an opt-in across different project IDs.
+        delete project.allow_project_robots;
+        control.checked = robotSetting(project, original) === true;
+    });
+    label.prepend(control);
     parent.append(label);
 }
 
@@ -177,7 +315,10 @@ function policyFields(form, draft, editable) {
     describe();
 }
 
-function editor(box, original, systemAdmin, writable, supported, back, submit) {
+function editor(box, original, view, request, back, submit) {
+    const systemAdmin = view.system_admin === true;
+    const writable = view.writable === true;
+    const principals = view.principals_supported === true;
     const setup = writable && systemAdmin;
     const draft = original ? structuredClone(original) : {name:'', budget_gib:'', projects:[], members:[]};
     const added = new WeakSet();
@@ -210,7 +351,7 @@ function editor(box, original, systemAdmin, writable, supported, back, submit) {
     else budget.append(el('strong', 'Storage budget · ' + draft.budget_gib + ' GiB'));
     budget.append(meter, available);
     form.append(budget);
-    if (supported) policyFields(form, draft, setup);
+    if (view.policy_supported === true) policyFields(form, draft, setup);
 
     function allocation() {
         const total = Number(draft.budget_gib);
@@ -238,20 +379,26 @@ function editor(box, original, systemAdmin, writable, supported, back, submit) {
     }
     form.addEventListener('input', changed);
 
-    function group(kind, items, help, blank) {
+    function roster(kind, items, help, blank) {
         const project = kind === 'project';
-        const name = project ? 'name' : 'username';
-        const id = project ? 'project_id' : 'user_id';
+        const group = kind === 'group';
+        const fields = {
+            project: ['Projects', 'name', 'Project name', 'project_id', 'Project ID'],
+            member: ['Members', 'username', 'Username', 'user_id', 'User ID'],
+            group: ['Groups', 'group_name', 'Group name', 'group_id', 'Group ID'],
+        };
+        const [heading, name, nameLabel, id, idLabel] = fields[kind];
         const list = el('div', '', 'cp-org-items');
         const add = action('Add ' + kind, () => {
             const entry = {...blank};
             items.push(entry);
+            if (group) draft.groups = items; // Preserve the empty list if the last group is removed.
             added.add(entry);
             render();
             list.lastElementChild.querySelector('input').focus();
             changed();
         });
-        form.append(el('h3', project ? 'Projects' : 'Members'), el('p', help), list);
+        form.append(el('h3', heading), el('p', help), list);
         if (setup) form.append(add);
 
         function render() {
@@ -262,15 +409,19 @@ function editor(box, original, systemAdmin, writable, supported, back, submit) {
                 const row = el('div', '', 'cp-org-item');
                 row.setAttribute('role', 'group');
                 row.setAttribute('aria-label', kind + ' ' + (entry[name] || (i + 1)));
-                if (added.has(entry)) {
-                    field(row, project ? 'Project name' : 'Username', entry, name);
-                    field(row, project ? 'Project ID' : 'User ID', entry, id, true);
+                let idField;
+                if (added.has(entry) && group) groupFields(row, entry, request);
+                else if (added.has(entry)) {
+                    field(row, nameLabel, entry, name);
+                    idField = field(row, idLabel, entry, id, true);
                 } else {
                     const label = el('div');
-                    label.append(el('strong', entry[name]), el('p', 'ID ' + entry[id]));
+                    const provider = group ? providers.get(entry.group_type) + ' · ' : '';
+                    label.append(el('strong', entry[name]), el('p', provider + 'ID ' + entry[id]));
                     row.append(label);
                 }
-                if (!project) roleField(row, entry, systemAdmin, writable);
+                if (group) roleField(row, entry, false, setup, 'Group role');
+                else if (!project) roleField(row, entry, systemAdmin, writable);
                 else if (writable) field(row, 'Quota (GiB)', entry, 'quota_gib', true);
                 else row.append(el('span', entry.quota_gib + ' GiB'));
                 if (setup) {
@@ -283,20 +434,30 @@ function editor(box, original, systemAdmin, writable, supported, back, submit) {
                     remove.setAttribute('aria-label', 'Remove ' + kind + ' ' + (entry[name] || (i + 1)));
                     row.append(remove);
                 }
+                if (project && principals) robotField(row, entry, original, setup, idField);
                 list.append(row);
             }
         }
         render();
     }
 
-    group('project', draft.projects, setup ?
+    const eligibility = principals ?
+        'Use private projects owned by a system administrator, without a proxy cache. ' +
+        'Existing grants must match the assigned roles. Remove project robots before blocking them or releasing a project.' :
         'Use the name and ID of a private project owned by a system administrator. ' +
-        'Only projects without other members, robots or a proxy cache qualify.' :
-        'The combined quotas must fit within the storage budget.', {name:'', project_id:'', quota_gib:''});
-    group('member', draft.members, (setup ? 'Enter the username and ID of an active, non-system account. ' : '') +
+        'Only projects without other members, robots or a proxy cache qualify.';
+    roster('project', draft.projects, setup ? eligibility : 'The combined quotas must fit within the storage budget.',
+        {name:'', project_id:'', quota_gib:''});
+    roster('member', draft.members, (setup ? 'Enter the username and ID of an active, non-system account. ' : '') +
         'Administrators can manage quotas and non-admin roles. They receive project admin rights across the organization. ' +
         'Choose “No access” to approve a user without granting a role.',
         {username:'', user_id:'', role:'none'});
+    if (principals) {
+        roster('group', draft.groups ?? [], (setup ?
+            'Find a group by its exact Harbor name or enter its ID and provider manually. ' : 'System administrators manage group access. ') +
+            'Group roles apply to all projects. Other grants can still give a user access.',
+            {group_name:'', group_id:'', group_type:'', role:'none'});
+    }
     allocation();
     if (!writable) return;
 
@@ -306,6 +467,7 @@ function editor(box, original, systemAdmin, writable, supported, back, submit) {
         controls.append(action('Delete organization', () => {
             const {name, revision} = original;
             review(box, 'Delete ' + name + '?', 'This revokes managed memberships and discards any edits. ' +
+                (original.projects.some(p => p.allow_project_robots) ? 'Remove project robots before deleting this organization. ' : '') +
                 (policySummary(original.policy || {}) ? 'Projects return to their own security settings. ' : '') +
                 'Projects, their owners and the last applied quotas remain in Harbor.',
                 () => submit({action:'delete', organization:{name, revision}}));
@@ -342,9 +504,11 @@ function editor(box, original, systemAdmin, writable, supported, back, submit) {
         if (Object.keys(previous).some(key => previous[key] && (!current[key] || released.length))) {
             warning += ' Removing rules or releasing projects restores the affected project settings.';
         }
+        if (setup && principals) warning += principalChanges(organization, original);
         review(box, 'Save ' + name + '?',
             'Apply a ' + budget_gib + ' GiB budget across ' + count(projects, 'project') +
-            ' for ' + count(members, 'member') + ', including ' + count(admins, 'administrator') + '.',
+            ' for ' + count(members, 'member') + ' (' + count(admins, 'administrator') + ')' +
+            (organization.groups?.length ? ' and ' + count(organization.groups, 'group') : '') + '.',
             () => submit({action:'save', organization}), warning);
     });
 }
@@ -374,10 +538,13 @@ export function mountOrganizations(root, {request}) {
         const writable = view.writable === true;
         function open(original) {
             notice.replaceChildren();
-            try { policyValues(original?.policy); }
-            catch (error) { report(error.message, true); return; }
+            try {
+                policyValues(original?.policy);
+                if (original?.groups !== undefined) groupValues(original.groups);
+                for (const project of original?.projects || []) robotSetting(project);
+            } catch (error) { report(error.message, true); return; }
             body.replaceChildren();
-            editor(body, original, systemAdmin, writable, view.policy_supported === true, () => {
+            editor(body, original, view, request, () => {
                 notice.replaceChildren();
                 overview(view);
                 body.querySelector('button')?.focus();
@@ -395,7 +562,8 @@ export function mountOrganizations(root, {request}) {
             const details = el('div');
             const used = org.projects.reduce((sum, project) => sum + project.quota_gib, 0);
             details.append(el('strong', org.name), el('p', used + ' of ' + org.budget_gib +
-                ' GiB allocated · ' + count(org.projects, 'project') + ' · ' + count(org.members, 'member')));
+                ' GiB allocated · ' + count(org.projects, 'project') + ' · ' + count(org.members, 'member') +
+                (org.groups?.length ? ' · ' + count(org.groups, 'group') : '')));
             if (view.policy_supported === true) {
                 try { details.append(el('p', policySummary(policyValues(org.policy)) || 'Use project settings')); }
                 catch { details.append(el('p', 'Unsupported project policy')); }

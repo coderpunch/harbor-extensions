@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 @import url('./settings.css');
+@import url('./identity.css');
+@import url('./packages.css');
 @import url('./organizations.css');
 @import url('./reports.css');
 .cp-trigger {

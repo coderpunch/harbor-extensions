@@ -196,4 +196,26 @@ func testSettingsAPI(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, failed.Code)
 	require.Equal(t, restored, action(""))
 	t.Log("A missing journal write grant rolled back the entire change.")
+
+	// A delegated update reviewed the robot's previous set of grants. A
+	// concurrent native robot update must invalidate that check even if the
+	// settings revision hasn't changed.
+	_, err = db.Exec("CREATE TABLE robot(id bigint PRIMARY KEY, project_id bigint, visible boolean, disabled boolean); INSERT INTO robot VALUES(14,7,true,false)")
+	require.NoError(t, err)
+	review := robotReview{projectID: 7, id: 14, alias: "wi-release"}
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT xmin::text FROM robot WHERE id=14").Scan(&review.generation))
+	verifyReview := func() error {
+		tx, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer tx.Rollback()
+		return review.check(ctx, tx)
+	}
+	require.NoError(t, verifyReview())
+	_, err = db.Exec("UPDATE robot SET visible=true WHERE id=14")
+	require.NoError(t, err)
+	require.ErrorIs(t, verifyReview(), conflict)
+	_, err = db.Exec("DELETE FROM robot WHERE id=14")
+	require.NoError(t, err)
+	require.ErrorIs(t, verifyReview(), conflict)
+	t.Log("Changed and deleted project robots both invalidated delegated reviews.")
 }

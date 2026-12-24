@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,12 +24,14 @@ import (
 var active *exporter
 
 type config struct {
-	Enrich   bool     `json:"enrich_description"`
-	JSON     bool     `json:"json_stdout"`
-	Endpoint string   `json:"otlp_endpoint"`
-	AuthFile string   `json:"authorization_file"`
-	Events   []string `json:"events"`
-	Proxies  []string `json:"trusted_proxies"`
+	Pseudonymize bool     `json:"pseudonymize"`
+	BaseURL      string   `json:"otlp_base_url"`
+	Enrich       bool     `json:"enrich_description"`
+	JSON         bool     `json:"json_stdout"`
+	Endpoint     string   `json:"otlp_endpoint"`
+	AuthFile     string   `json:"authorization_file"`
+	Events       []string `json:"events"`
+	Proxies      []string `json:"trusted_proxies"`
 }
 
 func init() {
@@ -41,8 +44,15 @@ func init() {
 		log.Fatal("invalid Harbor audit export configuration: ", err)
 	}
 	active = e
-	if e.queue != nil {
-		go e.run()
+	if e.otlp != nil || e.stdout != nil {
+		e.registerMetrics()
+		go e.reportLosses()
+		if e.otlp != nil {
+			go e.runOTLP()
+		}
+		if e.stdout != nil {
+			go e.runJSON()
+		}
 	}
 }
 
@@ -66,14 +76,27 @@ func load(path string) (*exporter, error) {
 	}
 	var c config
 	problems, err := strict.UnmarshalStrict(data, &c)
-	if err != nil || len(problems) > 0 || (!c.JSON && !c.Enrich && c.Endpoint == "") {
+	if err != nil || len(problems) > 0 || (!c.JSON && !c.Enrich && c.Endpoint == "" && c.BaseURL == "") {
 		return nil, errors.New("expected strict JSON with at least one output")
 	}
-	e := &exporter{cfg: c}
-	if c.JSON || c.Endpoint != "" {
-		e.queue = make(chan record, 1024)
+	// Harbor 2.16 defines GDPR_AUDIT_LOGS as a non-editable environment
+	// setting. Never let the extension override that setting to false.
+	if env, ok := os.LookupEnv("GDPR_AUDIT_LOGS"); ok {
+		masked, err := strconv.ParseBool(env)
+		if err != nil {
+			return nil, errors.New("invalid GDPR_AUDIT_LOGS setting")
+		}
+		c.Pseudonymize = c.Pseudonymize || masked
 	}
+	if c.BaseURL != "" {
+		if c.Endpoint != "" {
+			return nil, errors.New("configure one OTLP destination")
+		}
+		c.Endpoint = strings.TrimRight(c.BaseURL, "/") + "/v1/logs"
+	}
+	e := &exporter{cfg: c}
 	if c.JSON {
+		e.jsonQueue = make(chan record, 1024)
 		e.stdout = os.Stdout
 	}
 	for _, event := range c.Events {
@@ -90,9 +113,10 @@ func load(path string) (*exporter, error) {
 	}
 	if c.Endpoint != "" {
 		u, err := url.Parse(c.Endpoint)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		if err != nil || strings.Contains(c.Endpoint, "#") || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 			return nil, errors.New("OTLP requires an HTTPS endpoint without credentials, query or fragment")
 		}
+		e.otlp = make(chan record, 1024)
 		e.client = &http.Client{Timeout: 5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}

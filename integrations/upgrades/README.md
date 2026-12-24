@@ -6,10 +6,11 @@ preview and keep the site read-only after an approved change.
 | Installed version | Destination | Procedure | Recovery policy |
 | --- | --- | --- | --- |
 | Coderpunch 2.16.0, chart 1.20.0 | Later Coderpunch build on the same base | [Image rollout](#same-base-image-rollout) | One guarded Helm rollback for compatible persistent state |
-| Official Harbor 2.15.5, chart 1.19.5, pinned HA layout | Signed Coderpunch 2.16.0, chart 1.20.0 | [Schema migration](migration.md) | Planned downtime and offline recovery. No Helm rollback |
+| Official Harbor 2.16.0, chart 1.20.0 | Signed Coderpunch 2.16.0, chart 1.20.0 | [Rolling adoption of the three custom images](migration.md) | Fenced transition with offline recovery |
+| Official Harbor 2.15.0, 2.15.1, 2.15.2, 2.15.4 or 2.15.5, matching pinned HA chart | Signed Coderpunch 2.16.0, chart 1.20.0 | [Schema migration](migration.md) | Planned downtime and offline recovery. No Helm rollback |
 
 Other upstream transitions require separate review and pins. Read the
-[schema rehearsal](drill_schema.md) to try the 181 → 190 SQL on disposable
+[schema rehearsal](drill_schema.md) to try all three starting schemas on disposable
 PostgreSQL instances.
 
 ## Same-base image rollout
@@ -140,9 +141,20 @@ string while checking its UID and old owner. Take a new checkpoint and
 review a new plan for any changed revision. Follow the separate recovery
 procedure if persisted data is incompatible.
 
-Run `./test.sh` for both versions of the real Helm chart and simulated registry,
-Harbor, Kubernetes, database probes and Helm mutations. The tests download
-two charts and a single SQL file. For an offline run, set `HARBOR_CHART_TGZ`,
-`HARBOR_PREVIOUS_CHART_TGZ` and `HARBOR_MIGRATION_SQL` to the cached
-1.20.0 package, 1.19.5 package and 0190 up script respectively. All hashes
-are still checked. No cluster or credentials are required.
+## Test the procedures
+
+Run `./test.sh` for all six real Helm chart versions and simulated registry,
+Harbor, Kubernetes, PostgreSQL and Helm mutation boundaries. This downloads
+the six charts and two SQL files. For an offline run, set `HARBOR_CHART_TGZ`
+to the trusted 1.20.0 package and `HARBOR_STOCK_CACHE` to a directory with
+the following files in their original names.
+
+* `harbor-1.19.0.tgz`, `harbor-1.19.1.tgz`, `harbor-1.19.2.tgz`,
+  `harbor-1.19.4.tgz`, `harbor-1.19.5.tgz`
+* `0181_2.15.3_schema.up.sql` and `0190_2.16.0_schema.up.sql`
+
+`HARBOR_PREVIOUS_CHART_TGZ` and `HARBOR_MIGRATION_SQL` override the selected
+source chart (1.19.5 for the full test suite) and schema 190 script. The
+[preparation helper](prepare-migration.sh) always checks the pinned
+digests. No cluster or credentials are required. For real SQL execution and
+backup verification, run the [PostgreSQL drill](drill_schema.md) separately.

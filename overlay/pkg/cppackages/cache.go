@@ -44,6 +44,9 @@ type upstream struct {
 }
 
 func (repo repository) root() string {
+	if repo.linkedRoot != "" {
+		return repo.linkedRoot
+	}
 	return strings.TrimSuffix(repo.URL, "/") + prefix + repo.Format + "/" + repo.Project + "/"
 }
 

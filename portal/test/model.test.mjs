@@ -12,7 +12,7 @@ const load = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8'
 
 test('disabled image defaults and enabled branding sample', () => {
     const flags = JSON.parse(load('assets/features.json'));
-    assert.deepEqual(flags, {branding:false, bookmarks:false, workloadIdentity:false, administration:false, organizations:false, reports:false});
+    assert.deepEqual(flags, {branding:false, bookmarks:false, workloadIdentity:false, administration:false, organizations:false, reports:false, packages:false});
     const settings = JSON.parse(load('examples/setting.json'));
     assert.match(settings.headerBgColor.lightMode, /^#[0-9a-f]{6}$/i);
     for (const file of [settings.loginBgImg, settings.product.logo]) assert.match(load('examples/' + file), /^<svg /);

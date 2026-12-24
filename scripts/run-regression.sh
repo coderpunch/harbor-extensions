@@ -5,6 +5,14 @@ dest=$(realpath "${1:?prepared directory}")
 scenario=${2:?scenario}
 case $scenario in
   registry|availability|tenancy) test_file="integrations/regression/$scenario/check.py"; extra=() ;;
+  audit) test_file=integrations/regression/audit/check.py; extra=() ;;
+  nodes|nodes-stress)
+    test_file=integrations/regression/nodes/check.py
+    extra=(--assets "$dest/nodes" --report "$dest/$scenario.json")
+    if [[ $scenario == nodes-stress ]]; then extra+=(--profile stress); fi
+    ;;
+  cluster) test_file=integrations/regression/cluster/check.py; extra=(--report "$dest/cluster.json") ;;
+  linked) test_file=integrations/linked-replication/live.py; extra=() ;;
   recovery) test_file=integrations/availability/drill.py; extra=(--report "$dest/recovery.json") ;;
   scale|scale-stress)
     profile=smoke

@@ -26,11 +26,13 @@ import (
 // RemoteKeySet refreshes on a signature miss. Bound outbound traffic when
 // invalid requests arrive and retire cached keys even without a miss.
 type rotatingKeys struct {
-	client *http.Client
-	url    string
-	mu     sync.Mutex
-	until  time.Time
-	set    *oidc.RemoteKeySet
+	offline   *jose.JSONWebKeySet
+	algorithm jose.SignatureAlgorithm
+	client    *http.Client
+	url       string
+	mu        sync.Mutex
+	until     time.Time
+	set       *oidc.RemoteKeySet
 }
 
 func trustedTransport(bundle string) (*http.Transport, error) {
@@ -65,10 +67,21 @@ func trustedTransport(bundle string) (*http.Transport, error) {
 	return tr, nil
 }
 
-func newKeys(client *http.Client, url, bundle, algorithm string) (*rotatingKeys, error) {
+func newKeys(client *http.Client, source keySource) (*rotatingKeys, error) {
+	if source.offline != "" {
+		set, err := verificationKeys([]byte(source.offline), source.algorithm, true)
+		if err != nil {
+			return nil, err
+		}
+		return &rotatingKeys{offline: set, algorithm: jose.SignatureAlgorithm(source.algorithm)}, nil
+	}
+	endpoint := source.url
+	if source.discovery != "" {
+		endpoint = source.discovery
+	}
 	transport := client.Transport
-	if bundle != "" {
-		isolated, err := trustedTransport(bundle)
+	if source.ca != "" {
+		isolated, err := trustedTransport(source.ca)
 		if err != nil {
 			return nil, err
 		}
@@ -80,12 +93,22 @@ func newKeys(client *http.Client, url, bundle, algorithm string) (*rotatingKeys,
 	c := &http.Client{
 		Timeout:       5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport:     &keyTransport{transport, rate.NewLimiter(1, 4), algorithm},
+		Transport:     &keyTransport{RoundTripper: transport, limit: rate.NewLimiter(1, 4), algorithm: source.algorithm, issuer: source.issuer},
 	}
-	return &rotatingKeys{client: c, url: url}, nil
+	return &rotatingKeys{client: c, url: endpoint}, nil
 }
 
 func (k *rotatingKeys) VerifySignature(ctx context.Context, token string) ([]byte, error) {
+	if k.offline != nil {
+		signed, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{k.algorithm})
+		if err != nil || len(signed.Signatures) != 1 {
+			return nil, errors.New("expected one signed workload token")
+		}
+		if len(k.offline.Keys) == 1 && signed.Signatures[0].Header.KeyID == "" {
+			return signed.Verify(k.offline.Keys[0])
+		}
+		return signed.Verify(k.offline)
+	}
 	k.mu.Lock()
 	if time.Now().After(k.until) {
 		k.set = oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), k.client), k.url)
@@ -106,7 +129,10 @@ func (v *Verifier) Probe(ctx context.Context, user string) (int, error) {
 	if !ok {
 		return 0, errors.New("unknown binding")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.JWKS, nil)
+	if b.keys.offline != nil {
+		return len(b.keys.offline.Keys), nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.keys.url, nil)
 	if err != nil {
 		return 0, errors.New("invalid key endpoint")
 	}
@@ -123,21 +149,22 @@ func (v *Verifier) Probe(ctx context.Context, user string) (int, error) {
 }
 
 type keyTransport struct {
+	issuer string
 	http.RoundTripper
 	limit     *rate.Limiter
 	algorithm string
 }
 
-func (t *keyTransport) allows(key jose.JSONWebKey) bool {
+func allowsVerificationKey(key jose.JSONWebKey, algorithm string) bool {
 	if !key.IsPublic() || !key.Valid() || (key.Use != "" && key.Use != "sig") ||
-		(key.Algorithm != "" && key.Algorithm != t.algorithm) {
+		(key.Algorithm != "" && key.Algorithm != algorithm) {
 		return false
 	}
 	switch k := key.Key.(type) {
 	case *rsa.PublicKey:
-		return t.algorithm == oidc.RS256 && k.N.BitLen() >= 2048
+		return algorithm == oidc.RS256 && k.N.BitLen() >= 2048
 	case *ecdsa.PublicKey:
-		return t.algorithm == oidc.ES256 && k.Curve == elliptic.P256()
+		return algorithm == oidc.ES256 && k.Curve == elliptic.P256()
 	}
 	return false
 }
@@ -145,6 +172,13 @@ func (t *keyTransport) allows(key jose.JSONWebKey) bool {
 func (t *keyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !t.limit.Allow() {
 		return nil, errors.New("JWKS refresh rate exceeded")
+	}
+	if t.issuer != "" {
+		discovered, err := t.discover(req)
+		if err != nil {
+			return nil, err
+		}
+		req = discovered
 	}
 	resp, err := t.RoundTripper.RoundTrip(req)
 	if err != nil {
@@ -156,18 +190,12 @@ func (t *keyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	const maxSize = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
-	var keys jose.JSONWebKeySet
-	if err != nil || len(raw) > maxSize || json.Unmarshal(raw, &keys) != nil {
+	if err != nil || len(raw) > maxSize {
 		return nil, errors.New("invalid JWKS response")
 	}
-	usable := jose.JSONWebKeySet{}
-	for _, k := range keys.Keys {
-		if t.allows(k) {
-			usable.Keys = append(usable.Keys, k)
-		}
-	}
-	if len(usable.Keys) == 0 {
-		return nil, errors.New("no compatible verification keys")
+	usable, err := verificationKeys(raw, t.algorithm, false)
+	if err != nil {
+		return nil, err
 	}
 	data, err := json.Marshal(usable)
 	if err != nil {

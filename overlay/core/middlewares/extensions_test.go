@@ -18,6 +18,10 @@ func TestExtensionRoutes(t *testing.T) {
 		{"/api/cp/v1/pkg/npm/demo/foo", 404}, // no configured repository
 		{"/api/cp/v1/organizations", 404},    // disabled by default
 		{"/api/cp/v1/organizations/example", 404},
+		{"/api/cp/v1/project-identity", 404},
+		{"/api/cp/v1/project-identity-other", 204},
+		{"/api/cp/v1/packages", 404},
+		{"/api/cp/v1/packages-other", 204},
 		{"/api/cp/v1/reports", 404},
 		{"/api/cp/v1/reports/export", 404},
 		{"/api/cp/v1/reports-private", 204},

@@ -81,16 +81,32 @@ func (q *queue) enqueue(names []string, body []byte, at time.Time) error {
 	if len(names) == 0 {
 		return nil
 	}
+	return q.enqueueBatch([]delivery{{names, body}}, at)
+}
+
+type delivery struct {
+	names []string
+	body  []byte
+}
+
+// A retry of a full OTLP batch must never duplicate a partially stored prefix.
+func (q *queue) enqueueBatch(batch []delivery, at time.Time) error {
+	if len(batch) == 0 {
+		return nil
+	}
 	return q.db.Update(func(tx *bolt.Tx) error {
 		total := tx.Bucket([]byte("_bytes"))
-		size := total.Sequence() + uint64(len(names)*(len(body)+17))
-		if size > q.limit {
-			return errFull
-		}
-		value := append([]byte{0}, body...)
-		for _, name := range names {
-			if err := put(tx.Bucket([]byte(name)), at, value); err != nil {
-				return err
+		size := total.Sequence()
+		for _, item := range batch {
+			size += uint64(len(item.names) * (len(item.body) + 17))
+			if size > q.limit {
+				return errFull
+			}
+			value := append([]byte{0}, item.body...)
+			for _, name := range item.names {
+				if err := put(tx.Bucket([]byte(name)), at, value); err != nil {
+					return err
+				}
 			}
 		}
 		return total.SetSequence(size)

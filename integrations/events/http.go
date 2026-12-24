@@ -40,7 +40,7 @@ func newSender(ctx context.Context, d Destination) (Sender, error) {
 		return nil, errors.New("unexpected broker configuration")
 	}
 	switch d.Kind {
-	case "kafka", "sqs", "pubsub":
+	case "kafka", "sqs", "sns", "pubsub":
 		if d.URL != "" || d.HeaderEnv != nil || d.HMACEnv != "" || d.Index != "" || d.ArtifactIndex != "" {
 			return nil, errors.New("unexpected HTTP configuration")
 		}

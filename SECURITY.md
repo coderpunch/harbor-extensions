@@ -1,9 +1,18 @@
 # Security support
 
 The [support list](maintenance/lines.json) tracks upstream Harbor minor
-versions. The current line is **2.16**. Use its newest signed Coderpunch
-release. No older security lines are active. Older builds remain available
-for rollback and investigation. Support applies to this repository's four
+versions. Use the latest signed build on the appropriate line.
+
+| Line | Purpose | Source |
+| --- | --- | --- |
+| 2.16 | Current features and security fixes | [main](https://github.com/coderpunch/harbor-extensions/tree/main) |
+| 2.15 | Security fixes for existing 2.15.5 installations on chart 1.19.5. This line uses the cp.10 feature set. | [maintenance/2.15](https://github.com/coderpunch/harbor-extensions/tree/maintenance/2.15) |
+
+Both lines use the same signing policy and receive separate daily image
+scans. Maintenance releases have their own `v2.15.5-cp.*` tags. Select one
+explicitly and check its signed inventory. Use main for new deployments.
+Never point 2.15 images at a database already migrated to 2.16.
+Older builds remain available for rollback and investigation. Support applies to this repository's four
 images. It does not cover a deployment's database, Redis, registry, ingress,
 other upstream components or separately installed scanners.
 
@@ -54,6 +63,11 @@ Check the scanner and release workflow against that line's formats before
 listing it. Retire a line by documenting its replacement and removal date
 in release notes and removing it from `security` through review. There is
 no fixed support term or response-time guarantee.
+
+The active maintenance branch requires approval by another reviewer,
+passing build and integration checks and complete vulnerability scans.
+Its protection also applies to administrators. A new deployment is a
+separate operator decision.
 
 For a reviewed backport, check that the target is still protected and that
 the exact merge commit has passed CI. From the repository root, set `line`

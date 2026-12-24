@@ -16,7 +16,7 @@ import (
 func (repo repository) cargoCache(key string) (cacheRoute, bool) {
 	if key == "config.json" {
 		// Never let a remote dl or api field choose where Cargo sends credentials.
-		cfg, _ := json.Marshal(map[string]any{"dl": repo.root() + "crates", "auth-required": true})
+		cfg, _ := json.Marshal(map[string]any{"dl": repo.root() + "crates", "api": strings.TrimSuffix(repo.root(), "/"), "auth-required": true})
 		return cacheRoute{media: "application/json", local: cfg}, true
 	}
 	if key != "" && key == cargoIndexPath(path.Base(key)) {

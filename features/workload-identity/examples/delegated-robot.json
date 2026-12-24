@@ -1,0 +1,21 @@
+{
+  "secretless_prefix": "federated-",
+  "bindings": [
+    {
+      "username": "wi-demo-build",
+      "level": "project",
+      "delegate_project_id": 7,
+      "robot_id": 19,
+      "robot_name": "robot$demo+federated-build",
+      "disabled": true,
+      "federated_only": true,
+      "issuer": "https://issuer.example.org",
+      "discovery_url": "https://issuer.example.org/.well-known/openid-configuration",
+      "audience": "urn:harbor:demo",
+      "subject": "build:demo",
+      "claim_paths": true,
+      "issuer_claims": {"/repository/owner": "demo"},
+      "claims": {"groups": "builder"}
+    }
+  ]
+}

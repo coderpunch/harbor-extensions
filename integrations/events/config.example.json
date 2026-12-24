@@ -39,6 +39,11 @@
       "sqs_queue_url": "https://sqs.us-east-1.amazonaws.com/123456789012/harbor"
     },
     {
+      "name": "notifications",
+      "kind": "sns",
+      "sns_topic_arn": "arn:aws:sns:us-east-1:123456789012:harbor"
+    },
+    {
       "name": "topic",
       "kind": "pubsub",
       "pubsub_topic": "projects/my-project/topics/harbor-events"

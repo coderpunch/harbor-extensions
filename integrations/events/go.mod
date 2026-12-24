@@ -5,10 +5,13 @@ go 1.26.0
 require (
 	github.com/aws/aws-sdk-go-v2 v1.51.2
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
+	github.com/aws/aws-sdk-go-v2/service/sns v1.50.3
 	github.com/aws/aws-sdk-go-v2/service/sqs v1.55.3
 	github.com/twmb/franz-go v1.22.5
 	go.etcd.io/bbolt v1.5.1
+	go.opentelemetry.io/proto/otlp v1.12.0
 	golang.org/x/oauth2 v0.38.0
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
@@ -28,5 +31,5 @@ require (
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/pierrec/lz4/v4 v4.1.34 // indirect
 	github.com/twmb/franz-go/pkg/kmsg v1.15.3 // indirect
-	golang.org/x/sys v0.45.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 )

@@ -39,7 +39,7 @@ case $component in
       nginx -t
       cd /usr/share/nginx/html
       grep -q /cp/panel.js index.html
-      for module in panel organizations reports settings; do
+      for module in panel organizations reports settings packages identity; do
         test -s "cp/$module.js"
         test -s "cp/$module.css"
       done

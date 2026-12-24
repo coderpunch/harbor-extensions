@@ -61,13 +61,20 @@ func writerLease(ctx context.Context, repo string) (func(), error) {
 }
 
 func (repo repository) native(w http.ResponseWriter, r *http.Request, path string, seeding bool, transport http.RoundTripper) {
-	if !strings.HasPrefix(repo.robotName, config.RobotPrefix(r.Context())+repo.Project+"+") {
+	store, err := repo.packageStore(r.Context(), transport)
+	if err != nil {
 		http.Error(w, "invalid registry service account", 503)
 		return
 	}
-	client := &registryClient{base: repo.base, transport: transport, authorization: repo.authorization}
-	store := nativeStore{registry: client, repo: repo.Project + "/cp-packages/" + repo.Format}
 	repo.serveNative(w, r, path, seeding, store, writerLease)
+}
+
+func (repo repository) packageStore(ctx context.Context, transport http.RoundTripper) (nativeStore, error) {
+	if !strings.HasPrefix(repo.robotName, config.RobotPrefix(ctx)+repo.Project+"+") {
+		return nativeStore{}, errRegistry
+	}
+	client := &registryClient{base: repo.base, transport: transport, authorization: repo.authorization}
+	return nativeStore{registry: client, repo: repo.Project + "/cp-packages/" + repo.Format}, nil
 }
 
 type lockFunc func(context.Context, string) (func(), error)
@@ -84,6 +91,18 @@ func (repo repository) serveNative(w http.ResponseWriter, r *http.Request, path 
 	defer cancel()
 	r = r.WithContext(ctx)
 	writing := r.Method != "GET" && r.Method != "HEAD"
+	if !writing && repo.LinkedRead {
+		if routes := repo.linkedRoutes(ctx); len(routes) > 1 {
+			if key, ok := linkedAnchor(repo.Format, path); ok {
+				var err error
+				repo, store, err = resolveLinked(ctx, routes, key, store)
+				if err != nil {
+					nativeFailure(w, err)
+					return
+				}
+			}
+		}
+	}
 	if repo.Upstream != nil {
 		if writing || seeding {
 			http.Error(w, "read only cache", http.StatusForbidden)
@@ -138,7 +157,7 @@ func (repo repository) serveNative(w http.ResponseWriter, r *http.Request, path 
 				return
 			}
 		case "cargo":
-			if serveCargo(w, r, path, root, store) {
+			if repo.serveCargo(w, r, path, root, store) {
 				return
 			}
 		}

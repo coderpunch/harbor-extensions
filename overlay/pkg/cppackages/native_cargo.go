@@ -421,7 +421,7 @@ func cargoYank(w http.ResponseWriter, r *http.Request, name, version string, sto
 	_, _ = io.WriteString(w, `{"ok":true}`)
 }
 
-func serveCargo(w http.ResponseWriter, r *http.Request, suffix, baseURL string, store packageStore) bool {
+func (repo repository) serveCargo(w http.ResponseWriter, r *http.Request, suffix, baseURL string, store packageStore) bool {
 	if r.Method == "PUT" && suffix == "api/v1/crates/new" {
 		cargoUpload(w, r, store)
 		return true
@@ -432,6 +432,9 @@ func serveCargo(w http.ResponseWriter, r *http.Request, suffix, baseURL string, 
 	}
 	if r.Method != "GET" && r.Method != "HEAD" {
 		return false
+	}
+	if repo.serveCargoAPI(w, r, suffix, store, cargoNames) {
+		return true
 	}
 	var data []byte
 	if suffix == "config.json" {

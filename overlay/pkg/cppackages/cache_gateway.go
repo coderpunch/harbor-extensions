@@ -39,6 +39,9 @@ func (repo repository) cacheRoute(path string) (cacheRoute, bool) {
 }
 
 func (repo repository) serveCache(w http.ResponseWriter, r *http.Request, path string, store nativeStore, lock lockFunc, transport http.RoundTripper) {
+	if repo.Format == "cargo" && repo.serveCargoAPI(w, r, path, store, cargoNames) {
+		return
+	}
 	route, ok := repo.cacheRoute(path)
 	if !ok {
 		nativeFailure(w, errMissing)

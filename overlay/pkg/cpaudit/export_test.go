@@ -48,7 +48,7 @@ func TestConfig(t *testing.T) {
 func TestClientMetadata(t *testing.T) {
 	e, err := load(file(t, `{"enrich_description":true,"trusted_proxies":["10.42.1.2/32","10.42.1.3/32"]}`))
 	require.NoError(t, err)
-	require.Nil(t, e.queue)
+	require.Nil(t, e.jsonQueue)
 	for _, tc := range []struct{ addr, xff, want string }{
 		{"192.0.2.1:50", "203.0.113.1", "192.0.2.1"},
 		{"[::ffff:10.42.1.2]:50", "203.0.113.1, 198.51.100.1, 10.42.1.3", "198.51.100.1"},
@@ -74,13 +74,13 @@ func TestCapture(t *testing.T) {
 		Resource: "demo/app:1", Username: "robot$demo+reader", ProjectID: 9, IsSuccessful: true,
 		OperationDescription: "description", Payload: "confidential"}
 	require.Same(t, rec, e.observe(ctx, rec))
-	require.Empty(t, e.queue)
+	require.Empty(t, e.jsonQueue)
 	rec.Operation = "pull"
 	enriched := e.observe(ctx, rec)
 	require.Equal(t, "description", rec.OperationDescription)
 	require.Contains(t, enriched.OperationDescription, `"client_ip":"192.0.2.1"`)
 	require.Contains(t, enriched.OperationDescription, `"user_agent":"docker/29"`)
-	item := <-e.queue
+	item := <-e.jsonQueue
 	require.Equal(t, "pull_artifact", item.Event)
 	require.Equal(t, "robot$demo+reader", item.Username)
 	data, err := json.Marshal(item)
@@ -93,11 +93,11 @@ func TestCapture(t *testing.T) {
 	}
 	rec.OperationDescription = strings.Repeat("x", 1024)
 	require.Same(t, rec, e.observe(ctx, rec))
-	e.queue = make(chan record, 1)
+	e.jsonQueue = make(chan record, 1)
 	e.observe(ctx, rec)
 	e.observe(ctx, rec)
-	require.Equal(t, uint64(1), e.dropped.Load())
-	require.Len(t, e.queue, 1)
+	require.Equal(t, uint64(1), e.jsonDrops.Load())
+	require.Len(t, e.jsonQueue, 1)
 }
 
 func TestSend(t *testing.T) {
@@ -107,6 +107,7 @@ func TestSend(t *testing.T) {
 			http.Redirect(w, r, "/v1/logs", http.StatusTemporaryRedirect)
 			return
 		case "/error":
+			w.Header().Set("Retry-After", "180")
 			w.WriteHeader(503)
 			return
 		case "/partial":

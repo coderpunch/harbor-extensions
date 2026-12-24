@@ -133,6 +133,11 @@ func (c *packageCache) index(ctx context.Context, route cacheRoute) (cacheIndex,
 			idx, err := route.index(previous)
 			return idx, "hit", err
 		}
+		// A linked read must not refresh a remote repository, even if its
+		// freshness deadline passes between route selection and this read.
+		if c.repo.linkedRoot != "" {
+			return cacheIndex{}, "", errMissing
+		}
 		if pass == 0 {
 			unlock, err := c.acquire(ctx, ".meta/"+key)
 			if err != nil {
@@ -184,6 +189,9 @@ func (c *packageCache) payload(ctx context.Context, route cacheRoute, want cache
 		}
 		if !errors.Is(err, errMissing) {
 			return blobInfo{}, "", err
+		}
+		if c.repo.linkedRoot != "" {
+			return blobInfo{}, "", errMissing
 		}
 		if pass == 0 {
 			unlock, err := c.acquire(ctx, key)

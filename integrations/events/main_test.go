@@ -45,7 +45,7 @@ func TestIngressAuthFilteringAndCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer q.db.Close()
-	h := handler(token, c.Destinations, q)
+	h := handler(token, "", c.Destinations, q)
 	auth := "Bearer " + token
 	for _, tc := range []struct {
 		auth, ct, body string
@@ -181,7 +181,7 @@ func TestExamplesAndInvalidConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := loadConfig(data)
-	if err != nil || len(c.Destinations) != 6 {
+	if err != nil || len(c.Destinations) != 7 {
 		t.Fatalf("example config: %v", err)
 	}
 	for _, bad := range []string{`{}`, `{"destinations":[{"name":"x","typo":true}]}`, `{"destinations":[{"name":"a"},{"name":"a"}]}`, `{"destinations":[{"name":"one","projects":[""]}]}`, `{"destinations":[{"name":"_bytes"}]}`, string(data) + "{}"} {
@@ -351,7 +351,7 @@ func TestHTTPSFanout(t *testing.T) {
 		})
 		workers.Go(func() { q.run(ctx, d.Name, s) })
 	}
-	source := httptest.NewTLSServer(handler(token, destinations, q))
+	source := httptest.NewTLSServer(handler(token, "", destinations, q))
 	defer source.Close()
 	req, err := http.NewRequestWithContext(t.Context(), "POST", source.URL+"/events", strings.NewReader(push))
 	if err != nil {

@@ -1,0 +1,25 @@
+[Unit]
+Description=Watch for independently fenced Harbor site loss during one approved window
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/harbor-recovery/used
+
+[Service]
+Type=exec
+User=harbor-recovery
+Group=harbor-recovery
+UMask=0077
+Environment=HARBOR_TARGET_USER=admin
+EnvironmentFile=/etc/harbor/recovery/approval.env
+LoadCredential=target.password:/etc/harbor/recovery/target.password
+Environment=HARBOR_TARGET_PASSWORD_FILE=%d/target.password
+ExecStart=/usr/bin/python3 -I -B /opt/harbor-extensions/integrations/availability/recover_region.py --route /etc/harbor/recovery/route.json --policy /etc/harbor/recovery/witnesses.json recover --plan /etc/harbor/recovery/reviewed.json --apply ${RECOVERY_APPROVAL} --watch
+Restart=no
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/harbor-recovery/used
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

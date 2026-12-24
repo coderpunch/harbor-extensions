@@ -37,6 +37,19 @@ With an active administrator cookie, explicit workload credentials must
 still use only their own permissions. Reusing the original tokens verifies
 live pause, resume, revocation and changes to robot permissions.
 
+The trial also tests OIDC discovery, a direct JWKS endpoint and an offline
+issuer with a distinct signing key. A project administrator edits the
+subject and claims of an explicitly delegated project robot. The trial
+checks nested and array claims, a journal entry, stale edits, forbidden
+trust changes and rejection of the other issuer's key. Clearing the
+robot's own rules must preserve inherited rules. Disabling the native
+account or pausing its binding must prevent the next API request and
+registry exchange. Demoting the administrator must revoke editor access.
+
+The disposable fixture pins the private project and delegated robot IDs
+in the initial mounted policy. It verifies both IDs against the accounts
+it creates before enabling the mapping. Use a fresh test database.
+
 The performance check times 20 warm pulls through the local TLS frontend.
 Each pull includes a tag lookup and verification of the configuration and
 layer containing 64 KiB of random data. Authentication is outside the timed

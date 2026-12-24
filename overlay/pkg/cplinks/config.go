@@ -128,6 +128,12 @@ func current(ctx context.Context) configuration {
 	return config
 }
 
+// Targets returns one project's direct links in priority order. Package
+// gateways check their own route IDs and caller permissions at every hop.
+func Targets(ctx context.Context, project string) []string {
+	return slices.Clone(current(ctx).Projects[project])
+}
+
 // Repository binds a registry path to a project ID and its policy chain.
 type Repository struct {
 	Name      string

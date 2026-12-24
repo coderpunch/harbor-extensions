@@ -105,7 +105,8 @@ func (repos repositories) serve(w http.ResponseWriter, r *http.Request, lookup p
 	}
 	npmChanges := format == "npm" && repo.Storage == "harbor" && repo.Publish && repo.AllowDelete && repo.Upstream == nil
 	readForEdit := npmChanges && r.Method == http.MethodGet && npmValidName(path) && r.URL.RawQuery == "write=true"
-	if len(r.URL.Path) > 4096 || !repo.validCachePath(path) || r.URL.RawQuery != "" && !readForEdit || r.URL.ForceQuery {
+	cargoQuery := repo.Format == "cargo" && repo.Storage == "harbor" && cargoSearchQuery(r, path)
+	if len(r.URL.Path) > 4096 || !repo.validCachePath(path) || r.URL.RawQuery != "" && !readForEdit && !cargoQuery || r.URL.ForceQuery {
 		http.Error(w, "invalid package URL", 400)
 		return
 	}
@@ -177,6 +178,16 @@ func (repos repositories) serve(w http.ResponseWriter, r *http.Request, lookup p
 		if seeding && (!repo.Seed || r.Method != http.MethodPut || !maySeed(actor, repo.ID)) {
 			http.Error(w, "seed access denied", 403)
 			return
+		}
+		if repo.LinkedRead && action == rbac.ActionPull && !readForEdit && !npmTags {
+			routes, err := repos.authorizedLinks(ctx, repo, p, actor, lookup)
+			if err != nil {
+				http.Error(w, "linked package lookup unavailable", 503)
+				return
+			}
+			if len(routes) > 1 {
+				r = r.WithContext(context.WithValue(ctx, linkedKey{}, routes))
+			}
 		}
 		repo.native(w, r, path, seeding, transport)
 		return

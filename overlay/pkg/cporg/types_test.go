@@ -10,7 +10,7 @@ import (
 func exampleChange() Change {
 	return Change{Action: "save", Organization: Organization{
 		Name: "west-2", Revision: "7", BudgetGiB: 3,
-		Projects: []Project{{7, "backend", 1}, {8, "frontend", 2}},
+		Projects: []Project{{ProjectID: 7, Name: "backend", QuotaGiB: 1}, {ProjectID: 8, Name: "frontend", QuotaGiB: 2}},
 		Members:  []Member{{3, "alice", "admin"}, {4, "bob", "none"}},
 	}}
 }

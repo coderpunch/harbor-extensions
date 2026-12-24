@@ -23,7 +23,10 @@ import (
 
 const tokenURL = "/service/token?service=harbor-registry&scope=repository:demo/app:pull"
 
-type testVerifier struct{ system bool }
+type testVerifier struct {
+	system    bool
+	projectID int64
+}
 
 func (testVerifier) APIEnabled() bool { return false }
 func (testVerifier) VerifyAPI(context.Context, string, string) (workloadidentity.Target, workloadidentity.APIResult) {
@@ -35,7 +38,7 @@ func (testVerifier) StaticBlocked(_ int64, name string, _ string) bool {
 }
 
 func (v testVerifier) Verify(_ context.Context, username, password string) (workloadidentity.Target, bool) {
-	target := workloadidentity.Target{ID: 7, Name: "robot$demo+ci", System: v.system}
+	target := workloadidentity.Target{ProjectID: v.projectID, ID: 7, Name: "robot$demo+ci", System: v.system}
 	if v.system {
 		target.Name = "robot$global-ci"
 	}
@@ -111,6 +114,7 @@ func TestWorkloadRobot(t *testing.T) {
 		{"future expiry", changed(func(r *robotctl.Robot) { r.ExpiresAt = time.Now().Add(time.Hour).Unix() }), nil, true},
 		{"lookup error", &active, errors.New("lookup failed"), false},
 		{"missing", nil, nil, false},
+		{"wrong delegated project", changed(func(r *robotctl.Robot) { r.ProjectID++ }), nil, false},
 		{"wrong id", changed(func(r *robotctl.Robot) { r.ID++ }), nil, false},
 		{"renamed", changed(func(r *robotctl.Robot) { r.Name = "robot$demo+other" }), nil, false},
 		{"system", changed(func(r *robotctl.Robot) { r.Level = robotctl.LEVELSYSTEM; r.ProjectID = 0 }), nil, false},
@@ -136,7 +140,7 @@ func TestWorkloadRobot(t *testing.T) {
 				require.False(t, ctx.IsSysAdmin())
 				w.WriteHeader(http.StatusNoContent)
 			})
-			require.True(t, handleWorkload(w, req, next, testVerifier{}, robots))
+			require.True(t, handleWorkload(w, req, next, testVerifier{projectID: 3}, robots))
 			if tc.allow {
 				require.Equal(t, http.StatusNoContent, w.Code)
 			} else {

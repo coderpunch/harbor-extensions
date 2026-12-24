@@ -1,10 +1,11 @@
 # Organizations
 
 A Harbor system administrator can assign private projects to an organization,
-set a shared storage budget, define inherited security rules and nominate
-administrators. A delegated administrator can redistribute allocations and
-change access for previously approved users. Harbor enforces these settings
-through its native project membership, quotas and security controls.
+set a shared storage budget, define inherited security rules, grant group
+access, allow project robots and nominate administrators. A delegated
+administrator can redistribute allocations and change access for previously
+approved users. Harbor enforces these settings through its native project
+membership, quotas and security controls.
 
 ## Enable and verify
 
@@ -21,8 +22,9 @@ through its native project membership, quotas and security controls.
    Sign in as a Harbor system administrator. Open **Registry tools → Organizations**.
 4. Use two new private projects owned by an active Harbor account with the
    database system administrator flag. Set a storage limit at creation and
-   verify that the project quotas exist. Use ordinary projects without
-   proxy caches, project robots, groups or members other than the owner.
+   verify that the project quotas exist. Proxy caches are ineligible. For
+   this first test, start without groups, project robots or members other
+   than the project owner.
 5. Record the exact project names and IDs, plus each Harbor username and user
    ID. Create an organization with an administrator and a second user set to
    `none`. Sign in as the delegated administrator, allocate space across the
@@ -47,10 +49,11 @@ through its native project membership, quotas and security controls.
   Other users use Harbor's ordinary project views. Robots and registry bearer
   tokens cannot administer organizations.
 * Managed projects remain private. Native changes to ownership, membership,
-  public visibility, project robot creation, project deletion and quota limits
-  are blocked while assigned. Use Organizations to edit the controlled
-  settings. Harbor's native metadata API can return HTTP 500 for a blocked
-  change because it surfaces a database constraint error. Check the saved
+  public visibility, project deletion and quota limits are blocked while
+  assigned. Project robots require [explicit approval](#project-robots).
+  Use Organizations to edit the controlled settings. Harbor's native
+  metadata and robot APIs can return HTTP 500 for a blocked change because
+  they surface a database constraint error. Check the saved
   policy and effective settings before retrying. Harbor's hidden scan
   credentials are still supported.
 * Organizations share one Harbor instance, user directory, database, object
@@ -58,6 +61,93 @@ through its native project membership, quotas and security controls.
   system administrators, system robots and service integrations retain their
   own authorizations. Review these separately. Access tokens already issued
   by the registry can remain usable until expiry.
+
+### Group access
+
+Complete the upgrade on every Core replica before using groups or project
+robots. Check that `GET /api/cp/v1/organizations` returns
+`principals_supported: true`. These settings are optional. Only system
+administrators can change them. A delegate can view them and submit an
+unchanged value or omit either setting when redistributing storage.
+
+1. Register the group in Harbor and verify its provider, name, ID and
+   membership. For LDAP, verify the distinguished name too. Use Harbor's
+   user group API to look up the existing ID. The organization API never
+   creates a directory group or changes its membership.
+2. In **Registry tools → Organizations**, add the group to the organization.
+   Assign `limited_guest`, `guest` or `developer`. These grants apply to
+   **all current and future projects** in the organization. Only individual
+   accounts can administer an organization. A group with `none` stays on the
+   roster without a project grant. A person can still have access through
+   other memberships.
+3. For API use, add a `groups` array to the organization in a
+   [save request](#api-and-audit). Use `group_type` 1 for LDAP, 2 for HTTP
+   authentication proxy or 3 for OIDC. Each ID and exact name must be unique
+   in the roster and match the same Harbor identity. For example, to approve
+   the existing OIDC group with ID 21, include the following field.
+
+   ```json
+   {
+     "groups": [
+       {"group_id": 21, "group_name": "north-reviewers", "group_type": 3, "role": "guest"}
+     ]
+   }
+   ```
+
+4. Confirm the native group grants in each project's Members view. Test
+   effective access as a group member and as a user outside the group.
+   Changing the provider's membership may require a token refresh or a
+   fresh sign-in. Issued registry tokens can outlive a role change.
+
+Omitting `groups` preserves the current roster. Supplying an array replaces
+it. Sending `"groups": []` removes all managed group grants. A project with
+an existing native group grant can join only if the organization supplies
+that exact group and role. On adoption the organization takes control of the
+grant, including its removal at release. Other non-owner memberships still
+prevent adoption. Do not configure the
+[separate access reconciler](../../integrations/access/README.md)
+to manage the same projects.
+
+The database guards protect the group ID, type, name and LDAP distinguished
+name on every roster, including inactive entries. Remove the group from
+every organization before renaming or deleting it. Plan for the resulting
+loss of grants. Preserve the upstream identity provider's trust boundaries
+when changing authentication settings.
+
+### Project robots
+
+Each project starts with robot management blocked. Only a system administrator
+can select **Allow project robots** on that project or add
+`"allow_project_robots": true` to its entry in `projects`. The setting
+applies to **every visible project robot** in the selected project. Inspect
+all existing robot permissions, owners and credentials before adoption.
+Omitting the setting preserves a continuing project's approval. A newly
+assigned project with visible robots requires an explicit opt-in.
+
+Harbor's native robot permissions determine who can create, update, disable
+and delete project robots after opt-in. This includes delegates with native
+project administrator rights. A robot credential can remain valid after
+its creator loses access. Use a small permission set, expiration and
+[workload identity](../workload-identity/README.md) where appropriate.
+No credentials pass through the organization API. Hidden scanner accounts
+continue to work independently. Existing system robot grants remain separate.
+
+Before disabling robot management, releasing the project or deleting the
+organization, remove its visible project robots through Harbor, including
+disabled and expired accounts. Check dependent jobs first and revoke any
+associated workload bindings. A conflicting edit returns HTTP 409 and
+leaves the previous assignments intact. To turn off the option for a
+continuing project, send `"allow_project_robots": false`.
+
+### Returning to an earlier Core
+
+Clear all group rosters and robot approvals before rolling back to a release
+without these fields. Verify the changes and account for revoked access.
+Earlier versions can reinstall the previous database guard during startup,
+which can block native robot updates. The additional guards and foreign keys
+protect against an older editor dropping a live assignment. Keep
+`public.cp_org_groups_v1` and `public.cp_org_robots_v1` in backups alongside
+the other organization tables.
 
 ## Inherited project policy
 
@@ -158,10 +248,10 @@ idle storage automatically. The minimum new allocation must cover Harbor's
 recorded usage. Limits follow Harbor's project accounting, including its
 handling of shared blobs. This does not measure physical disk occupancy.
 
-Each organization supports up to 100 projects and 100 members. Harbor's
+Each organization supports up to 100 projects, 100 individuals and 100 groups. Harbor's
 per-project ceiling is 1,048,576 GiB. The organization budget ceiling is
 104,857,600 GiB. Saves serialize across Core replicas and briefly lock the
-native project, metadata, membership, robot, quota and properties tables
+native project, metadata, membership, group, robot, quota and properties tables
 against changes. Policy operations also lock the CVE allowlist table. Reads
 continue. Native quota reservations use separate usage rows and optimistic
 version checks. Membership changes, quota and policy updates, directory
@@ -184,8 +274,9 @@ Harbor. Keep the database quota provider while any project is managed.
 
 Use Harbor's normal user authentication, CSRF handling and read-only
 controls. `GET /api/cp/v1/organizations` returns `system_admin`, `writable`,
-`policy_supported` and the visible `organizations`. Submit a complete
-organization to the same path with `POST` and `Content-Type: application/json`.
+`policy_supported`, `principals_supported` and the visible `organizations`.
+Submit a complete organization to the same path with `POST` and
+`Content-Type: application/json`.
 Names start with a lowercase ASCII letter and contain up to 63 lowercase
 letters, digits or hyphens. Use revision `"0"` for creation. The example IDs
 are illustrative.
@@ -246,7 +337,11 @@ CP_ORG_TEST_POSTGRES=1 go test -count=1 ./pkg/cporg
 ```
 
 The [packaged regression scenario](../../integrations/regression/tenancy/check.py)
-checks registry grants, quotas, inherited controls, metadata restoration
-and [report scope](../reporting/README.md). It verifies separate denials of
-unsigned and unscanned images. A loopback scanner fixture advertises OCI
+checks registry and group grants, robot lifecycle, quotas, inherited
+controls, metadata restoration and [report scope](../reporting/README.md).
+It verifies separate denials of unsigned and unscanned images. A loopback scanner fixture advertises OCI
 support. This test exercises pull enforcement without running a scan job.
+
+The [Keycloak acceptance trial](../../integrations/access/acceptance/README.md)
+checks OIDC group permissions, role changes and revocation against real
+Harbor CLI token exchanges in a disposable environment.

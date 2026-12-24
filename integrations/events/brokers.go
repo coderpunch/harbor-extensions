@@ -26,19 +26,22 @@ import (
 )
 
 type BrokerConfig struct {
-	KafkaBrokers     []string `json:"kafka_brokers"`
-	KafkaTopic       string   `json:"kafka_topic"`
-	KafkaUsernameEnv string   `json:"kafka_username_env"`
-	KafkaPasswordEnv string   `json:"kafka_password_env"`
-	SQSQueueURL      string   `json:"sqs_queue_url"`
-	SQSGroupID       string   `json:"sqs_group_id"`
-	PubSubTopic      string   `json:"pubsub_topic"`
+	KafkaBrokers       []string `json:"kafka_brokers"`
+	KafkaTopic         string   `json:"kafka_topic"`
+	KafkaUsernameEnv   string   `json:"kafka_username_env"`
+	KafkaPasswordEnv   string   `json:"kafka_password_env"`
+	SQSQueueURL        string   `json:"sqs_queue_url"`
+	SQSGroupID         string   `json:"sqs_group_id"`
+	SNSTopicARN        string   `json:"sns_topic_arn"`
+	SNSGroupID         string   `json:"sns_group_id"`
+	SNSMaxMessageBytes int      `json:"sns_max_message_bytes"`
+	PubSubTopic        string   `json:"pubsub_topic"`
 }
 
 var (
 	kafkaTopic  = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,249}$`)
 	sqsURL      = regexp.MustCompile(`^https://sqs\.([a-z]{2}(-[a-z]+)+-[0-9]+)\.amazonaws\.com(\.cn)?/[0-9]{12}/([a-zA-Z0-9_-]+(\.fifo)?)$`)
-	sqsGroup    = regexp.MustCompile(`^[[:graph:]]{1,128}$`)
+	awsGroup    = regexp.MustCompile(`^[[:graph:]]{1,128}$`)
 	pubsubTopic = regexp.MustCompile(`^projects/([a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]+)/topics/[a-zA-Z][a-zA-Z0-9._~+-]{2,254}$`)
 )
 
@@ -47,6 +50,9 @@ func (b BrokerConfig) matchesKind(kind string) bool {
 		return false
 	}
 	if kind != "sqs" && (b.SQSQueueURL != "" || b.SQSGroupID != "") {
+		return false
+	}
+	if kind != "sns" && (b.SNSTopicARN != "" || b.SNSGroupID != "" || b.SNSMaxMessageBytes != 0) {
 		return false
 	}
 	return kind == "pubsub" || b.PubSubTopic == ""
@@ -87,7 +93,7 @@ func newBroker(ctx context.Context, d Destination) (Sender, error) {
 		if match == nil || len(match[4]) > 80 || strings.HasPrefix(match[1], "cn-") != (match[3] == ".cn") {
 			return nil, errors.New("specify a regional AWS SQS queue URL")
 		}
-		if strings.HasSuffix(d.SQSQueueURL, ".fifo") != (d.SQSGroupID != "") || (d.SQSGroupID != "" && !sqsGroup.MatchString(d.SQSGroupID)) {
+		if strings.HasSuffix(d.SQSQueueURL, ".fifo") != (d.SQSGroupID != "") || (d.SQSGroupID != "" && !awsGroup.MatchString(d.SQSGroupID)) {
 			return nil, errors.New("specify a regional SQS URL and a group ID for FIFO queues only")
 		}
 		cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(match[1]))
@@ -95,6 +101,8 @@ func newBroker(ctx context.Context, d Destination) (Sender, error) {
 			return nil, err
 		}
 		return &sqsSender{sqs.NewFromConfig(cfg), d.SQSQueueURL, d.SQSGroupID}, nil
+	case "sns":
+		return newSNSSender(ctx, d, nil)
 	case "pubsub":
 		if !pubsubTopic.MatchString(d.PubSubTopic) {
 			return nil, errors.New("specify projects/PROJECT/topics/TOPIC")

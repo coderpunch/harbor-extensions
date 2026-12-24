@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,12 +71,21 @@ func TestAsyncAudit(t *testing.T) {
 	require.NoError(t, err)
 	defer ack.Close()
 	defer signal.Close()
-	posted := make(chan []byte, 1)
+	var attempts atomic.Int32
+	posted := make(chan []byte, 2)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		posted <- b
-		_, _ = signal.Write([]byte{1})
-		w.WriteHeader(200)
+		switch attempts.Add(1) {
+		case 1:
+			posted <- b
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			posted <- b
+			w.WriteHeader(http.StatusOK)
+			_, _ = signal.Write([]byte{1})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
 	}))
 	defer server.Close()
 	dir := t.TempDir()
@@ -85,14 +96,17 @@ func TestAsyncAudit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAsyncAudit$")
-	cmd.Env = append(os.Environ(), "CP_AUDIT_TEST_CHILD=1", "SSL_CERT_FILE="+dir+"/test.crt",
+	cmd.Env = append(os.Environ(), "CP_AUDIT_TEST_CHILD=1", "GDPR_AUDIT_LOGS=false", "SSL_CERT_FILE="+dir+"/test.crt",
 		"HARBOR_AUDIT_EXPORT_CONFIG="+dir+"/config")
 	cmd.Stdin = ack
 	stdout, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", stdout)
-	require.Contains(t, string(stdout), `"harbor_event":"pull_artifact"`)
+	require.Equal(t, 1, strings.Count(string(stdout), `"harbor_event":"pull_artifact"`))
 	require.NotContains(t, string(stdout), "synthetic-secret")
+	require.Equal(t, int32(2), attempts.Load())
+	require.Len(t, posted, 2)
 	payload := string(<-posted)
+	require.Equal(t, payload, string(<-posted))
 	for _, value := range []string{"pull_artifact", "demo/example:latest", "docker/29", "192.0.2.1"} {
 		require.Contains(t, payload, value)
 	}

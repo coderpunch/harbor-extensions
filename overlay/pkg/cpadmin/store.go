@@ -200,8 +200,13 @@ var invalid = errors.New("invalid feature change")
 var unavailable = errors.New("transfer service unavailable")
 
 // Serialize administrative changes across all Core replicas. The writer locks
-// only the settings row. Normal requests use PostgreSQL's nonblocking snapshot.
+// the settings row and, for delegated edits, the specific reviewed robot.
+// Normal requests use PostgreSQL's nonblocking snapshot.
 func (r *repository) save(ctx context.Context, who string, c change) (snapshot, error) {
+	return r.saveChecked(ctx, who, c, nil)
+}
+
+func (r *repository) saveChecked(ctx context.Context, who string, c change, review *robotReview) (snapshot, error) {
 	var zero snapshot
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -214,6 +219,11 @@ func (r *repository) save(ctx context.Context, who string, c change) (snapshot, 
 	}
 	if c.Revision != s.Revision {
 		return zero, conflict
+	}
+	if review != nil {
+		if err := review.check(ctx, tx); err != nil {
+			return zero, err
+		}
 	}
 	created, err := r.apply(ctx, &s, c)
 	if err != nil {
@@ -235,6 +245,9 @@ func (r *repository) save(ctx context.Context, who string, c change) (snapshot, 
 		return zero, err
 	}
 	target := c.Key
+	if review != nil {
+		target = review.target()
+	}
 	if c.Action == "route" || c.Action == "refresh" {
 		target = c.routeTarget(cppackages.Routes())
 	}

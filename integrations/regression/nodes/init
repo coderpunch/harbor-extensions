@@ -1,0 +1,19 @@
+#!/bin/sh
+# This script only runs inside the ephemeral guest.
+set -eu
+export PATH=/bin
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+busybox mount -t devtmpfs devtmpfs /dev
+busybox ip link set lo up
+busybox ip link set eth0 up
+busybox ip addr add 10.0.2.15/24 dev eth0
+# No default route. Each host connection also needs a QEMU forward.
+busybox hostname "$(busybox cat /etc/hostname)"
+busybox chmod 1777 /tmp
+busybox chown -R 10000:10000 /srv
+echo "boot=$(busybox cat /proc/sys/kernel/random/boot_id)"
+cd /srv
+# Verify the user inside the child shell after changing identities.
+# shellcheck disable=SC2016
+exec busybox su guest -c 'test "$(busybox id -u)" = 10000 && . ./environment && exec busybox setpriv --no-new-privs ./core'

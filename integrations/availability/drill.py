@@ -17,13 +17,15 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import backup
+import recover_region
+from test_evidence_server import publish, publishers
 from failover import public_probe
 from test_dns import exercise, primary
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "regression/availability"))
 from check import LocalSite, auxiliary_health, harness, push, registry
 from fixture import digest, request, token
-from switchover import status
+from switchover import set_mode, status, transition_lock
 
 REPO = "private/app"
 WEST = "west.example.test"
@@ -115,16 +117,58 @@ def create_accounts(origin, admin):
     return (robot["name"], robot["secret"]), outsider
 
 
+def lost_primary(root, sites, route, probe, stop_source, durations):
+    """Exercise real TLS, DNS and Harbor with simulated fencing and storage controllers."""
+    east, west = sites
+    journal = root / "journal"
+    journal.mkdir(mode=0o700)
+    with publishers() as (endpoints, spools), patch("failover.public_get", side_effect=probe):
+        policy = recover_region.Policy(journal=journal, **endpoints)
+        reviewed = recover_region.prepare(east, west, route, policy, int(time.time()) + 600)
+        approval, plan = reviewed["approval"], reviewed["plan"]
+        stop_source()
+        try:
+            east("/health")
+        except OSError:
+            pass
+        else:
+            raise RuntimeError("Retired site remained reachable")
+
+        def attempt():
+            with transition_lock(approval):
+                return recover_region.recover(west, route, policy, plan, approval)
+
+        def waiting():
+            harness.check(not attempt()["changed"] and status(west) and route.current() == east.host,
+                          "Missing evidence did not block recovery")
+
+        waiting()
+        now = int(time.time())
+        common = dict(plan=approval, source=east.host, target=west.host, inventory=plan["inventory"],
+                      observed=now, fenced_at=now, incident=os.urandom(32).hex(), watermark=1,
+                      state=recover_region.digest(["simulated storage commit", plan["inventory"]]))
+        publish(spools["fence"], approval, dict(common, kind="fence", durable_isolation=True))
+        waiting()
+        publish(spools["replica"], approval, dict(common, kind="replica", fully_replayed=True))
+        with phase(durations, "offlinePromotion"):
+            result = attempt()
+        harness.check(result["writer"] == west.host and route.current() == west.host and not status(west),
+                      "Fenced offline promotion failed")
+
+
 def regional_trial(args, root, env, health, durations):
     # Every source process and its files disappear before recovery starts.
     with primary() as route, ExitStack() as stack:
         sites = {}
         pins = {}
         payload = os.urandom(65536)
-        for name in ("east.example.test", WEST):
-            source, site_env, ca, key = stack.enter_context(harness.fixture())
+        east = "east.example.test"
+        # Stop the source independently, leaving the standby and private DNS alive.
+        for name in (WEST, east):
+            region = stack.enter_context(ExitStack())
+            source, site_env, ca, key = region.enter_context(harness.fixture())
             pins[name] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest()
-            origin, admin, public_key = stack.enter_context(registry(
+            origin, admin, public_key = region.enter_context(registry(
                 source, args, site_env, ca, key, PORTAL_URL=health, JOBSERVICE_URL=health,
                 REGISTRY_CONTROLLER_URL=health))
             site = Region(name, origin, harness.local_file(source / "admin", admin), ca)
@@ -133,12 +177,10 @@ def regional_trial(args, root, env, health, durations):
             sites[name] = site
 
             if name == WEST:
-                # Only the west site gets these accounts. A read cannot pass
-                # accidentally against the other copy of the same content.
-                reader, outsider = create_accounts(origin, admin)
-                original = Original(admin, reader, outsider, public_key, manifest,
-                                    digest((source / "conf/app.conf").read_bytes()))
                 storage, certificate = source, ca
+                west_admin, west_key, west_manifest = admin, public_key, manifest
+            else:
+                stop_source = region.close
 
         route = replace(route, certificates=pins)
 
@@ -151,8 +193,16 @@ def regional_trial(args, root, env, health, durations):
             harness.check(time.monotonic() < deadline, "Disposable sites did not become healthy")
             time.sleep(0.4)
         with phase(durations, "dnsRoundTrip"):
-            exercise(sites.values(), route, probe)
+            exercise((sites[east], sites[WEST]), route, probe)
         print("PASS signed DNS promotion, rollback, anonymous TLS health and Core identity")
+        lost_primary(root, (sites[east], sites[WEST]), route, probe, stop_source, durations)
+        print("PASS stopped source, refused absent and partial evidence, promoted verified standby")
+        # Verify that the new writer actually accepts changes. Only the new
+        # writer has these accounts when the encrypted recovery copy is taken.
+        reader, outsider = create_accounts(sites[WEST].origin, west_admin)
+        original = Original(west_admin, reader, outsider, west_key, west_manifest,
+                            digest((storage / "conf/app.conf").read_bytes()))
+        set_mode(sites[WEST], True)
         with phase(durations, "capture"):
             data = capture(sites[WEST], storage, certificate, root, env)
         return data, original

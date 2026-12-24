@@ -25,7 +25,7 @@ func TestCacheCargo(t *testing.T) {
 	repo := repository{URL: "https://harbor.test/", Format: "cargo", Project: "demo", Upstream: &upstream{AssetsURL: "https://static.crates.io/crates/"}}
 	cfg, ok := repo.cargoCache("config.json")
 	require.True(t, ok)
-	require.JSONEq(t, `{"dl":"https://harbor.test/api/cp/v1/pkg/cargo/demo/crates","auth-required":true}`, string(cfg.local))
+	require.JSONEq(t, `{"dl":"https://harbor.test/api/cp/v1/pkg/cargo/demo/crates","api":"https://harbor.test/api/cp/v1/pkg/cargo/demo","auth-required":true}`, string(cfg.local))
 	const local = "crates/fixture/1.2.3/download"
 	route, ok := repo.cargoCache(local)
 	require.True(t, ok)
@@ -141,6 +141,11 @@ fixture={version="=1.2.3",registry="gateway"}
 		cmd.Env = []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH"), "CARGO_HOME=" + filepath.Join(dir, "cargo"), "LD_LIBRARY_PATH=" + os.Getenv("LD_LIBRARY_PATH")}
 		output, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(output))
+		owner := exec.CommandContext(ctx, "cargo", "owner", "--registry", "gateway", "--list", "fixture")
+		owner.Dir, owner.Env = dir, cmd.Env
+		list, err := owner.CombinedOutput()
+		require.NoError(t, err, string(list))
+		require.Contains(t, string(list), "harbor:demo")
 		cached, err := filepath.Glob(filepath.Join(dir, "cargo/registry/cache/*/fixture-1.2.3.crate"))
 		require.NoError(t, err)
 		require.Len(t, cached, 1)

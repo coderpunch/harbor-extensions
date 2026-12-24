@@ -7,6 +7,11 @@ ingress. Core generates canonical download links under `/api/cp/v1/pkg/`.
 Scope client credentials to both paths or use the canonical endpoint alone.
 Choose one backend for each project and format.
 
+[Linked package reads](linked.md) can search approved npm, Maven and
+Cargo routes. Writes stay in the requested project. Use the
+[Portal package browser](../../portal/packages.md) for setup instructions
+and details from authorized repositories.
+
 * **Harbor storage** publishes OCI artifacts through the local Harbor Core
   distribution API. Use [native.json](native.json) as a starting point.
 * **Harbor pull-through cache** uses Harbor storage to fill read-only package
@@ -104,7 +109,7 @@ therefore consume space. Account for incomplete uploads during cleanup.
 | --- | --- |
 | npm | Scoped and unscoped publication with SHA-512 integrity, one version and dist-tag per upload, registry-generated metadata and tarball links. Maximum 24 MiB JSON, 128 MiB unpacked and 4 MiB index per name. Opt in to [distribution tags, deprecation and logical unpublish](npm.md). No provenance attachments or alternate-source dependency URLs. |
 | PyPI | Twine uploads wheels and source archives. pip reads [JSON and HTML simple indexes](pypi.md) with generated file links and SHA-256. Maximum 64 MiB form, 256 MiB expansion and 4 MiB combined index per project. No attestations. |
-| Cargo | [Publish, fetch, yank or restore](cargo.md) via a sparse index, generated authenticated config and checksum. Dependencies can reference the current registry or crates.io. Maximum 1 MiB metadata, 32 MiB compressed crate, 128 MiB unpacked and 4 MiB index per crate. |
+| Cargo | [Publish, fetch, yank or restore](cargo.md) via a sparse index, generated authenticated config and checksum. [Search and list owners](cargo.md#search-and-list-owners) on hosted and cached routes. Dependencies can reference the current registry or crates.io. Maximum 1 MiB metadata, 32 MiB compressed crate, 128 MiB unpacked and 4 MiB index per crate. |
 | Maven | PUT releases, POMs, checksums and repository metadata. `maven-metadata.xml` and its common checksum files are mutable. Replacing an existing snapshot payload at a fixed path is unavailable. |
 | Nix | PUT NAR files and narinfo objects. Seed `nix-cache-info` separately. Use signed cache metadata and verify signatures in Nix. |
 | Go and Homebrew | Seed a complete module proxy tree or bottle tree and exact metadata. Clients read the stored bytes. Go version lists and latest metadata and Homebrew JSON metadata can advance. For on-demand fetching, configure a [cache route](cache.md) separately. |

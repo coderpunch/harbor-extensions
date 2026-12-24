@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -28,22 +29,27 @@ const Prefix = "wi-"
 var usernamePattern = regexp.MustCompile("^" + Prefix + "[a-z0-9][a-z0-9._-]{0,62}$")
 
 type binding struct {
-	Username         string            `json:"username"`
-	Issuer           string            `json:"issuer"`
-	JWKS             string            `json:"jwks_url"`
-	Subject          string            `json:"subject"`
-	Audience         string            `json:"audience"`
-	Claims           map[string]string `json:"claims,omitempty"`
-	SigningAlgorithm string            `json:"signing_algorithm,omitempty"`
-	CABundle         string            `json:"ca_bundle,omitempty"`
-	Disabled         bool              `json:"disabled,omitempty"`
-	FederatedOnly    bool              `json:"federated_only,omitempty"`
-	APIAccess        bool              `json:"api_access,omitempty"`
-	Level            string            `json:"level,omitempty"`
-	RobotID          int64             `json:"robot_id"`
-	RobotName        string            `json:"robot_name"`
-	keys             *rotatingKeys
-	verifier         *oidc.IDTokenVerifier
+	Username          string            `json:"username"`
+	Issuer            string            `json:"issuer"`
+	JWKS              string            `json:"jwks_url,omitempty"`
+	JWKSKeys          json.RawMessage   `json:"jwks_keys,omitempty"`
+	DiscoveryURL      string            `json:"discovery_url,omitempty"`
+	IssuerClaims      map[string]string `json:"issuer_claims,omitempty"`
+	ClaimPaths        bool              `json:"claim_paths,omitempty"`
+	DelegateProjectID int64             `json:"delegate_project_id,omitempty"`
+	Subject           string            `json:"subject"`
+	Audience          string            `json:"audience"`
+	Claims            map[string]string `json:"claims,omitempty"`
+	SigningAlgorithm  string            `json:"signing_algorithm,omitempty"`
+	CABundle          string            `json:"ca_bundle,omitempty"`
+	Disabled          bool              `json:"disabled,omitempty"`
+	FederatedOnly     bool              `json:"federated_only,omitempty"`
+	APIAccess         bool              `json:"api_access,omitempty"`
+	Level             string            `json:"level,omitempty"`
+	RobotID           int64             `json:"robot_id"`
+	RobotName         string            `json:"robot_name"`
+	keys              *rotatingKeys
+	verifier          *oidc.IDTokenVerifier
 }
 
 type configuration struct {
@@ -55,10 +61,25 @@ type configuration struct {
 
 // Keep each issuer's entire trust policy together. Checking URLs, roots,
 // algorithms and audiences independently would allow mixing multiple issuers.
-type issuerTrust struct{ issuer, jwks, ca, algorithm, audience string }
+type issuerTrust struct {
+	issuer, audience string
+	keys             keySource
+	constraints      issuerConstraints
+}
 
+type issuerConstraints struct {
+	paths  bool
+	claims string
+}
+
+// Keep both the inherited rules and the interpretation of claim names
+// anchored to the mounted issuer. Encoding the map sorts its keys.
 func (b binding) trust() issuerTrust {
-	return issuerTrust{b.Issuer, b.JWKS, b.CABundle, b.SigningAlgorithm, b.Audience}
+	var claims []byte
+	if len(b.IssuerClaims) != 0 {
+		claims, _ = json.Marshal(b.IssuerClaims)
+	}
+	return issuerTrust{b.Issuer, b.Audience, b.keySource(), issuerConstraints{b.ClaimPaths, string(claims)}}
 }
 
 type Verifier struct {
@@ -89,10 +110,11 @@ func init() {
 func Active() *Verifier { return active }
 
 type Target struct {
-	ID     int64
-	System bool
-	Name   string
-	Expiry time.Time
+	ProjectID int64 // Required when the binding delegates claim edits to a project.
+	ID        int64
+	System    bool
+	Name      string
+	Expiry    time.Time
 }
 
 func Load(path string) (*Verifier, error) {
@@ -124,7 +146,7 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 	if err != nil || len(data) > limit {
 		return nil, errors.New("cannot read bindings")
 	}
-	if problems, err := strict.UnmarshalStrict(data, &cfg); err != nil || len(problems) > 0 || cfg.Bindings == nil {
+	if problems, err := strict.UnmarshalStrict(data, &cfg); err != nil || len(problems) > 0 || cfg.Bindings == nil || !jsontext.Value(data).IsValid() {
 		return nil, errors.New("expected strict JSON with a bindings array")
 	}
 	if len(cfg.Bindings) == 0 && cfg.SecretlessPrefix == "" && cfg.SecretlessSystemPrefix == "" {
@@ -157,11 +179,11 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 		v.apiTrust = base.apiTrust
 	}
 	// Key caches are isolated by trust roots and permitted algorithm.
-	type trust struct{ url, ca, algorithm string }
-	keys := make(map[trust]*rotatingKeys)
+	keys := make(map[keySource]*rotatingKeys)
+	constraints := make(map[apiAudience]issuerConstraints)
 	for i, b := range cfg.Bindings {
 		_, taken := v.bindings[b.Username]
-		if taken || !usernamePattern.MatchString(b.Username) || !validURL(b.Issuer) || !validURL(b.JWKS) ||
+		if taken || !usernamePattern.MatchString(b.Username) || !validURL(b.Issuer) ||
 			strings.TrimSpace(b.Subject) == "" || strings.TrimSpace(b.Audience) == "" ||
 			b.RobotID <= 0 || strings.TrimSpace(b.RobotName) == "" {
 			return nil, fmt.Errorf("binding %d has a duplicate username or invalid required fields", i+1)
@@ -176,10 +198,11 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 		default:
 			return nil, fmt.Errorf("binding %d requires level project or system", i+1)
 		}
-		for key, value := range b.Claims {
-			if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
-				return nil, fmt.Errorf("binding %d has an empty claim constraint", i+1)
-			}
+		if err := b.validateClaims(); err != nil {
+			return nil, fmt.Errorf("binding %d %w", i+1, err)
+		}
+		if err := b.validateKeySource(); err != nil {
+			return nil, fmt.Errorf("binding %d: %w", i+1, err)
 		}
 		if b.SigningAlgorithm == "" {
 			b.SigningAlgorithm = oidc.RS256
@@ -187,17 +210,23 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 		if b.SigningAlgorithm != oidc.RS256 && b.SigningAlgorithm != oidc.ES256 {
 			return nil, fmt.Errorf("binding %d requires RS256 or ES256", i+1)
 		}
+		anchorPolicy := b.trust()
+		pair := apiAudience{b.Issuer, b.Audience}
+		if existing, ok := constraints[pair]; ok && existing != anchorPolicy.constraints {
+			return nil, fmt.Errorf("binding %d requires the same issuer_claims and claim_paths for this issuer and audience", i+1)
+		}
+		constraints[pair] = anchorPolicy.constraints
 		if base != nil {
-			anchor, ok := base.trusted[b.trust()]
+			anchor, ok := base.trusted[anchorPolicy]
 			if !ok {
-				return nil, fmt.Errorf("binding %d requires the same issuer, key URL, CA, algorithm and audience as a mounted binding", i+1)
+				return nil, fmt.Errorf("binding %d requires the same issuer, key source, issuer claims, CA, algorithm and audience as a mounted binding", i+1)
 			}
 			b.keys = anchor.keys
 			b.verifier = anchor.verifier
 		} else {
-			policy := trust{b.JWKS, b.CABundle, b.SigningAlgorithm}
+			policy := anchorPolicy.keys
 			if keys[policy] == nil {
-				k, err := newKeys(client, b.JWKS, b.CABundle, b.SigningAlgorithm)
+				k, err := newKeys(client, policy)
 				if err != nil {
 					return nil, fmt.Errorf("binding %d: %w", i+1, err)
 				}
@@ -208,18 +237,17 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 				ClientID: b.Audience, SupportedSigningAlgs: []string{b.SigningAlgorithm},
 			})
 
-			v.trusted[b.trust()] = b
+			v.trusted[anchorPolicy] = b
 		}
 		if b.APIAccess {
 			if !b.FederatedOnly {
 				return nil, fmt.Errorf("binding %d requires federated_only for api_access", i+1)
 			}
-			pair := apiAudience{b.Issuer, b.Audience}
-			if trust, mounted := v.apiTrust[pair]; (base != nil && !mounted) || (mounted && trust != b.trust()) {
+			if trust, mounted := v.apiTrust[pair]; (base != nil && !mounted) || (mounted && trust != anchorPolicy) {
 				return nil, fmt.Errorf("binding %d requires one mounted API trust policy per issuer and audience", i+1)
 			}
 			if base == nil {
-				v.apiTrust[pair] = b.trust()
+				v.apiTrust[pair] = anchorPolicy
 			}
 			id := apiPrincipal{pair, b.Subject}
 			v.apiBindings[id] = append(v.apiBindings[id], b)
@@ -234,6 +262,9 @@ func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, e
 			v.blockedByID[b.RobotID] = true
 			v.blockedByName[b.RobotName] = true
 		}
+	}
+	if err := validateDelegations(base, v); err != nil {
+		return nil, err
 	}
 	return v, nil
 }
@@ -275,8 +306,10 @@ func (v *Verifier) Verify(ctx context.Context, username, rawJWT string) (Target,
 		return Target{}, false
 	}
 
+	// Require one unambiguous signed claims document, including nested fields.
+	var rawClaims json.RawMessage
 	var claims map[string]json.RawMessage
-	if token.Claims(&claims) != nil {
+	if token.Claims(&rawClaims) != nil || !jsontext.Value(rawClaims).IsValid() || json.Unmarshal(rawClaims, &claims) != nil {
 		return Target{}, false
 	}
 	if raw, present := claims["nbf"]; present {
@@ -288,15 +321,5 @@ func (v *Verifier) Verify(ctx context.Context, username, rawJWT string) (Target,
 	if !b.matchesClaims(claims) {
 		return Target{}, false
 	}
-	return Target{ID: b.RobotID, System: b.Level == "system", Name: b.RobotName, Expiry: token.Expiry}, true
-}
-
-func (b binding) matchesClaims(claims map[string]json.RawMessage) bool {
-	for name, expected := range b.Claims {
-		var value string
-		if json.Unmarshal(claims[name], &value) != nil || value != expected {
-			return false
-		}
-	}
-	return true
+	return Target{ProjectID: b.DelegateProjectID, ID: b.RobotID, System: b.Level == "system", Name: b.RobotName, Expiry: token.Expiry}, true
 }

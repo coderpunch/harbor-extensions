@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import {adminEnabled, artifactLink, artifactURL, parsePolicy, portalFlags, readBookmarks, record, repository, viewPath} from './model.js';
+import {adminEnabled, artifactLink, artifactURL, portalFlags, readBookmarks, record, repository, viewPath} from './model.js';
 import {applyBranding, robotPicker} from './settings.js';
 import {action, el, input, review} from './ui.js';
+import {identityDraft, projectIdentity, trustEditor} from './identity.js';
 
 const features = '/api/cp/v1/features';
 const identity = '/api/cp/v1/identity';
@@ -122,7 +123,7 @@ async function identityView(box, get, run, administration) {
     box.append(el('h3', live ? 'Account bindings' : 'GitOps configuration'),
         el('p', live ? 'Save live changes only for trusted issuers and audiences. Deploy new trust settings through GitOps.' :
             'Validate and download the draft, then apply it through GitOps and restart Core. Editing here leaves live access unchanged.'));
-    const editor = input(box, 'Bindings JSON · public CA certificates only', '', 1048576, 'textarea');
+    const editor = input(box, 'Bindings JSON · public keys and certificates only', '', 1048576, 'textarea');
     editor.rows = 13;
     const format = value => JSON.stringify(value, null, 2);
     editor.value = format(cfg);
@@ -137,7 +138,7 @@ async function identityView(box, get, run, administration) {
         const key = byAccount(binding);
         toggles.set(key, pause);
         pause.addEventListener('change', () => run(() => {
-            const draft = parsePolicy(editor.value);
+            const draft = identityDraft(editor.value);
             const item = draft.bindings.find(b => byAccount(b) === key);
             if (!item) throw Error('Review the updated account in the editor.');
             item.disabled = pause.checked;
@@ -157,7 +158,7 @@ async function identityView(box, get, run, administration) {
     }
     editor.addEventListener('input', () => {
         let draft;
-        try { draft = new Map(parsePolicy(editor.value).bindings.map(item => [byAccount(item), item])); }
+        try { draft = new Map(identityDraft(editor.value).bindings.map(item => [byAccount(item), item])); }
         catch { draft = new Map(); }
         for (const [key, pause] of toggles) {
             pause.disabled = !draft.has(key);
@@ -166,10 +167,11 @@ async function identityView(box, get, run, administration) {
     });
     const toolbar = el('div', '', 'cp-buttons');
     robotPicker(box, editor, toolbar, get, run, cfg);
+    trustEditor(box, editor, toolbar, run);
 
     async function validate(download) {
         const source = editor.value;
-        const config = parsePolicy(source);
+        const config = identityDraft(source);
         const result = await get(identity, { config });
         if (!result.valid || source !== editor.value) throw Error('Validate the current draft again.');
         if (!download) return 'Core accepted the configuration. Issuer connectivity is checked separately.';
@@ -190,7 +192,7 @@ async function identityView(box, get, run, administration) {
 
     async function saveBindings() {
         const source = editor.value;
-        const bindings = parsePolicy(source);
+        const bindings = identityDraft(source);
         const result = await get(identity, {override:bindings});
         if (!result.valid || source !== editor.value) throw Error('Validate the current draft again.');
         review(box, 'Replace live bindings?',
@@ -274,8 +276,14 @@ function panel(flags, closePanel) {
         if (adminEnabled(flags, user, 'reports')) {
             add('Reports', async box => mount((await import('./reports.js')).mountReports, box));
         }
+        if (flags.packages === true) {
+            add('Packages', async box => mount((await import('./packages.js')).mountPackages, box));
+        }
         if (adminEnabled(flags, user, 'workloadIdentity')) {
             add('Workload identity', box => identityView(box, get, run, flags.administration === true));
+        }
+        if (flags.workloadIdentity === true) {
+            add('Project robots', box => projectIdentity(box, get, run));
         }
         if (adminEnabled(flags, user, 'administration')) {
             add('Features', async box => {
@@ -319,7 +327,7 @@ async function init() {
         const settings = await request('/setting.json').catch(() => null);
         applyBranding(preferences, settings);
     }
-    if (!['bookmarks', 'organizations', 'reports', 'workloadIdentity', 'administration'].some(key => flags[key] === true)) return;
+    if (!['bookmarks', 'organizations', 'reports', 'packages', 'workloadIdentity', 'administration'].some(key => flags[key] === true)) return;
     let modal, account, name;
     const trigger = action('Registry tools', () => {
         if (!modal) modal = panel(flags, () => { modal = null; });

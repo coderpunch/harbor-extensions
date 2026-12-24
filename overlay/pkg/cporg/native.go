@@ -10,7 +10,7 @@ import (
 
 // JSON recordsets keep the number of round trips independent of the size of
 // the project/member cross product. IDs and role mappings are checked in Go.
-const projects = "jsonb_to_recordset($1::jsonb) AS p(project_id int, name text, quota_gib bigint)"
+const projects = "jsonb_to_recordset($1::jsonb) AS p(project_id int, name text, quota_gib bigint, allow_project_robots boolean)"
 const members = "jsonb_to_recordset($1::jsonb) AS m(user_id int, username text, role text)"
 
 func checked(ctx context.Context, tx *sql.Tx, expected int, conflict error, query string, args ...any) error {
@@ -37,11 +37,31 @@ func detach(ctx context.Context, tx *sql.Tx, o Organization, next *Organization)
 	if err != nil {
 		return err
 	}
-	grants, err := json.Marshal(roles)
+	expected := o.grants()
+	grants, err := json.Marshal(expected)
 	if err != nil {
 		return err
 	}
-	// Never overwrite an unrelated native grant, or remove a changed one.
+	nextProjects, nextGrants := []Project{}, []projectGrant{}
+	if next != nil {
+		nextProjects, nextGrants = next.Projects, next.grants()
+	}
+	keepProjects, err := json.Marshal(nextProjects)
+	if err != nil {
+		return err
+	}
+	keepGrants, err := json.Marshal(nextGrants)
+	if err != nil {
+		return err
+	}
+	if err := detachRobots(ctx, tx, o, string(ps), string(keepProjects)); err != nil {
+		return err
+	}
+	if err := detachGroups(ctx, tx, o); err != nil {
+		return err
+	}
+
+	// Never overwrite an unrelated native grant or remove a changed one.
 	if err := checked(ctx, tx, len(o.Projects), errDrift, `
 		DELETE FROM public.cp_org_projects_v1 a
 		USING `+projects+`, public.quota q
@@ -51,52 +71,31 @@ func detach(ctx context.Context, tx *sql.Tx, o Organization, next *Organization)
 		string(ps), o.Name); err != nil {
 		return err
 	}
-	n := 0
-	for _, m := range o.Members {
-		if roles[m.Role] != 0 {
-			n++
-		}
-	}
 	var total, matched int
 	err = tx.QueryRowContext(ctx, `
-		SELECT count(*),count(*) FILTER (WHERE pm.entity_type='u' AND m.role<>'none'
-			AND pm.role=($3::jsonb->>m.role)::int)
+		SELECT count(*),count(*) FILTER (WHERE pm.role=g.role)
 		FROM `+projects+`
 		JOIN public.project h ON h.project_id=p.project_id
 		JOIN public.project_member pm ON pm.project_id=h.project_id
-		LEFT JOIN jsonb_to_recordset($2::jsonb) AS m(user_id int,role text) ON m.user_id=pm.entity_id
-		WHERE pm.entity_type<>'u' OR pm.entity_id<>h.owner_id`,
-		string(ps), string(ms), string(grants)).Scan(&total, &matched)
+		LEFT JOIN jsonb_to_recordset($2::jsonb) AS g(entity_id int,entity_type text,role int)
+			ON g.entity_id=pm.entity_id AND g.entity_type=pm.entity_type
+		WHERE pm.entity_type<>'u' OR pm.entity_id<>h.owner_id`, string(ps), string(grants)).Scan(&total, &matched)
 	if err != nil {
 		return err
 	}
-	if total != len(o.Projects)*n || matched != total {
+	if total != len(o.Projects)*len(expected) || matched != total {
 		return errDrift
 	}
 
-	// Preserve project_member IDs and creation times for continuing grants.
-	// Detach only the users and projects actually leaving the active set.
-	nextProjects, nextMembers := []Project{}, []Member{}
-	if next != nil {
-		nextProjects, nextMembers = next.Projects, next.Members
-	}
-	keepProjects, err := json.Marshal(nextProjects)
-	if err != nil {
-		return err
-	}
-	keepMembers, err := json.Marshal(nextMembers)
-	if err != nil {
-		return err
-	}
+	// Keep native membership IDs and creation times on continuing grants.
 	if _, err = tx.ExecContext(ctx, `
 		DELETE FROM public.project_member pm
-		USING `+projects+`, public.cp_org_members_v1 m
-		WHERE pm.project_id=p.project_id AND m.organization=$2 AND m.role<>'none'
-		  AND pm.entity_type='u' AND pm.entity_id=m.user_id
+		USING `+projects+`,jsonb_to_recordset($2::jsonb) AS g(entity_id int,entity_type text)
+		WHERE pm.project_id=p.project_id AND pm.entity_type=g.entity_type AND pm.entity_id=g.entity_id
 		  AND (pm.project_id NOT IN (SELECT project_id FROM jsonb_to_recordset($3::jsonb) AS kp(project_id int))
-		       OR pm.entity_id NOT IN (SELECT user_id FROM jsonb_to_recordset($4::jsonb) AS km(user_id int,role text)
-		                                WHERE role<>'none'))`,
-		string(ps), o.Name, string(keepProjects), string(keepMembers)); err != nil {
+		       OR NOT EXISTS (SELECT FROM jsonb_to_recordset($4::jsonb) AS kg(entity_id int,entity_type text)
+		                      WHERE kg.entity_type=pm.entity_type AND kg.entity_id=pm.entity_id))`,
+		string(ps), string(grants), string(keepProjects), string(keepGrants)); err != nil {
 		return err
 	}
 	return checked(ctx, tx, len(o.Members), errDrift, `
@@ -121,7 +120,7 @@ func attach(ctx context.Context, tx *sql.Tx, o Organization, previous *Organizat
 	if err != nil {
 		return err
 	}
-	grants, err := json.Marshal(roles)
+	grants, err := json.Marshal(o.grants())
 	if err != nil {
 		return err
 	}
@@ -140,6 +139,10 @@ func attach(ctx context.Context, tx *sql.Tx, o Organization, previous *Organizat
 		return err
 	}
 
+	if err := attachGroups(ctx, tx, o); err != nil {
+		return err
+	}
+
 	var eligible int
 	err = tx.QueryRowContext(ctx, `
 		SELECT count(*) FROM (
@@ -151,14 +154,19 @@ func attach(ctx context.Context, tx *sql.Tx, o Organization, previous *Organizat
 			AND NOT EXISTS (SELECT FROM public.properties WHERE k='quota_per_project_enable' AND lower(v) NOT IN ('true','1'))
 			AND NOT EXISTS (SELECT FROM public.cp_org_projects_v1 a WHERE a.project_id=h.project_id)
 			AND NOT EXISTS (SELECT FROM public.robot r WHERE r.project_id=h.project_id
+			                 AND (r.visible AND p.allow_project_robots) IS NOT TRUE
 			                 AND (NOT r.visible AND r.creator_type='local' AND r.creator_ref=0
 			                      AND r.description='for scan' AND r.duration=-1) IS NOT TRUE)
 			AND NOT EXISTS (SELECT FROM public.project_member pm WHERE pm.project_id=h.project_id
 			                AND (pm.entity_type<>'u' OR pm.entity_id<>h.owner_id OR pm.role<>1)
+			                AND NOT EXISTS (SELECT FROM jsonb_to_recordset($3::jsonb)
+			                    AS g(entity_id int,entity_type text,role int)
+			                    WHERE pm.entity_type='g' AND g.entity_type='g'
+			                    AND g.entity_id=pm.entity_id AND g.role=pm.role)
 			                AND h.project_id NOT IN
 			                    (SELECT project_id FROM jsonb_to_recordset($2::jsonb) AS prev(project_id int)))
 			FOR SHARE OF u
-		) eligible`, string(ps), string(managed)).Scan(&eligible)
+		) eligible`, string(ps), string(managed), string(grants)).Scan(&eligible)
 	if err != nil {
 		return err
 	}
@@ -185,14 +193,16 @@ func attach(ctx context.Context, tx *sql.Tx, o Organization, previous *Organizat
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO public.project_member(project_id,entity_id,entity_type,role)
-		SELECT p.project_id,m.user_id,'u',($3::jsonb->>m.role)::int
-		FROM `+projects+`,public.cp_org_members_v1 m
-		WHERE m.organization=$2 AND m.role<>'none'
+		SELECT p.project_id,g.entity_id,g.entity_type,g.role
+		FROM `+projects+`,jsonb_to_recordset($2::jsonb) AS g(entity_id int, entity_type text, role int)
 		ON CONFLICT(project_id,entity_id,entity_type) DO UPDATE SET role=excluded.role
-		WHERE project_member.role<>excluded.role`, string(ps), o.Name, string(grants)); err != nil {
+		WHERE project_member.role<>excluded.role`, string(ps), string(grants)); err != nil {
 		return err
 	}
-	return checked(ctx, tx, len(o.Projects), errProject, `
+	if err := checked(ctx, tx, len(o.Projects), errProject, `
 		INSERT INTO public.cp_org_projects_v1(organization,project_id,name,quota_gib)
-		SELECT $2,p.project_id,p.name,p.quota_gib FROM `+projects, string(ps), o.Name)
+		SELECT $2,p.project_id,p.name,p.quota_gib FROM `+projects, string(ps), o.Name); err != nil {
+		return err
+	}
+	return attachRobots(ctx, tx, string(ps))
 }

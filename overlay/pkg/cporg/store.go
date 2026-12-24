@@ -119,7 +119,7 @@ func execute(ctx context.Context, db *sql.DB, a Actor, c *Change) (View, error) 
 // The immutable audit row contains the exact state at each successful edit.
 // Scope the read in SQL so unprivileged callers cannot enumerate other tenants.
 func visible(ctx context.Context, tx *sql.Tx, a Actor, name string) (View, error) {
-	v := View{SystemAdmin: a.SystemAdmin, PolicySupported: true, Organizations: []Organization{}}
+	v := View{SystemAdmin: a.SystemAdmin, PolicySupported: true, PrincipalsSupported: true, Organizations: []Organization{}}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT o.name,o.revision,s.current_state
 		FROM public.cp_orgs_v1 o JOIN public.cp_org_changes_v1 s USING(revision)
@@ -169,12 +169,13 @@ func apply(ctx context.Context, tx *sql.Tx, a Actor, c Change) error {
 	// Exclude concurrent native policy writes between eligibility checks and
 	// installing the association. Quota reservations use separate row locks.
 	if _, err := tx.ExecContext(ctx, `LOCK TABLE public.project, public.project_member,
-		public.project_metadata, public.robot, public.quota, public.properties
+		public.project_metadata, public.robot, public.quota, public.properties, public.user_group
 		IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		return err
 	}
 	var next *Organization
 	if c.Action == "save" {
+		o.preservePrincipals(old)
 		// Save requests from older clients omit policy. Keep inherited
 		// controls unless a system administrator explicitly clears them.
 		if o.Policy == nil && old != nil {

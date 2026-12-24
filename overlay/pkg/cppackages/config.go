@@ -23,12 +23,14 @@ type repository struct {
 	Storage     string    `json:"storage"`
 	Seed        bool      `json:"seed"`
 	robotName   string
+	linkedRoot  string // Request-local public URL, never a backend or credential source.
 	Format      string `json:"format"`
 	Project     string `json:"project"`
 	ID          int64  `json:"project_id"`
 	URL         string `json:"url"`
 	Publish     bool   `json:"publish"`
 	AllowDelete bool   `json:"allow_delete"`
+	LinkedRead  bool   `json:"linked_read"`
 	AuthFile    string `json:"authorization_file"`
 
 	base          *url.URL
@@ -96,6 +98,10 @@ func load(path string) (repositories, error) {
 		method, known := publishMethod[repo.Format]
 		if duplicate || !known || repo.Publish && method == "" || repo.ID <= 0 || !projectName.MatchString(repo.Project) {
 			return nil, errors.New("invalid or duplicate repository")
+		}
+		if repo.LinkedRead && (repo.Storage != "harbor" || repo.Upstream != nil ||
+			repo.Format != "npm" && repo.Format != "cargo" && repo.Format != "maven") {
+			return nil, errors.New("linked_read requires a hosted npm, Maven or Cargo repository")
 		}
 		if repo.AllowDelete && (repo.Format != "npm" || !repo.Publish || repo.Storage != "harbor" || repo.Upstream != nil) {
 			return nil, errors.New("allow_delete requires a writable, hosted npm repository")

@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.cp-identity { overflow-wrap: anywhere; }
+.cp-identity .cp-card { margin: 16px 0; }
+.cp-dialog .cp-identity .cp-card > h3:first-child { margin-top: 0; }
+.cp-identity .cp-card > p, .cp-identity .cp-card + label { margin-top: 8px; }
+.cp-identity .cp-buttons { margin-top: 18px; }
+.cp-dialog .cp-identity .cp-check { margin: 16px 0 6px; }
+.cp-identity .cp-check input { flex: none; }
+.cp-identity select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--pane);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+.cp-identity dl, .cp-identity .cp-claim {
+  display: grid;
+  align-items: start;
+  gap: 8px 12px;
+  grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr);
+}
+.cp-identity dl { margin-bottom: 0; }
+.cp-identity dt { font-weight: 550; }
+.cp-identity dd { margin: 0; white-space: pre-wrap; }
+.cp-identity .cp-claim {
+  margin: 0 0 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+}
+.cp-dialog .cp-identity .cp-claim label { margin: 0; }
+@media (max-width: 550px) {
+  .cp-identity .cp-claim, .cp-identity dl { grid-template-columns: minmax(0, 1fr); }
+  .cp-identity .cp-claim button { justify-self: start; }
+}

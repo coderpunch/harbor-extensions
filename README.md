@@ -12,28 +12,33 @@ registry and other unmodified services keep their matching upstream images.
 | `harbor-portal` | Branding, bookmarks, delegated administration and security dashboards |
 | `harbor-events` | Optional standalone event delivery service |
 
+New installations should follow **main** on Harbor 2.16. For existing
+2.15.5 sites, the [2.15 security branch](https://github.com/coderpunch/harbor-extensions/tree/maintenance/2.15)
+maintains the earlier cp.10 feature set. Check [supported versions](SECURITY.md)
+before choosing images. Switching to an earlier image cannot reverse a database migration.
+
 ## Choose a feature
 
 | Guide | What changes when enabled |
 | --- | --- |
 | [Feature administration](features/administration/README.md) | Manage branding, package routes, cache freshness, ranked project links, robot bindings and transfer schedules. Review change history. |
-| [Organizations](features/organizations/README.md) | Share a storage budget across private projects and delegate quotas and roles. Enforce inherited scanning, SBOM, signature and severity rules. |
+| [Organizations](features/organizations/README.md) | Delegate budgets and roles across private projects. Assign groups, authorize project robots and enforce inherited scanning, SBOM, signature and severity rules. |
 | [Security reports](features/reporting/README.md) | Inspect scan coverage, stale results, CVEs and project policy settings. Filter by organization or project and export findings or coverage. |
-| [Federated robot accounts](features/workload-identity/README.md) | Exchange workload tokens for scoped registry access. Opt project or system robots into Harbor REST access with native permissions and a password lock. |
-| [Linked projects](features/linked-projects/README.md) | Search up to four links deep, honoring permissions and policies along each path. Proxy destinations serve cached content only. Writes stay local. |
-| [Package repositories](features/packages/README.md) | Cache npm, PyPI, Maven, Cargo, Nix, Go and Homebrew packages on demand as Harbor OCI artifacts. Proxy signed [Go checksum data](features/packages/sumdb.md). Hosted and external routes support different client operations. |
+| [Federated robot accounts](features/workload-identity/README.md) | Exchange workload tokens for scoped registry access. Choose OIDC discovery, fixed endpoints or offline keys. Opt robots into REST access and [delegate specific project bindings](features/workload-identity/delegation.md). |
+| [Linked projects](features/linked-projects/README.md) | Follow authorized OCI reads across projects. Opt npm, Maven and Cargo into [linked reads](features/packages/linked.md). [Copy selected OCI content](integrations/linked-replication/README.md) into matching or flattened projects. |
+| [Package repositories](features/packages/README.md) | Cache npm, PyPI, Maven, Cargo, Nix, Go and Homebrew packages on demand as Harbor OCI artifacts. Proxy signed [Go checksum data](features/packages/sumdb.md). Inspect packages and client commands in the [Portal](portal/packages.md). |
 | [Pull policy](features/policy/README.md) and [admission policy](deploy/policy/README.md) | Check scan freshness, severity and fix availability in Core. Verify signatures, provenance and SBOMs at Kubernetes admission with Kyverno. |
 | [Conditional immutability](features/conditional-immutability/README.md) | Protect tags by recent push, last recorded pull or count per repository. |
-| [Audit export](features/audit/README.md) | Add client IP and user agent, JSON logs and OTLP export. Keep native audit storage because the bounded export queue can drop records. |
+| [Audit export](features/audit/README.md) | Add client IP and user agent, JSON logs and OTLP export. Monitor retries and loss counters. Retain native storage to cover queued records lost during extended outages. |
 | [PostgreSQL](features/database/README.md) | Export connection pool metrics and use AWS RDS IAM authentication in Core and Jobservice. Check all other database clients before switching credentials. |
 | [Job scheduling](features/scheduling/README.md) | Spread periodic work to reduce synchronized starts. |
 | [Portal](portal/README.md) | Customize the login screen and theme, save bookmarks and filters, and validate, export or save robot bindings. |
 | [SSO and project administration](integrations/access/README.md) | Broker SAML and other identity providers through Keycloak. Reconcile group roles and quotas after reviewing a plan. |
-| [Events and search](integrations/events/README.md) | Filter and retry webhook deliveries to HTTPS, Kafka, SQS, Pub/Sub, Splunk HEC and OpenSearch or Elasticsearch. |
+| [Events and search](integrations/events/README.md) | Forward webhooks and [selected audit events](integrations/events/README.md#forward-core-audit-events) to HTTPS, Kafka, SQS, SNS, Pub/Sub, Splunk HEC and OpenSearch or Elasticsearch with persistent retries. |
 | [SFTP replication](features/sftp/README.md) | Export or restore OCI archives using native Jobservice profiles with pinned SSH host keys and digest verification. A [standalone exporter](integrations/sftp/README.md) is also available. |
 | [Model sync](features/model-sync/README.md) | Queue or schedule licensed, commit-pinned Hugging Face imports through Jobservice. A [standalone importer](integrations/model-sync/README.md) is also available. |
-| [Regional availability](integrations/availability/README.md) | Render HA Helm values, replicate content, restore encrypted backups and switch an RFC 2136 DNS alias after fencing and checking both regions. |
-| [Guarded upgrades](integrations/upgrades/README.md) | Plan a signed image update for the HA Helm configuration. Require a recovery receipt and explicit approval. Use same-version rollback or the [2.15.5 → 2.16.0 migration](integrations/upgrades/migration.md) with cold recovery. |
+| [Regional availability](integrations/availability/README.md) | Rehearse HA failover, encrypted recovery and signed DNS changes. [Recover after losing a writer](integrations/availability/region-loss.md) with prior approval and independent evidence. |
+| [Guarded upgrades](integrations/upgrades/README.md) | Plan a signed image update for the HA Helm configuration. Require a recovery receipt and explicit approval. Adopt stock 2.16.0 or [migrate from five supported stock 2.15 releases](integrations/upgrades/migration.md) with cold recovery. |
 
 These are independent implementations. Some functions run as companion
 services, client tools or deployment policies. No managed service or support
@@ -50,7 +55,9 @@ agreement is included.
    Review the organization rollback procedure before assigning any projects.
 3. **Rehearse recovery before updates.** Use a separate restore target and
    isolated DNS. The HA tools require operator-provided infrastructure. A
-   regional switch needs both administrative endpoints available. Automatic
+   planned switch needs both administrative endpoints. A pre-approved
+   source-loss plan requires independent proof of fencing and replication.
+   Automatic
    rollback covers compatible image-only updates on the same upstream version
    and chart. It cannot undo data migrations.
 
@@ -91,7 +98,7 @@ the signed release inventory.
 The [image workflow](.github/workflows/image.yml) tests pull requests. On
 main it publishes the tested archives, signs each index, its SLSA provenance
 and SPDX SBOM, then publishes the signed inventory. A tag such as
-`v2.16.0-cp.10` identifies the upstream release and workflow run. A full rerun
+`v2.16.0-cp.11` identifies the upstream release and workflow run. A full rerun
 appends the attempt number. A [daily scan](.github/workflows/scan.yml)
 checks the latest signed release on each [supported line](SECURITY.md)
 at 03:23 UTC and retains reports for 30 days.
@@ -99,7 +106,8 @@ The [regression checks](integrations/regression/README.md) run disposable
 Harbor instances before publication. High and Critical findings, incomplete
 scans and failed tests block the release. Failed runs trigger Telegram alerts.
 A [weekly rehearsal](.github/workflows/rehearsal.yml) tests concurrent
-pushes and pulls and recovers the current signed release on isolated services.
+pushes and pulls, Core failover across two Linux guests and recovery
+of the current signed release on isolated services.
 No workflow deploys to a cluster.
 
 Run `scripts/test-integrations.sh` with Go, Python 3.11+, PyYAML, Helm,

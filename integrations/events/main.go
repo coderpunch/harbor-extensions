@@ -21,6 +21,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 type Config struct {
@@ -30,6 +31,8 @@ type Config struct {
 
 type Destination struct {
 	Name         string   `json:"name"`
+	Source       string   `json:"source"`
+	ProjectIDs   []int64  `json:"project_ids"`
 	Kind         string   `json:"kind"`
 	Types        []string `json:"types"`
 	Projects     []string `json:"projects"`
@@ -57,7 +60,7 @@ func allowed(list []string, value string) bool {
 	return len(list) == 0 || slices.Contains(list, value)
 }
 func (d Destination) matches(e event) bool {
-	return allowed(d.Types, e.Type) && allowed(d.Projects, e.Data.Repository.Project) && allowed(d.Repositories, e.Data.Repository.FullName)
+	return d.Source != "audit" && allowed(d.Types, e.Type) && allowed(d.Projects, e.Data.Repository.Project) && allowed(d.Repositories, e.Data.Repository.FullName)
 }
 
 func loadConfig(data []byte) (Config, error) {
@@ -75,11 +78,22 @@ func loadConfig(data []byte) (Config, error) {
 	}
 	validName := regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_-]{0,62}$")
 	names := map[string]bool{}
+	snsSources := make(map[string]bool)
 	for _, d := range c.Destinations {
+		if d.Kind == "sns" {
+			audit := d.Source == "audit"
+			if previous, exists := snsSources[d.SNSTopicARN]; exists && previous != audit {
+				return c, errors.New("use separate SNS topics for audit and webhook sources")
+			}
+			snsSources[d.SNSTopicARN] = audit
+		}
 		if !validName.MatchString(d.Name) || names[d.Name] {
 			return c, errors.New("invalid or duplicate destination name")
 		}
 		names[d.Name] = true
+		if err := d.validateSource(); err != nil {
+			return c, fmt.Errorf("source for %s: %w", d.Name, err)
+		}
 		for _, filters := range [][]string{d.Types, d.Projects, d.Repositories} {
 			for _, v := range filters {
 				if v == "" || strings.TrimSpace(v) != v {
@@ -93,11 +107,9 @@ func loadConfig(data []byte) (Config, error) {
 
 const maxBody = 900 << 10
 
-func handler(token string, destinations []Destination, q *queue) http.Handler {
+func bearer(token string) func(http.ResponseWriter, *http.Request) bool {
 	want := sha256.Sum256([]byte("Bearer " + token))
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	authorized := func(w http.ResponseWriter, r *http.Request) bool {
+	return func(w http.ResponseWriter, r *http.Request) bool {
 		actual := sha256.Sum256([]byte(r.Header.Get("Authorization")))
 		if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare(actual[:], want[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
@@ -106,6 +118,15 @@ func handler(token string, destinations []Destination, q *queue) http.Handler {
 		}
 		return true
 	}
+}
+
+func handler(token, auditToken string, destinations []Destination, q *queue) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	if auditToken != "" {
+		mux.HandleFunc("POST /v1/logs", auditHandler(auditToken, destinations, q))
+	}
+	authorized := bearer(token)
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		if !authorized(w, r) {
 			return
@@ -140,7 +161,19 @@ func handler(token string, destinations []Destination, q *queue) http.Handler {
 		var names []string
 		for _, d := range destinations {
 			if d.matches(e) {
-				names = append(names, d.Name)
+				// AWS rejects oversized or malformed SNS messages permanently.
+				// Refuse the whole fan-out before committing any copies.
+				if d.Kind == "sns" {
+					if len(body) > d.snsBodyLimit() {
+						http.Error(w, "event exceeds SNS topic limit", http.StatusRequestEntityTooLarge)
+						return
+					}
+					if !utf8.Valid(body) {
+						http.Error(w, "SNS requires UTF-8", http.StatusBadRequest)
+						return
+					}
+				}
+				names = append(names, d.queueName())
 			}
 		}
 		if len(names) == 0 {
@@ -162,6 +195,10 @@ func serve(ctx context.Context, addr, dbPath, cert, key string, c Config, token 
 	if len(token) < 32 || strings.ContainsAny(token, " \t\r\n") {
 		return errors.New("set HARBOR_WEBHOOK_TOKEN to a random token of at least 32 characters")
 	}
+	auditToken, err := auditCredential(c, token, addr, cert != "")
+	if err != nil {
+		return err
+	}
 	if (cert == "") != (key == "") {
 		return errors.New("provide both TLS certificate and key")
 	}
@@ -177,7 +214,7 @@ func serve(ctx context.Context, addr, dbPath, cert, key string, c Config, token 
 		if err != nil {
 			return fmt.Errorf("cannot initialize %s, check settings and credentials", d.Name)
 		}
-		names = append(names, d.Name)
+		names = append(names, d.queueName())
 		senders = append(senders, s)
 	}
 	q, err := openQueue(dbPath, c.QueueMiB<<20, names)
@@ -190,7 +227,7 @@ func serve(ctx context.Context, addr, dbPath, cert, key string, c Config, token 
 	for i, name := range names {
 		wg.Go(func() { q.run(runCtx, name, senders[i]) })
 	}
-	server := &http.Server{Addr: addr, Handler: handler(token, c.Destinations, q),
+	server := &http.Server{Addr: addr, Handler: handler(token, auditToken, c.Destinations, q),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	done := make(chan error, 1)
 	go func() {

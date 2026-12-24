@@ -8,7 +8,9 @@ the same workload present its JWT directly to Harbor's API. Both paths
 use the robot's current Harbor permissions. See the
 [example bindings](examples/bindings.json) for GitHub Actions, GitLab CI,
 Kubernetes and Google Cloud service accounts. Other issuers can use the same
-token and public key requirements.
+token and public key requirements. The [issuer trust and delegation guide](delegation.md)
+covers discovery, offline public keys, inherited rules, nested claims and
+project-level management of preauthorized bindings.
 
 The feature is off by default. Each Core replica reads a GitOps document
 from `HARBOR_WORKLOAD_IDENTITY_CONFIG` once at startup. Protect write access to
@@ -99,7 +101,8 @@ the mounted `allow_system_robots` switch and explicit `level: system`.
 2. Set the actual robot ID, full name, issuer, keys, subject and audience.
    Use a dedicated workload audience distinct from the human OIDC client.
    Mount the policy on all Core replicas. A given API issuer and audience
-   must use a single JWKS URL, signing algorithm and TLS root configuration.
+   must use a single key source, signing algorithm, TLS root configuration
+   and set of issuer rules.
 3. If a live policy is already saved, also update that replacement document
    to include the new binding and retain the password locks. Review both
    configurations before restarting Core. A live administrator can enable
@@ -177,11 +180,11 @@ JSON. Harbor's normal session and cross-origin checks apply.
 | --- | --- |
 | GET | Exports the effective `config`, `enabled`, `mounted` and `exchange_disabled`. The config includes public CA certificates and claim constraints. |
 | POST `{"config":{"secretless_prefix":"federated-","bindings":[]}}` | Parses a proposed document and checks its trust settings offline. A valid document returns `{"valid":true}`. |
-| POST `{"username":"wi-k8s-reader"}` | Tests the configured HTTPS key endpoint and returns the number of usable signing keys. Only an active policy entry can select a mounted endpoint. |
+| POST `{"username":"wi-k8s-reader"}` | Checks the configured key source and returns the usable key count. Offline bindings use mounted public keys. |
 | POST `{"override":<document>}` | Checks the proposed replacement against the mounted trust policy and all existing robot locks, without saving it. |
 
 Validation does not look up robots or issue credentials. A successful key
-probe confirms connectivity and key compatibility.
+probe confirms key compatibility and, for remote sources, connectivity.
 A real sign-in is needed to check issuer claims and project permissions.
 
 ### Change bindings without a rollout
@@ -195,8 +198,9 @@ requires a rollout to add the first trusted issuer.
 1. Read `GET /api/cp/v1/features` and record its `revision` string. Confirm
    `writable` is true. Export the current policy with `GET /api/cp/v1/identity`.
 2. Edit the complete document. Each binding must use the exact issuer,
-   JWKS URL, CA bundle, signing algorithm and audience from a single mounted
-   binding. For REST, the matching mounted trust must also allow API access.
+   key source, issuer claim restrictions, claim mode, CA bundle, signing
+   algorithm and audience from a single mounted binding. For REST, the
+   matching mounted trust must also allow API access.
    The default algorithm is RS256. Keep `secretless_prefix`,
    `secretless_system_prefix` and `allow_system_robots` unchanged.
    Administrators can change usernames, subjects, claim restrictions and
@@ -281,20 +285,21 @@ An OAuth access token is unsuitable for this exchange.
   an explicit opt-in and checks permissions for the requested operation
   under `/api/v2.0/`. Recognized failures return 401 before password
   handlers. Harbor's registry bearer flow is unchanged.
-* Set `issuer` and `jwks_url` explicitly to trusted HTTPS URLs. Token contents
+* Set `issuer` explicitly to a trusted HTTPS URL. Configure exactly one
+  [public key source](delegation.md#select-one-public-key-source). Token contents
   and browser-supplied documents cannot select fetch destinations. Redirects
   are blocked. Limit Core egress to trusted issuer endpoints. Optional
   `ca_bundle` accepts public PEM CA certificates up to 64 KiB. This replaces
   system roots only for that binding. Use JSON-escaped line breaks.
 * Each binding permits a single `signing_algorithm`. Defaults are RS256 with
   an RSA key of at least 2048 bits. ES256 with P-256 is also supported.
-  Key sets refresh on signature misses with rate limits and a five-minute
+  Remote key sets refresh on signature misses with rate limits and a five-minute
   cache. Rotation and key removal can take time to propagate.
 * Require a dedicated Harbor workload audience, distinct from the Portal's
   human OIDC client. The JWT must have one exact audience and the exact
-  issuer, subject and configured top-level string claims. Wildcards are not
-  supported. Tokens must be currently valid, with `iat` and `exp` at most
-  one hour apart. Keep clocks in sync.
+  issuer, subject and all [configured claims](delegation.md#set-the-mandatory-rules).
+  Wildcards are unsupported. Tokens must be currently valid, with `iat`
+  and `exp` at most one hour apart. Keep clocks in sync.
 * Each exchange reloads permissions and checks the robot ID, name, level,
   status and expiry. Registry tokens expire at the earliest of Harbor's
   limit, workload expiry and robot expiry. Disabling a robot prevents new

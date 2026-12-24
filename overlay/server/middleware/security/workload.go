@@ -123,7 +123,8 @@ func handleWorkload(w http.ResponseWriter, r *http.Request, next http.Handler, v
 		if !api {
 			ctx = workloadidentity.WithSystemExchange(ctx)
 		}
-	} else if robot.Level != robot_ctl.LEVELPROJECT || robot.ProjectID <= 0 {
+	} else if robot.Level != robot_ctl.LEVELPROJECT || robot.ProjectID <= 0 ||
+		(target.ProjectID != 0 && target.ProjectID != robot.ProjectID) {
 		return reject()
 	}
 	ctx = security.NewContext(ctx, robotCtx.NewSecurityContext(robot))
