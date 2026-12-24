@@ -110,13 +110,22 @@ def ready(proc, url, ca, name):
 
 
 @contextlib.contextmanager
-def frontend(core_port, cert, key):
+def frontend(core_port, cert, key, *, portal_index=None):
     """Terminate Harbor HTTPS locally, like an ingress. Never log cookies, URLs or bodies."""
     class Proxy(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def forward(self):
+            # A browser following an IdP redirect can bypass Playwright routing.
+            # Serve only the packaged entry point on the exact landing route.
+            if portal_index is not None and self.command == "GET" and self.path == "/harbor/projects":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(portal_index)))
+                self.end_headers()
+                self.wfile.write(portal_index)
+                return
             upstream = http.client.HTTPConnection(IP, core_port, timeout=20)
             try:
                 # An OCI client can advertise several manifest types with repeated headers.
@@ -158,7 +167,7 @@ def frontend(core_port, cert, key):
 
 
 @contextlib.contextmanager
-def services(work, args, env, ca, key, *, core_overrides=None, core_started=None):
+def services(work, args, env, ca, key, *, core_overrides=None, core_started=None, portal_index=None):
     db, pg_pw, redis_pw, admin = work / "postgres", random_value(), random_value(), random_value() + "Ab!"
     pg_port, redis_port, core_port = port(), port(), port()
     local = f"http://{IP}:{core_port}"
@@ -176,7 +185,7 @@ def services(work, args, env, ca, key, *, core_overrides=None, core_started=None
         loopback_only(int((db / "postmaster.pid").read_text().splitlines()[0]), "PostgreSQL")
         with process("redis", work, env, "redis-server", "-",
                      stdin=f'bind {IP}\nport {redis_port}\nrequirepass {redis_pw}\nsave ""\nappendonly no\n') as redis_process, \
-                frontend(core_port, ca, key) as origin:
+                frontend(core_port, ca, key, portal_index=portal_index) as origin:
             (work / "conf").mkdir()
             conf = local_file(work / "conf/app.conf",
                               f"appname=Harbor\nrunmode=prod\nhttpaddr={IP}\nhttpport={core_port}\n"

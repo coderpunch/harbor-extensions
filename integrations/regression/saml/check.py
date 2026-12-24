@@ -252,7 +252,9 @@ def main():
                 save(path, policy)
                 return {"HARBOR_SAML_CONFIG": str(path)}
 
-            with run.services(work, args, env, ca, key, core_overrides=settings) as (origin, admin, _):
+            index = (args.portal / "index.html").read_bytes()
+            with run.services(work, args, env, ca, key, core_overrides=settings,
+                              portal_index=index) as (origin, admin, _):
                 exercise(origin, admin, issuer, password, idp_admin, path, policy, args.portal, ca, env)
 
 

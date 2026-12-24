@@ -29,9 +29,9 @@ def cluster(args, work, env, ca, key, settings, pool):
     tls = run.frontend
 
     @contextmanager
-    def frontend(port, cert, key):
+    def frontend(port, cert, key, *, portal_index=None):
         pool.route(port)
-        with dispatch(pool) as target, tls(target, cert, key) as origin:
+        with dispatch(pool) as target, tls(target, cert, key, portal_index=portal_index) as origin:
             yield origin
 
     with (

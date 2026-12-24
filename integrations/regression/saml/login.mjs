@@ -27,7 +27,7 @@ try {
         if (url.origin === new URL(issuer).origin) return route.continue();
         if (url.origin !== origin) return route.abort();
         const p = url.pathname;
-        if (p.startsWith('/api/') || p.startsWith('/c/')) return route.continue();
+        if (p.startsWith('/api/') || p.startsWith('/c/') || p === '/harbor/projects') return route.continue();
         if (p === '/cp/features.json') return route.fulfill({json: {...flags, saml: true}});
         const file = path.join(root, /^\/(?:harbor|account|$)/.test(p) ? 'index.html' : p);
         if (!fs.existsSync(file) || !fs.realpathSync(file).startsWith(root + '/') || !fs.statSync(file).isFile()) {
@@ -45,24 +45,28 @@ try {
     assert.ok((await page.locator('#kc-form-login').getAttribute('action')).startsWith(issuer + '/login-actions/'));
     await page.locator('#username').fill('trialreader');
     await page.locator('#password').fill(password);
-    stage = 'cross-site assertion POST';
-    const [acs] = await Promise.all([
+    stage = 'cross-site assertion POST and redirect';
+    const [acs, landing] = await Promise.all([
         page.waitForResponse(r => r.url() === origin + '/c/saml/acs' && r.request().method() === 'POST'),
+        page.waitForResponse(r => r.url() === origin + '/harbor/projects' &&
+            r.request().isNavigationRequest() && r.request().method() === 'GET' &&
+            r.request().redirectedFrom()?.url() === origin + '/c/saml/acs'),
         page.locator('#kc-login').click(),
     ]);
     stage = 'cross-site assertion POST status ' + acs.status();
     assert.equal(acs.status(), 303);
+    assert.equal(acs.headers().location, '/harbor/projects');
+    stage = 'post-login redirect status ' + landing.status();
+    assert.equal(landing.request().redirectedFrom(), acs.request());
+    assert.equal(landing.status(), 200);
     // Playwright can omit browser-supplied Sec-Fetch-* headers. Check the
     // independent hosts and the actual POST binding delivered to Core.
     assert.notEqual(new URL(issuer).hostname, new URL(acs.url()).hostname);
     const form = new URLSearchParams(acs.request().postData());
     assert.ok(form.get('SAMLResponse') && form.get('RelayState'));
-    stage = 'post-login redirect';
-    await page.waitForURL(origin + '/harbor/projects');
-    // Redirects can bypass Playwright's static file interception. Open a
-    // fresh page on the same session to exercise the packaged Portal too.
+    // Check the session in the page loaded by the actual redirect. The SPA
+    // can update the URL immediately after loading the projects view.
     stage = 'Portal session';
-    await page.goto(origin + '/harbor/projects');
     const menu = page.locator('clr-header .header-actions button.nav-text');
     await menu.waitFor();
     const account = await page.evaluate(async () => (await fetch('/api/v2.0/users/current')).json());
