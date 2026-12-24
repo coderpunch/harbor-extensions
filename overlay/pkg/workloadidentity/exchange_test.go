@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package workloadidentity_test
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/beego/beego/v2/server/web"
+	"github.com/go-jose/go-jose/v4"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	"github.com/goharbor/harbor/src/common"
+	cm "github.com/goharbor/harbor/src/common/models"
+	"github.com/goharbor/harbor/src/common/rbac"
+	"github.com/goharbor/harbor/src/controller/project"
+	"github.com/goharbor/harbor/src/controller/robot"
+	"github.com/goharbor/harbor/src/core/service/token"
+	"github.com/goharbor/harbor/src/lib/config"
+	_ "github.com/goharbor/harbor/src/pkg/config/inmemory"
+	"github.com/goharbor/harbor/src/pkg/permission/types"
+	"github.com/goharbor/harbor/src/pkg/project/models"
+	"github.com/goharbor/harbor/src/pkg/robot/model"
+	"github.com/goharbor/harbor/src/server/middleware/security"
+	mockproject "github.com/goharbor/harbor/src/testing/controller/project"
+	mockrobot "github.com/goharbor/harbor/src/testing/controller/robot"
+)
+
+const fixtures = "../../core/service/token/test/"
+
+// Core reads its trust settings at process startup. Run the server side in a
+// child with a temporary TLS root, the upstream test signer and no live DB.
+func TestWorkloadExchange(t *testing.T) {
+	if dir := os.Getenv("WI_EXCHANGE_TEST_DIR"); dir != "" {
+		checkExchange(t, dir)
+		return
+	}
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+			{Key: &key.PublicKey, Use: "sig", Algorithm: "RS256", KeyID: "test"},
+		}})
+	}))
+	defer server.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	require.NoError(t, os.WriteFile(dir+"/ca.crt", ca, 0600))
+	cfg := fmt.Sprintf(`{"bindings":[{
+   "username":"wi-reader","issuer":"https://issuer.example","jwks_url":"%s/keys",
+   "subject":"system:serviceaccount:build:reader","audience":"harbor",
+   "robot_id":12,"robot_name":"robot$demo+reader"
+ }]}`, server.URL)
+	require.NoError(t, os.WriteFile(dir+"/config", []byte(cfg), 0600))
+	for _, aud := range []string{"harbor", "other"} {
+		now := time.Now().Unix()
+		id := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+			"iat": now - 1, "exp": now + 240, "iss": "https://issuer.example",
+			"sub": "system:serviceaccount:build:reader", "aud": []string{aud},
+		})
+		id.Header["kid"] = "test"
+		raw, err := id.SignedString(key)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(dir+"/"+aud, []byte(raw), 0600))
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWorkloadExchange$", "-test.v")
+	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+dir+"/ca.crt",
+		"HARBOR_WORKLOAD_IDENTITY_CONFIG="+dir+"/config", "WI_EXCHANGE_TEST_DIR="+dir,
+		"TOKEN_PRIVATE_KEY_PATH="+fixtures+"private_key.pem")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	require.NoError(t, cmd.Run())
+}
+
+func checkExchange(t *testing.T, dir string) {
+	config.InitWithSettings(map[string]any{common.AUTHMode: common.DBAuth, common.TokenExpiration: 30})
+	token.InitCreators()
+	projects := mockproject.NewController(t)
+	project.Ctl = projects
+	for i, name := range []string{"demo", "other"} {
+		p := &models.Project{ProjectID: int64(i + 1), Name: name}
+		projects.On("GetByName", mock.Anything, name).Return(p, nil)
+		projects.On("Get", mock.Anything, p.ProjectID, mock.Anything).Return(p, nil)
+	}
+	robots := mockrobot.NewController(t)
+	robot.Ctl = robots
+	reader := &robot.Robot{
+		Robot:    model.Robot{ID: 12, Name: "robot$demo+reader", ProjectID: 1, ExpiresAt: -1},
+		Editable: true, Level: robot.LEVELPROJECT,
+		Permissions: []*robot.Permission{{
+			Scope: "/project/1", Kind: "project", Namespace: "demo",
+			Access: []*types.Policy{{Resource: rbac.ResourceRepository, Action: rbac.ActionPull, Effect: types.EffectAllow}},
+		}},
+	}
+	robots.On("Get", mock.Anything, reader.ID, &robot.Option{WithPermission: true}).Return(reader, nil)
+	crt, err := os.ReadFile(fixtures + "root.crt")
+	require.NoError(t, err)
+	key, err := jwt.ParseRSAPublicKeyFromPEM(crt)
+	require.NoError(t, err)
+	routes := web.NewControllerRegister()
+	routes.Add("/service/token", &token.Handler{})
+	handler := security.Middleware()(routes)
+	for _, tc := range []struct {
+		name, audience, repo string
+		disabled             bool
+		code                 int
+		actions              []string
+	}{
+		{"pull only", "harbor", "demo", false, 200, []string{"pull"}},
+		{"other project", "harbor", "other", false, 200, []string{}},
+		{"wrong audience", "other", "demo", false, 401, nil},
+		{"revoked robot", "harbor", "demo", true, 401, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader.Disabled = tc.disabled
+			req := httptest.NewRequest(http.MethodGet, "/service/token?service=harbor-registry&scope=repository:"+tc.repo+"/app:pull,push", nil)
+			raw, err := os.ReadFile(dir + "/" + tc.audience)
+			require.NoError(t, err)
+			req.SetBasicAuth("wi-reader", string(raw))
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			require.Equal(t, tc.code, rr.Code)
+			if tc.code != 200 {
+				return
+			}
+			var out cm.Token
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+			require.LessOrEqual(t, out.ExpiresIn, 240)
+			require.Positive(t, out.ExpiresIn)
+			var claims struct {
+				jwt.RegisteredClaims
+				Access []struct {
+					Actions []string `json:"actions"`
+				} `json:"access"`
+			}
+			_, err = jwt.ParseWithClaims(out.Token, &claims, func(*jwt.Token) (any, error) { return key, nil },
+				jwt.WithValidMethods([]string{"RS256"}), jwt.WithAudience(token.Registry), jwt.WithSubject(reader.Name))
+			require.NoError(t, err)
+			require.Equal(t, int64(out.ExpiresIn), claims.ExpiresAt.Unix()-claims.IssuedAt.Unix())
+			require.Len(t, claims.Access, 1)
+			require.Equal(t, tc.actions, claims.Access[0].Actions)
+		})
+	}
+}

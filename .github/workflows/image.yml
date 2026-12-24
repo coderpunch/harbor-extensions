@@ -40,6 +40,7 @@ jobs:
           version=$(sed -nE 's|^FROM goharbor/harbor-core:(v[0-9]+\.[0-9]+\.[0-9]+)@sha256:[0-9a-f]{64}.*|\1|p' Dockerfile)
           [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tag="$version-wi.$GITHUB_RUN_NUMBER"
+          if (( GITHUB_RUN_ATTEMPT > 1 )); then tag+=".$GITHUB_RUN_ATTEMPT"; fi
           docker buildx build --platform linux/amd64,linux/arm64 \
             --tag "$IMAGE:$tag" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
@@ -78,7 +79,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y skopeo
           fi
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-wi\.[0-9]+$ ]]
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-wi\.[0-9]+(\.[0-9]+)?$ ]]
           skopeo inspect --raw oci-archive:image.tar > index.json
           [[ $(skopeo manifest-digest index.json) == "$DIGEST" ]]
       - name: Sign in to GHCR

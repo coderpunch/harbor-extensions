@@ -13,6 +13,7 @@ or additional identity services. This is an independent extension.
 
 Each push to main publishes a private, versioned image to
 `ghcr.io/coderpunch/harbor-workload-identity:v2.16.0-wi.<run number>`.
+A full rebuild of a run appends the attempt number to avoid reusing a tag.
 Use the full tag **and digest** printed by the successful
 [image workflow](https://github.com/coderpunch/harbor-workload-identity/actions/workflows/image.yml).
 Pull requests run the build checks without publication.
@@ -27,7 +28,10 @@ scripts/verify-image.sh image.tar "$(jq -r '."containerimage.digest"' metadata.j
 Docker Buildx, an amd64 Docker engine, Skopeo, jq and Bash are needed for
 the complete local check. The builder verifies the upstream tag and commit,
 applies [two integration changes](patches/harbor.patch), generates the APIs,
-runs isolated Go tests and cross-compiles Core. CI checks both platform
+runs Go tests and cross-compiles Core. The exchange test starts a temporary
+TLS issuer and uses Harbor's actual middleware, token endpoint, permission
+evaluator and signer with simulated robot and project records. It verifies
+the signed scope and lifetime and exercises revocation. CI checks both platform
 manifests and their BuildKit provenance and SPDX SBOMs, then starts the amd64
 binary in help mode with federation disabled, enabled and misconfigured.
 The publication job compares the remote index with the tested archive.
@@ -65,7 +69,9 @@ docker pull harbor.example.org/demo/app:tested
 For Kubernetes, mount a [projected ServiceAccount token](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#serviceaccount-token-volume-projection)
 with the Harbor audience and `expirationSeconds: 600`. Core needs read access to
 the issuer's public JWKS without sending credentials. Validate the issuer and
-CA for your cluster. This example authenticates a client **inside** a running
+CA for your cluster. When the API requires authentication for JWKS reads,
+use a trusted HTTPS mirror of the public keys that tracks rotation. Keep
+the API access controls in place. This example authenticates a client **inside** a running
 Pod. A kubelet pulling that Pod's image needs its own credential provider.
 Offline verification does not check Pod deletion via TokenReview.
 
@@ -91,7 +97,9 @@ Protect the workflow and branch. Never print or commit a token.
 * Core reloads the robot and permissions on each exchange. Renamed, replaced,
   disabled, expired, legacy and system robots are refused. The registry token
   expires at the earliest of Harbor's limit, the workload expiry and the robot
-  expiry. Already issued tokens can be replayed until they expire.
+  expiry. Disabling the robot prevents new exchanges. Previously issued tokens
+  can still be replayed. Harbor's bearer validator allows up to 60 seconds
+  of clock skew past the signed expiry.
 * Before rollout, verify a permitted pull, a denied action, an unrelated
   project, a disabled robot and an ordinary login on an isolated Harbor stack.
   Roll back by restoring the matching official Core image and removing the
