@@ -1,23 +1,52 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
   "timezone": "Etc/UTC",
-  "schedule": ["* 0-2,7-11 * * *"],
+  "schedule": [
+    "* 0-2,7-11 * * *"
+  ],
   "automerge": false,
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^Dockerfile$/"],
-      "matchStrings": ["go install github.com/go-swagger/go-swagger/cmd/swagger@(?<currentValue>v[0-9.]+)"],
+      "managerFilePatterns": [
+        "/^Dockerfile$/"
+      ],
+      "matchStrings": [
+        "go install github.com/go-swagger/go-swagger/cmd/swagger@(?<currentValue>v[0-9.]+)"
+      ],
       "depNameTemplate": "github.com/go-swagger/go-swagger",
       "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts\\/prepare\\.sh$/"
+      ],
+      "matchStrings": [
+        "source_version=(?<currentValue>v[0-9.]+)\ncommit=(?<currentDigest>[0-9a-f]{40})"
+      ],
+      "autoReplaceStringTemplate": "source_version={{{newValue}}}\ncommit={{{newDigest}}}",
+      "depNameTemplate": "goharbor/harbor",
+      "datasourceTemplate": "github-tags"
     }
   ],
   "packageRules": [
     {
-      "matchPackageNames": ["goharbor/harbor-core"],
+      "matchPackageNames": [
+        "goharbor/harbor",
+        "goharbor/harbor-core"
+      ],
       "allowedVersions": "/^v[0-9]+\\.[0-9]+\\.[0-9]+$/",
-      "prBodyNotes": ["For a Harbor version change, update the verified tag commit in scripts/prepare.sh and review both integration points before merging."]
+      "prBodyNotes": [
+        "Verify the upstream tag, source commit and runtime digest together. Review the affected feature patches and tests before merging."
+      ],
+      "groupName": "Harbor upstream",
+      "groupSlug": "harbor-upstream",
+      "separateMajorMinor": false
     }
   ]
 }

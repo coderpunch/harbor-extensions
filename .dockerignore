@@ -1,9 +1,14 @@
 *
 !Dockerfile
-!patches/
-!patches/**
+!features/
+features/*
+!features/*/
+features/*/*
+!features/*/*.patch
+!features/*/test.sh
 !overlay/
 !overlay/**
 !scripts/
+scripts/*
 !scripts/prepare.sh
 !scripts/build.sh

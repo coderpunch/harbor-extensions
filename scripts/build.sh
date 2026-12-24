@@ -4,12 +4,10 @@ cd harbor/src
 flags=(-mod=readonly -buildvcs=false -trimpath "-tags=include_oss,include_gcs")
 case ${1:-} in
   test)
-    go test "${flags[@]}" ./pkg/workloadidentity
-    # The upstream package TestMain migrates a PostgreSQL database. Compile all
-    # production middleware files with only the isolated workload tests.
-    dir=server/middleware/security
-    mapfile -t files < <(find "$dir" -maxdepth 1 -name '*.go' ! -name '*_test.go' | sort)
-    go test "${flags[@]}" "${files[@]}" "$dir/workload_test.go"
+    for suite in ../../features/*/test.sh; do
+      echo "Testing $suite"
+      bash "$suite" "${flags[@]}"
+    done
     ;;
   amd64|arm64)
     pkg=github.com/goharbor/harbor/src/pkg/version

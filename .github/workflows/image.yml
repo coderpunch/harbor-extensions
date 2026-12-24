@@ -1,4 +1,4 @@
-name: Harbor Core image
+name: Harbor extensions
 
 on:
   pull_request:
@@ -12,7 +12,7 @@ defaults:
     shell: bash
 
 env:
-  IMAGE: ghcr.io/${{ github.repository }}
+  IMAGE: ghcr.io/${{ github.repository_owner }}/harbor-core
 
 jobs:
   build:
@@ -39,11 +39,13 @@ jobs:
         run: |
           version=$(sed -nE 's|^FROM goharbor/harbor-core:(v[0-9]+\.[0-9]+\.[0-9]+)@sha256:[0-9a-f]{64}.*|\1|p' Dockerfile)
           [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="$version-wi.$GITHUB_RUN_NUMBER"
+          tag="$version-cp.$GITHUB_RUN_NUMBER"
           if (( GITHUB_RUN_ATTEMPT > 1 )); then tag+=".$GITHUB_RUN_ATTEMPT"; fi
           docker buildx build --platform linux/amd64,linux/arm64 \
             --tag "$IMAGE:$tag" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$tag" \
+            --label "io.coderpunch.harbor.upstream=https://github.com/goharbor/harbor/tree/$version" \
             --provenance=mode=max --sbom=true --metadata-file metadata.json \
             --output type=oci,dest=image.tar .
           digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' metadata.json)
@@ -79,7 +81,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y skopeo
           fi
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-wi\.[0-9]+(\.[0-9]+)?$ ]]
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-cp\.[0-9]+(\.[0-9]+)?$ ]]
           skopeo inspect --raw oci-archive:image.tar > index.json
           [[ $(skopeo manifest-digest index.json) == "$DIGEST" ]]
       - name: Sign in to GHCR
@@ -89,7 +91,12 @@ jobs:
       - name: Publish and verify the index, platforms and attestations
         run: |
           ref="docker://$IMAGE:$TAG"
-          if ! skopeo inspect --raw --retry-times 3 "$ref" > remote.json; then
+          if ! skopeo inspect --raw --retry-times 3 "$ref" > remote.json 2> inspect.err; then
+            # Refuse to overwrite a tag on a network or authorization error.
+            if ! grep -Eiq 'manifest unknown|name unknown|manifest_unknown|name_unknown' inspect.err; then
+              cat inspect.err >&2
+              exit 1
+            fi
             skopeo copy --all --preserve-digests --retry-times 3 oci-archive:image.tar "$ref"
             skopeo inspect --raw --retry-times 3 "$ref" > remote.json
           fi

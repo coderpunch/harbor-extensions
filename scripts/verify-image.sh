@@ -35,11 +35,7 @@ skopeo --override-arch amd64 copy "oci-archive:$archive" "docker-daemon:$image"
 run=(docker run --rm --network none --entrypoint /harbor/harbor_core)
 "${run[@]}" "$image" -help > "$tmp/help.log" 2>&1
 grep -q '  -mode string' "$tmp/help.log"
-"${run[@]}" --mount "type=bind,src=$PWD/examples/bindings.json,dst=/bindings.json,readonly" \
-  -e HARBOR_WORKLOAD_IDENTITY_CONFIG=/bindings.json "$image" -help > "$tmp/config.log" 2>&1
-grep -q '  -mode string' "$tmp/config.log"
-if "${run[@]}" -e HARBOR_WORKLOAD_IDENTITY_CONFIG=/nonexistent "$image" -help > "$tmp/invalid.log" 2>&1; then
-  echo 'Core accepted a missing workload identity configuration' >&2
-  exit 1
-fi
-grep -q 'invalid workload identity configuration' "$tmp/invalid.log"
+for suite in features/*/smoke.sh; do
+  [[ -f $suite ]] || continue
+  bash "$suite" "$image" "$tmp"
+done
