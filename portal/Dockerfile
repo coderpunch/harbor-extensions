@@ -37,8 +37,8 @@ NGINX
 # Preserve Alpine's package inventory. Use the official Portal only for its
 # static files, including Swagger UI. The Helm chart mounts its own nginx.conf.
 FROM nginx:stable-alpine-slim@sha256:2192246648c6f5e77d39051cc572201eca0eb006a4bad0347eeab4768415b682
-# Require the patched BusyBox family from the base image's signed repositories.
-RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35'
+# Require the patched BusyBox family and zlib from the base image's signed repositories.
+RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' 'zlib>=1.4-r0'
 COPY --from=portal /usr/share/nginx/html/ /usr/share/nginx/html/
 COPY --from=assets /build/index.html /usr/share/nginx/html/index.html
 COPY --from=assets /build/nginx.conf /etc/nginx/nginx.conf

@@ -56,6 +56,44 @@ export function parsePolicy(raw) {
     return cfg;
 }
 
-export function adminEnabled(flags, user) {
-    return flags?.workloadIdentity === true && user?.sysadmin_flag === true;
+export function adminEnabled(flags, user, feature) {
+    return (feature === 'workloadIdentity' || feature === 'administration') &&
+        flags?.[feature] === true && user?.sysadmin_flag === true;
+}
+
+// A public server response can override local preferences only where the
+// operator mounted the administration flag. It cannot grant admin access.
+export function portalFlags(local, overrides) {
+    const flags = {...local};
+    if (local.administration === true) {
+        for (const key of ['branding', 'bookmarks', 'workloadIdentity']) {
+            if (typeof overrides?.[key] === 'boolean') flags[key] = overrides[key];
+        }
+    }
+    return flags;
+}
+
+export function projectLinks(entries) {
+    const valid = name => name.length <= 255 && /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(name);
+    const projects = new Map();
+    for (const [source, targets] of entries) {
+        const name = source.trim();
+        const ranked = targets.map(target => target.trim());
+        if (!valid(name) || !ranked.every(valid)) throw Error('Enter valid lowercase project names.');
+        if (projects.has(name)) throw Error('Use each source project once.');
+        if (!ranked.length || ranked.length > 16) throw Error('Choose 1 to 16 destinations for each source.');
+        if (ranked.includes(name) || new Set(ranked).size !== ranked.length) {
+            throw Error('Each destination must be unique and different from its source.');
+        }
+        projects.set(name, ranked);
+    }
+    return {projects:Object.fromEntries(projects)};
+}
+
+export function cronExpression(text) {
+    const fields = text.trim().split(/\s+/);
+    if (fields.length !== 6 || fields[0] !== '0') {
+        throw Error('Enter six cron fields with seconds set to 0. Example for daily at 02:30 UTC is 0 30 2 * * *.');
+    }
+    return fields.join(' ');
 }

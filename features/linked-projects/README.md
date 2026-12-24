@@ -1,64 +1,93 @@
 # Linked projects
 
-Give authenticated clients one pull path across several local Harbor projects.
-For example, a pull of `delivery/team/app:release` first checks that repository,
-then `approved/team/app:release`, then `shared/team/app:release`. A push or delete
-through `delivery` always targets `delivery`.
+Pull images from multiple Harbor projects using a single path. A push,
+delete or upload probe with push scope still targets the requested project.
+
+For example, an authenticated pull of `delivery/team/app:release` with
+the following configuration searches `delivery`, `approved`, `cache`, then
+`shared`. Each lookup keeps the repository suffix `team/app`. The first
+matching artifact wins.
+
+```json
+{
+  "projects": {
+    "delivery": ["approved", "shared"],
+    "approved": ["cache"]
+  }
+}
+```
 
 ## Configure Core
 
-1. Create the source and destination projects in Harbor. Grant the caller
-   repository pull permission on the source and each allowed destination.
-2. Copy [the example](examples/links.json) and replace the project names.
-   Each source maps to a ranked array of 1–16 distinct, direct destinations.
-   List every destination explicitly. A destination's own links are ignored.
-3. Mount the file read-only on every Core replica and set
-   `HARBOR_LINKED_PROJECTS_CONFIG` to its absolute path. Restart all replicas
-   with the same configuration. A missing or malformed file stops startup.
-4. Sign in and request a new pull token. Test the ranked lookup with a tag
-   that exists only in the second project.
+1. Create the projects and grant the caller repository pull permission
+   on every project along each allowed path. Only a final destination
+   may be a proxy cache.
+2. Use the graph above or [the direct link example](examples/links.json).
+   Each array contains 1–16 distinct targets in priority order. Core rejects
+   cycles, paths longer than four links, and more than 32 expanded links
+   from any starting project. A shared branch counts once per incoming
+   path toward that limit. The JSON size limit is 1 MiB.
+3. For startup configuration, mount the file read-only on every Core
+   replica and set `HARBOR_LINKED_PROJECTS_CONFIG` to its absolute path.
+   Restart all replicas with the same configuration. An unreadable or
+   invalid file stops startup. Without a file, the default graph is empty.
+4. Alternatively, an administrator can supply a live override with the same
+   JSON format. It replaces the startup graph for token issuance and reads.
+   Set `{"projects":{}}` to disable links. To restore the initial links, save the
+   original startup graph through the same panel. Restrict edits to trusted administrators since order
+   determines which digest a tag selects.
+5. Request a fresh bearer token and pull a tag that exists only downstream.
 
 ```sh
 docker login harbor.example.org
 docker pull harbor.example.org/delivery/team/app:release
 ```
 
-To disable the feature, remove the environment variable and restart Core.
-No database migration or content copy is involved.
-
 ## Permissions and lookup
 
-* The token service checks both projects' pull permissions and signs an
-  extra claim scoped to the requested repository and numeric project IDs.
-  A token for `delivery/team/app` does not grant direct access to
-  `approved/team/app`. Removing a link from the active configuration
-  disables it even for existing tokens. Changes to user permissions follow
-  Harbor's normal token expiry. A re-created project gets a different ID.
+* Search is depth-first in configured order. A denied project excludes
+  the entire branch. A project reachable via multiple authorized paths
+  uses the first path, including its policies. The search never retries
+  a denied artifact through another path.
+* The token service signs repository-specific grants containing the
+  numeric IDs of the source and each reachable project the caller can
+  pull. A token for `delivery/team/app` cannot directly pull
+  `approved/team/app`. Core walks the active graph again for each read.
+  Every project along the route must match a signed ID. Recreating a
+  project changes its ID. Removing a link affects existing tokens
+  immediately. User permission changes follow Harbor's normal token expiry.
 * Only authenticated registry bearer tokens requested with exclusively
   `pull` scopes qualify, up to 16 repositories per request. Anonymous
-  requests, direct Basic authentication, upload probes using push scopes
-  and tokens issued before activation retain Harbor's ordinary behavior.
-* Only hosted projects qualify. A missing project, a proxy-cache project or
-  a project lookup failure prevents issuing linked grants for that source.
-  All configured destinations must exist. Unauthorized destinations are
-  excluded from the search.
-* The registry resolves manifests, tags, blobs and referrers against the
-  same repository suffix. Tag lists merge readable projects, deduplicate
-  and paginate. Referrers come from the first repository holding the
-  subject. Manifest lookup pins the resolved digest and applies the source
-  and destination content trust and vulnerability rules. Denials and
-  unexpected backend errors stop lookup. Only missing content advances
-  to the next eligible project.
-* Pulls use the registry API. The catalog, Harbor Portal, management API
-  and replication jobs continue to reflect each project's own content.
-  Control link order through the mounted file. Restrict edits to trusted
-  administrators because priority affects which artifact a tag resolves to.
+  requests, direct Basic authentication and tokens without grants use
+  ordinary Harbor behavior.
+* A missing project or indeterminate lookup prevents grants for that
+  source. During linked reads, unexpected backend errors stop lookup.
+  Only a definitive content miss advances to the next eligible repository.
+* The registry resolves manifests, tags, blobs and referrers. Tag lists
+  merge readable projects, deduplicate and paginate. Referrers come from
+  the first repository holding the subject. Manifest GET and HEAD requests
+  pin the resolved digest and enforce Harbor content trust, vulnerability
+  prevention and Coderpunch scan rules at every project along the path.
+* The catalog, management API, Portal artifact views and replication jobs
+  continue to show each project's own content.
+
+## Proxy cache destinations
+
+Links read **already cached content only**. Warm a cache by pulling directly
+from its native Harbor project with an authorized account. Use the exact
+cached path, including `library/` where applicable. Linked reads apply the
+cache's repository filter to the suffix, including tag lists, blob HEAD
+requests and referrers. The link never contacts the upstream registry or
+uses its credentials. Cache misses can fall through to a lower priority
+project. The cache may contain an older digest until refreshed directly.
 
 ## Acceptance checks
 
 In an isolated installation, pull by tag and digest, verify layers and
-referrers, then publish a different digest at the same local tag and confirm
-it wins. Verify an account missing destination permissions cannot fetch
-linked content. Require signatures in the source and confirm an unsigned
-destination manifest is denied. Delete a test tag in the source and verify
-the original destination tag remains intact.
+referrers, then publish a different digest at the local tag and confirm
+it wins. Verify an account missing permission on the intermediate
+project cannot fetch the cache through that branch. Require signatures
+or a fresh scan in that intermediate project and verify that a noncompliant
+manifest is denied, even if a different project has the tag. Narrow the
+cache filter and verify the excluded repository disappears. Delete a test
+tag in the source and verify the destination tag remains intact.

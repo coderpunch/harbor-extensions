@@ -13,7 +13,7 @@ import (
 	strict "sigs.k8s.io/json"
 )
 
-// WorkloadIdentityAdmin inspects the mounted settings or validates a proposed
+// WorkloadIdentityAdmin inspects the effective policy or validates a proposed
 // GitOps file. It never stores requests or fetches URLs from request bodies.
 func WorkloadIdentityAdmin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -28,10 +28,16 @@ func WorkloadIdentityAdmin(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Harbor administrator access required")
 		return
 	}
-	v := workloadidentity.Active()
+	v := workloadidentity.ForContext(r.Context())
+	disabled := workloadidentity.ExchangeDisabled(r.Context())
 	switch r.Method {
 	case http.MethodGet:
-		_ = json.NewEncoder(w).Encode(map[string]any{"enabled": v != nil, "config": v.Configuration()})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"enabled":           v != nil && !disabled,
+			"mounted":           workloadidentity.Active() != nil,
+			"exchange_disabled": disabled,
+			"config":            v.Configuration(),
+		})
 		return
 	case http.MethodPost:
 		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -47,18 +53,31 @@ func WorkloadIdentityAdmin(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Username string          `json:"username"`
 		Config   json.RawMessage `json:"config"`
+		Override json.RawMessage `json:"override"`
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, (1<<20)+256))
 	if err != nil {
 		fail(http.StatusRequestEntityTooLarge, "request too large")
 		return
 	}
-	if problems, err := strict.UnmarshalStrict(data, &request); err != nil || len(problems) > 0 || (request.Username == "") == (request.Config == nil) {
-		fail(http.StatusBadRequest, "provide either config or a mounted username")
+	problems, err := strict.UnmarshalStrict(data, &request)
+	count := 0
+	for _, present := range []bool{request.Username != "", request.Config != nil, request.Override != nil} {
+		if present {
+			count++
+		}
+	}
+	if err != nil || len(problems) > 0 || count != 1 {
+		fail(http.StatusBadRequest, "provide exactly one of config, override or username")
 		return
 	}
 	result := map[string]any{"valid": true}
-	if request.Config != nil {
+	if request.Override != nil {
+		if _, err := workloadidentity.WithConfig(r.Context(), request.Override); err != nil {
+			fail(http.StatusBadRequest, err.Error())
+			return
+		}
+	} else if request.Config != nil {
 		if err := workloadidentity.Validate(request.Config); err != nil {
 			fail(http.StatusBadRequest, err.Error())
 			return

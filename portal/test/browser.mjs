@@ -18,6 +18,68 @@ let admin = true;
 let loggedIn = true;
 const calls = [];
 const errors = [];
+const changes = [];
+const preferences = {workloadIdentity:true, bookmarks:true, branding:true};
+const config = {secretless_prefix:'federated-', bindings:[
+    {username:'wi-demo', robot_name:'robot$demo+reader', robot_id:13},
+]};
+const features = {
+    revision:'r1', writable:true,
+    links:{projects:{demo:['approved','base']}},
+    features:[
+        {key:'exchange', title:'Workload exchange', enabled:true, configured:true, managed:true},
+        {key:'links', title:'Linked projects', enabled:true, configured:true, managed:true},
+        {key:'bookmarks', title:'Bookmarks', enabled:true, configured:true, managed:true},
+        {key:'packages', title:'Package gateway', enabled:false, configured:false, managed:true},
+        {key:'audit', title:'Audit export', enabled:true, configured:true, managed:false},
+    ],
+    profiles:[
+        {name:'archive', kind:'sftp'}, {name:'models', kind:'model-sync'},
+        {name:'obsolete', kind:'retired', status:'Stopped', job_id:'done'},
+    ],
+};
+const management = '/api/cp/v1/features';
+const publiclyVisible = '/api/cp/v1/portal';
+
+function change(body, send) {
+    if (!features.writable) return send({error:'Read only'}, 403);
+    if (features.revision !== body.revision) return send({error:'Changed settings'}, 409);
+    const profile = features.profiles.find(item => item.name === body.profile);
+    switch (body.action) {
+        case 'bindings':
+            config.bindings = body.bindings.bindings;
+            break;
+        case 'toggle':
+            features.features.find(item => item.key === body.key).enabled = body.enabled;
+            preferences[body.key] = body.enabled;
+            break;
+        case 'links':
+            features.links = body.links;
+            break;
+        case 'run':
+            profile.job_id = 'manual-1';
+            profile.status = 'Running';
+            break;
+        case 'cancel':
+            profile.status = 'Stopped';
+            break;
+        case 'schedule':
+            profile.schedule = body.schedule;
+            profile.schedule_status = 'Scheduled';
+            profile.schedule_id = 'periodic-1';
+            break;
+        case 'stop':
+            profile.schedule = '';
+            profile.schedule_id = '';
+            profile.schedule_status = '';
+            break;
+        default:
+            return send({error:'Unexpected action'}, 400);
+    }
+    changes.push(body);
+    features.revision = 'r' + (changes.length + 1);
+    return send(features);
+}
 
 async function intercept(route) {
     const req = route.request();
@@ -44,16 +106,22 @@ async function intercept(route) {
             if (url.searchParams.get('q') !== 'Level=project,ProjectID=1') return send({}, 400);
             return send([{id:22, level:'project', name:'robot$demo+builder', expires_at:-1}]);
         }
+        if (p === publiclyVisible) return send(preferences);
+        if (p === management) {
+            if (!admin) return send({}, 403);
+            if (req.method() === 'GET') return send(features);
+            if (req.method() !== 'POST' || req.headers().origin !== host) return send({}, 403);
+            return change(req.postDataJSON(), send);
+        }
         if (p === '/api/cp/v1/identity') {
             if (!admin) return send({}, 403);
             if (req.method() === 'POST') {
                 if (req.headers().origin !== host) return send({}, 403);
                 const body = req.postDataJSON();
+                if (body.override?.bindings[0]?.issuer === 'untrusted') return send({error:'Issuer is outside trusted configuration'}, 400);
                 return body.username ? send({valid:true, usable_keys:2}) : send({valid:true});
             }
-            return send({enabled:true, config:{secretless_prefix:'federated-', bindings:[
-                {username:'wi-demo', robot_name:'robot$demo+reader', robot_id:13},
-            ]}});
+            return send({enabled:true, mounted:true, config});
         }
         if (p.endsWith('/statistics')) return send({});
         if (p.endsWith('/artifacts/stable')) return send({digest:'sha256:' + 'a'.repeat(64)});
@@ -76,7 +144,11 @@ try {
     await page.route('**/*', intercept);
     page.on('pageerror', err => errors.push(err.message));
     page.setDefaultTimeout(10000);
-    const dlg = page.locator('.cp-dialog');
+    const dlg = page.getByRole('dialog', {name:'Registry tools', exact:true});
+    const confirm = async () => {
+        await button('Confirm').click();
+        await dlg.getByText('Request accepted.', {exact:false}).waitFor();
+    };
     const button = name => dlg.getByRole('button',{name, exact:true});
     const trigger = page.locator('.cp-trigger');
     const visit = async (path = '/harbor/projects') => {
@@ -107,7 +179,87 @@ try {
     const saved = await download;
     assert.equal(saved.suggestedFilename(), 'bindings.json');
     assert.deepEqual(JSON.parse(fs.readFileSync(await saved.path(), 'utf8')), draft);
+    const editor = dlg.locator('textarea');
+    await dlg.getByLabel('Pause in draft').check();
+    assert.equal(JSON.parse(await editor.inputValue()).bindings[0].disabled, true);
+    await dlg.getByLabel('Pause in draft').uncheck();
+    const account = structuredClone(config);
+    account.bindings[0].issuer = 'untrusted';
+    await editor.fill(JSON.stringify(account));
+    await button('Save live bindings').click();
+    await dlg.getByText('Issuer is outside trusted configuration').waitFor();
+    delete account.bindings[0].issuer;
+    account.bindings[0].username = 'wi-edited';
+    await editor.fill(JSON.stringify(account));
+    features.revision = 'changed';
+    await button('Save live bindings').click();
+    await button('Confirm').click();
+    await dlg.getByText('The draft was discarded', {exact:false}).waitFor();
+    assert.deepEqual(JSON.parse(await editor.inputValue()), config);
+    assert.equal(changes.length, 0);
+    await editor.fill(JSON.stringify(account));
+    await button('Save live bindings').click();
+    await button('Confirm').click();
+    await dlg.getByText('Live bindings saved', {exact:false}).waitFor();
+    assert.deepEqual(changes[0], {revision:'changed', action:'bindings', bindings:account});
+    await button('Features').click();
+    const bookmarks = dlg.getByRole('switch', {name:'Bookmarks'});
+    await bookmarks.waitFor();
+    assert.equal(await dlg.getByRole('switch').count(), 3);
+    await bookmarks.click();
+    await button('Back').click();
+    assert.equal(changes.length, 1);
+    await bookmarks.click();
+    await confirm();
+    assert.equal(await bookmarks.getAttribute('aria-checked'), 'false');
+    assert.equal(preferences.bookmarks, false);
+    await button('Project links').click();
+    await page.setViewportSize({width:375,height:812});
+    assert.equal(await dlg.evaluate(node => node.querySelector('section').scrollWidth <= node.querySelector('section').clientWidth), true);
+    await button('Move Destination 2 up').click();
+    await button('Add destination').click();
+    const third = dlg.getByLabel('Destination 3', {exact:true});
+    await third.fill('approved');
+    await button('Save links').click();
+    await dlg.getByText('Each destination must be unique', {exact:false}).waitFor();
+    await third.fill('shared');
+    await button('Save links').click();
+    await confirm();
+    assert.deepEqual(features.links.projects, {demo:['base', 'approved', 'shared']});
+    await page.setViewportSize({width:1280,height:820});
+    await button('Transfers').click();
+    const transfer = name => dlg.locator('.cp-card').filter({has:page.getByText(name, {exact:true})});
+    assert.equal(await transfer('obsolete').getByText('Run now').count(), 0);
+    await transfer('archive').getByText('Run now').click();
+    await confirm();
+    await dlg.getByText('Last manual job · Running · manual-1').waitFor();
+    await button('Cancel job').click();
+    await confirm();
+    assert.equal(features.profiles[0].status, 'Stopped');
+    const schedule = transfer('models').getByLabel('Recurring schedule in UTC');
+    await schedule.fill('0 30 2 * * *');
+    await transfer('models').getByText('Save schedule').click();
+    await confirm();
+    assert.equal(features.profiles[1].schedule, '0 30 2 * * *');
+    assert.equal(await transfer('models').getByText('Save schedule').count(), 0);
+    await button('Stop schedule').click();
+    await confirm();
+    assert.equal(features.profiles[1].schedule, '');
     await button('Close').click();
+    features.writable = false;
+    await visit();
+    await trigger.click();
+    await button('Features').click();
+    await dlg.getByText('Read only.', {exact:false}).waitFor();
+    assert.equal(await button('Bookmarks').count(), 0);
+    assert.equal(await dlg.getByRole('switch').count(), 0);
+    assert.equal(await button('Save live bindings').count(), 0);
+    await button('Transfers').click();
+    assert.equal(await button('Run now').count(), 0);
+    await button('Close').click();
+    features.writable = true;
+    preferences.bookmarks = true;
+    await visit();
     await trigger.click();
     await button('Readers · name=~demo').waitFor();
     await button('Remove').click();
@@ -120,6 +272,8 @@ try {
     await dlg.getByLabel('Name', {exact:true}).waitFor();
     assert.equal(await button('Workload identity').count(), 0);
     assert.equal(calls.includes('/api/cp/v1/identity'), false);
+    assert.equal(await button('Features').count(), 0);
+    assert.equal(calls.includes(management), false);
     await button('Close').click();
     await page.evaluate(() => history.pushState({}, '', '/harbor/projects/1/repositories/toolbox/artifacts-tab'));
     await trigger.click();
@@ -130,8 +284,10 @@ try {
     await page.waitForURL('**/artifacts/sha256:*');
 
     enabled = false;
+    calls.length = 0;
     await visit();
     assert.equal(await trigger.count(), 0);
+    assert.equal(calls.includes(publiclyVisible), false);
     enabled = true;
     loggedIn = false;
     await visit('/account/sign-in');

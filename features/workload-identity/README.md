@@ -63,13 +63,54 @@ JSON. Harbor's normal session and cross-origin checks apply.
 
 | Request | Behavior |
 | --- | --- |
-| GET | Returns `enabled` and the mounted `config` for export, including public CA certificates and claim constraints. |
+| GET | Exports the effective `config`, `enabled`, `mounted` and `exchange_disabled`. The config includes public CA certificates and claim constraints. |
 | POST `{"config":{"secretless_prefix":"federated-","bindings":[]}}` | Parses a proposed document and checks its trust settings offline. A valid document returns `{"valid":true}`. |
-| POST `{"username":"wi-k8s-reader"}` | Tests the configured HTTPS key endpoint and returns the number of usable signing keys. Only mounted names can select a remote endpoint. |
+| POST `{"username":"wi-k8s-reader"}` | Tests the configured HTTPS key endpoint and returns the number of usable signing keys. Only an active policy entry can select a mounted endpoint. |
+| POST `{"override":<document>}` | Checks the proposed replacement against the mounted trust policy and all existing robot locks, without saving it. |
 
-The API never saves settings. Validation does not look up robots or issue
-credentials. A successful key probe confirms connectivity and key compatibility.
+Validation does not look up robots or issue credentials. A successful key
+probe confirms connectivity and key compatibility.
 A real sign-in is needed to check issuer claims and project permissions.
+
+### Change bindings without a rollout
+
+Set `HARBOR_FEATURE_MANAGEMENT=true` on every Core replica to let Harbor
+system administrators save a replacement policy to PostgreSQL. Keep the
+mount identical across replicas. The mounted policy supplies defaults and
+defines every trusted issuer. An initial file with an empty bindings list
+requires a rollout to add the first trusted issuer.
+
+1. Read `GET /api/cp/v1/features` and record its `revision` string. Confirm
+   `writable` is true. Export the current policy with `GET /api/cp/v1/identity`.
+2. Edit the complete document. Each binding must use the exact issuer,
+   JWKS URL, CA bundle, signing algorithm and audience from a single mounted
+   binding. The default algorithm is RS256. Keep `secretless_prefix`
+   unchanged. Administrators can change usernames, subjects, claim
+   restrictions and robot assignments, so review each access grant.
+3. Retain every `federated_only` ID and full name together, including pairs
+   added in previous saves. Set `"disabled": true` on a binding to stop
+   exchanges through it while preserving the password block. Other bindings
+   for the robot still work. Use the **Federated robot sign-in** switch to
+   pause all exchanges. This keeps password blocks, secret refresh
+   restrictions and password-free robot creation in force.
+4. Validate the replacement with the `override` request above. In the Portal,
+   choose **Save live bindings**, or POST to `/api/cp/v1/features` with
+   `{"action":"bindings","revision":"<revision>","bindings":<document>}`.
+   Replace `<document>` with the full JSON object in both requests. On HTTP
+   409, reload the current revision and document before reapplying edits.
+   Check the effective policy and test the changed credentials.
+
+New requests see the saved policy. In-flight requests keep their snapshot,
+and existing registry tokens remain valid until expiry. Core reuses the
+mounted key caches and refresh limits across changes. The database policy
+replaces the entire bindings list and must remain compatible with the
+mounted policy on restart. A conflict prevents startup.
+
+Protect the database and backups like the mounted file. Before switching
+off feature management, export the effective policy, preserve pauses and
+password blocks in the mounted file, and review the change on every replica.
+Losing runtime settings can restore older permissions and previously
+blocked passwords.
 
 ## Issue a credential
 

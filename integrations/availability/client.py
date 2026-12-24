@@ -24,9 +24,12 @@ class Harbor:
         self.host = host
         self.auth = base64.b64encode(user.encode() + b":" + password).decode()
 
+    def connect(self):
+        return http.client.HTTPSConnection(self.host, context=ssl.create_default_context(), timeout=20)
+
     def __call__(self, path, method="GET", body=None):
         # No redirects, proxy configuration, cookies or credential-bearing URLs.
-        conn = http.client.HTTPSConnection(self.host, context=ssl.create_default_context(), timeout=20)
+        conn = self.connect()
         try:
             headers = {"Authorization": "Basic " + self.auth, "Accept": "application/json"}
             if body is not None:

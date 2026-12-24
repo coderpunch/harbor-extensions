@@ -1,0 +1,50 @@
+{
+  "profiles": [
+    {
+      "name": "archive-release",
+      "kind": "sftp",
+      "config": {
+        "direction": "export",
+        "repository": "harbor.example.org/platform/api",
+        "tag": "release",
+        "robot_file": "/run/secrets/archive.json",
+        "sftp_address": "backup.example.org:22",
+        "sftp_user": "archive",
+        "sftp_key_file": "/run/secrets/archive-key",
+        "sftp_host_key": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "directory": "/archives/api"
+      }
+    },
+    {
+      "name": "restore-release",
+      "kind": "sftp",
+      "config": {
+        "direction": "import",
+        "repository": "harbor.example.org/recovery/api",
+        "tag": "release",
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "robot_file": "/run/secrets/restore.json",
+        "sftp_address": "backup.example.org:22",
+        "sftp_user": "restore",
+        "sftp_key_file": "/run/secrets/restore-key",
+        "sftp_host_key": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "directory": "/archives/api"
+      }
+    },
+    {
+      "name": "sync-model",
+      "kind": "model-sync",
+      "config": {
+        "model": "org/demo",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "destination": "harbor.example.org/models/demo",
+        "allow_licenses": ["mit"],
+        "include": ["*.safetensors", "*.json", "README.md"],
+        "exclude": ["*/*"],
+        "max_bytes": 1073741824,
+        "robot_file": "/run/secrets/model.json",
+        "hf_token_file": "/run/secrets/hf-token"
+      }
+    }
+  ]
+}

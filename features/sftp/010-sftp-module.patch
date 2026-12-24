@@ -1,0 +1,49 @@
+diff --git a/src/go.mod b/src/go.mod
+--- a/src/go.mod
++++ b/src/go.mod
+@@ -45,6 +45,7 @@
+ 	github.com/opencontainers/go-digest v1.0.0
+ 	github.com/opencontainers/image-spec v1.1.1
+ 	github.com/pkg/errors v0.9.1 // indirect
++	github.com/pkg/sftp v1.13.13
+ 	github.com/prometheus/client_golang v1.23.2
+ 	github.com/prometheus/client_model v0.6.2
+ 	github.com/redis/go-redis/v9 v9.17.2
+@@ -63,7 +64,7 @@
+ 	go.opentelemetry.io/otel/trace v1.47.0
+ 	go.pinniped.dev v0.37.0
+ 	go.uber.org/ratelimit v0.3.1
+-	golang.org/x/crypto v0.60.0 // indirect
++	golang.org/x/crypto v0.60.0
+ 	golang.org/x/net v0.64.0 // indirect
+ 	golang.org/x/oauth2 v0.36.0
+ 	golang.org/x/sync v0.25.0
+@@ -158,6 +159,7 @@
+ 	github.com/josharian/intern v1.0.0 // indirect
+ 	github.com/json-iterator/go v1.1.12 // indirect
+ 	github.com/klauspost/compress v1.20.2 // indirect
++	github.com/kr/fs v0.1.0 // indirect
+ 	github.com/lib/pq v1.12.3 // indirect
+ 	github.com/mailru/easyjson v0.9.2 // indirect
+ 	github.com/mattn/go-runewidth v0.0.28 // indirect
+diff --git a/src/go.sum b/src/go.sum
+--- a/src/go.sum
++++ b/src/go.sum
+@@ -555,6 +555,8 @@
+ github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+ github.com/konsorten/go-windows-terminal-sequences v1.0.1/go.mod h1:T0+1ngSBFLxvqU3pZ+m/2kptfBszLMUkC4ZK/EgS/cQ=
+ github.com/konsorten/go-windows-terminal-sequences v1.0.3/go.mod h1:T0+1ngSBFLxvqU3pZ+m/2kptfBszLMUkC4ZK/EgS/cQ=
++github.com/kr/fs v0.1.0 h1:Jskdu9ieNAYnjxsi0LbQp1ulIKZV1LAFgK1tWhpZgl8=
++github.com/kr/fs v0.1.0/go.mod h1:FFnZGqtBN9Gxj7eW1uZ42v5BccTP0vu6NEaFoC2HwRg=
+ github.com/kr/logfmt v0.0.0-20140226030751-b84e30acd515/go.mod h1:+0opPa2QZZtGFBFZlji/RkVcI2GknAs/DXo4wKdlNEc=
+ github.com/kr/pretty v0.1.0/go.mod h1:dAy3ld7l9f0ibDNOQOHHMYYIIbhfbHSm3C4ZsoJORNo=
+ github.com/kr/pretty v0.2.0/go.mod h1:ipq/a2n7PKx3OHsz4KJII5eveXtPO4qwEXGdVfWzfnI=
+@@ -672,6 +674,8 @@
+ github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
+ github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
+ github.com/pkg/profile v1.2.1/go.mod h1:hJw3o1OdXxsrSjjVksARp5W95eeEaEfptyVZyv6JUPA=
++github.com/pkg/sftp v1.13.13 h1:lfbNTnT3zEilT8XxmwBBb5sdqJJBTunll5OVNCZPwrs=
++github.com/pkg/sftp v1.13.13/go.mod h1:uNkH9roSXglNJqM+glJJi+TQXQUm0fXFWqCFmT8hsN0=
+ github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+ github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 h1:Jamvg5psRIccs7FGNTlIRMkT8wgtp5eCXdBlqhYGL6U=
+ github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=

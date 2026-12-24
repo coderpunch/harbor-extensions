@@ -97,7 +97,7 @@ func (k *rotatingKeys) VerifySignature(ctx context.Context, token string) ([]byt
 }
 
 // Probe checks the very same TLS roots, key filters and egress restrictions
-// used for logins. Only a mounted binding name may select an endpoint.
+// used for logins. Only configured names can select a mounted endpoint.
 func (v *Verifier) Probe(ctx context.Context, user string) (int, error) {
 	if v == nil {
 		return 0, errors.New("workload identity is disabled")

@@ -1,36 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-import {adminEnabled, artifactLink, artifactURL, parsePolicy, readBookmarks, record, repository, viewPath} from './model.js';
+import {adminEnabled, artifactLink, artifactURL, parsePolicy, portalFlags, readBookmarks, record, repository, viewPath} from './model.js';
+import {action, el, input, review} from './ui.js';
 
+const features = '/api/cp/v1/features';
 const identity = '/api/cp/v1/identity';
 const currentUser = '/api/v2.0/users/current';
 const api = '/api/v2.0/projects';
 const page = () => location.pathname + location.search;
-
-function el(tag, text = '', cls = '') {
-    const node = document.createElement(tag);
-    node.className = cls;
-    node.textContent = text;
-    return node;
-}
-
-function action(label, callback, cls = '') {
-    const node = el('button', label, cls);
-    node.type = 'button';
-    node.addEventListener('click', callback);
-    return node;
-}
-
-function input(parent, title, placeholder, maxLength, type = 'input') {
-    const label = el('label', title);
-    const node = el(type);
-    node.placeholder = placeholder;
-    node.maxLength = maxLength;
-    node.autocomplete = 'off';
-    node.spellcheck = false;
-    label.append(node);
-    parent.append(label);
-    return node;
-}
 
 async function request(path, signal, body) {
     const headers = new Headers({ Accept: 'application/json' });
@@ -49,7 +25,9 @@ async function request(path, signal, body) {
     const data = await res.json().catch(() => null);
     if (!res.ok || !data) {
         const detail = typeof data?.error === 'string' ? data.error : data?.errors?.[0]?.message;
-        throw Error(detail?.slice(0, 180) || 'Harbor did not return data (HTTP ' + res.status + ').');
+        const err = Error(typeof detail === 'string' ? detail.slice(0, 180) : 'Harbor did not return data (HTTP ' + res.status + ').');
+        err.status = res.status;
+        throw err;
     }
     return data;
 }
@@ -124,26 +102,59 @@ function bookmarkView(box, user, get, run) {
     render();
 }
 
-async function identityView(box, get, run) {
+async function identityView(box, get, run, administration) {
+    // Fetch the revision first so any intervening edit causes a conflict,
+    // even if it occurred while Core was reading the current bindings.
+    const state = administration ? await get(features).catch(() => null) : null;
     const data = await get(identity);
+    const live = state?.writable === true && typeof state.revision === 'string' && state.revision &&
+        data.mounted === true && state.features?.some(item => item.key === 'exchange' && item.configured === true);
     const cfg = data.config;
     const list = el('ul');
     box.append(el('h3', 'Federated accounts'), el('p', data.enabled ? 'Federation enabled' : 'Federation disabled'), list);
-    for (const binding of cfg.bindings || []) {
-        const row = el('li');
-        row.append(el('span', binding.username + ' → ' + binding.robot_name), action('Test keys', () => run(async () => {
-            const result = await get(identity, { username: binding.username });
-            if (!result.valid) throw Error('No usable issuer keys.');
-            return 'Verified ' + result.usable_keys + ' issuer keys for ' + binding.username;
-        })));
-        list.append(row);
-    }
-    box.append(el('h3', 'GitOps configuration'),
-        el('p', 'Validate and download the draft, then apply it through GitOps and restart Core. Editing here leaves live access unchanged.'));
+    box.append(el('h3', live ? 'Account bindings' : 'GitOps configuration'),
+        el('p', live ? 'Save live changes only for trusted issuers and audiences. Deploy new trust settings through GitOps.' :
+            'Validate and download the draft, then apply it through GitOps and restart Core. Editing here leaves live access unchanged.'));
     const editor = input(box, 'Bindings JSON · public CA certificates only', '', 1048576, 'textarea');
     editor.rows = 13;
     const format = value => JSON.stringify(value, null, 2);
     editor.value = format(cfg);
+    const byAccount = binding => binding.username + '/' + binding.robot_id;
+    const toggles = new Map();
+    for (const binding of cfg.bindings || []) {
+        const row = el('li'), controls = el('div', '', 'cp-buttons');
+        const label = el('label', 'Pause in draft', 'cp-check');
+        const pause = el('input');
+        pause.type = 'checkbox';
+        pause.checked = binding.disabled === true;
+        const key = byAccount(binding);
+        toggles.set(key, pause);
+        pause.addEventListener('change', () => run(() => {
+            const draft = parsePolicy(editor.value);
+            const item = draft.bindings.find(b => byAccount(b) === key);
+            if (!item) throw Error('Review the updated account in the editor.');
+            item.disabled = pause.checked;
+            editor.value = format(draft);
+            return 'Draft updated. Save or deploy the bindings for this change to take effect.';
+        }));
+        label.prepend(pause);
+        controls.append(label, action('Test keys', () => run(async () => {
+            const result = await get(identity, {username:binding.username});
+            if (!result.valid) throw Error('No usable issuer keys.');
+            return 'Verified ' + result.usable_keys + ' issuer keys for ' + binding.username;
+        })));
+        row.append(el('span', binding.username + ' / ' + binding.robot_name + (binding.disabled ? ' · Paused' : '')), controls);
+        list.append(row);
+    }
+    editor.addEventListener('input', () => {
+        let draft;
+        try { draft = new Map(parsePolicy(editor.value).bindings.map(item => [byAccount(item), item])); }
+        catch { draft = new Map(); }
+        for (const [key, pause] of toggles) {
+            pause.disabled = !draft.has(key);
+            pause.checked = draft.get(key)?.disabled === true;
+        }
+    });
     const project = input(box, 'Project ID for robot lookup', 'e.g. 27', 18);
     project.value = /^\/harbor\/projects\/(\d+)/.exec(location.pathname)?.[1] || '';
     const toolbar = el('div', '', 'cp-buttons');
@@ -163,6 +174,31 @@ async function identityView(box, get, run) {
         anchor.click();
         setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
         return 'Downloaded bindings.json for review. Roll it out through GitOps.';
+    }
+
+    async function reloadBindings(message) {
+        box.replaceChildren();
+        await identityView(box, get, run, administration);
+        return message;
+    }
+
+    async function saveBindings() {
+        const source = editor.value;
+        const bindings = parsePolicy(source);
+        const result = await get(identity, {override:bindings});
+        if (!result.valid || source !== editor.value) throw Error('Validate the current draft again.');
+        review(box, 'Replace live bindings?',
+            'These changes affect registry access. Review the robot IDs, subjects, claims and static login restrictions before continuing.',
+            () => run(async () => {
+                if (source !== editor.value) throw Error('Validate the current draft again.');
+                try {
+                    await get(features, {revision:state.revision, action:'bindings', bindings});
+                } catch (err) {
+                    if (err.status !== 409) throw err;
+                    return reloadBindings('Settings changed. The draft was discarded. Review current bindings and reapply your edits.');
+                }
+                return reloadBindings('Live bindings saved. Review the current accounts and test issuer keys.');
+            }));
     }
 
     function add(robot) {
@@ -197,7 +233,8 @@ async function identityView(box, get, run) {
 
     toolbar.append(action('Find robots', () => run(() => discover())),
         action('Validate', () => run(() => validate(false))),
-        action('Validate and download', () => run(() => validate(true)), 'cp-primary'));
+        action('Validate and download', () => run(() => validate(true)), live ? '' : 'cp-primary'));
+    if (live) toolbar.append(action('Save live bindings', () => run(saveBindings), 'cp-primary'));
 }
 
 function panel(flags, closePanel) {
@@ -240,45 +277,60 @@ function panel(flags, closePanel) {
     run(async () => {
         const user = await get(currentUser);
         if (!Number.isSafeInteger(user.user_id) || user.user_id <= 0) throw Error('Sign in to use registry tools.');
-        const bookmarks = flags.bookmarks === true;
-        const admin = adminEnabled(flags, user);
-        if (!bookmarks && !admin) return 'These tools are available to registry administrators.';
-        const saved = el('div'), accounts = el('div');
+        const views = [];
+        const add = (name, load) => views.push({name, load, content:el('div')});
+        if (flags.bookmarks === true) {
+            add('Bookmarks', box => {
+                try { bookmarkView(box, user, get, run); }
+                catch { box.append(el('p', 'Browser storage is unavailable. Bookmarks are disabled.')); }
+            });
+        }
+        if (adminEnabled(flags, user, 'workloadIdentity')) {
+            add('Workload identity', box => identityView(box, get, run, flags.administration === true));
+        }
+        if (adminEnabled(flags, user, 'administration')) {
+            add('Features', async box => {
+                const {administration} = await import('./administration.js');
+                await administration(box, get, run);
+            });
+        }
+        if (!views.length) return 'These tools are available to registry administrators.';
         const tabs = el('nav');
-        const show = (target) => {
-            status.textContent = '';
-            saved.hidden = target !== saved;
-            accounts.hidden = target !== accounts;
-            for (const [index, tab] of [...tabs.children].entries()) {
-                tab.setAttribute('aria-pressed', String(target === [saved, accounts][index]));
+        const show = async view => {
+            dialog.dataset.view = view.name;
+            for (const item of views) {
+                item.content.hidden = item !== view;
+                item.tab.setAttribute('aria-pressed', String(item === view));
+            }
+            body.scrollTop = 0;
+            if (!view.loaded) {
+                view.content.replaceChildren();
+                await view.load(view.content);
+                view.loaded = true;
             }
         };
-        if (bookmarks && admin) {
-            tabs.append(action('Bookmarks', () => show(saved)), action('Workload identity', () => show(accounts)));
-            body.append(tabs);
+        if (views.length > 1) body.append(tabs);
+        for (const view of views) {
+            view.tab = action(view.name, () => run(() => show(view)));
+            tabs.append(view.tab);
+            view.content.hidden = true;
+            body.append(view.content);
         }
-        body.append(saved, accounts);
-        show(bookmarks ? saved : accounts);
-        if (bookmarks) {
-            try { bookmarkView(saved, user, get, run); }
-            catch { saved.append(el('p', 'Browser storage is unavailable. Bookmarks are disabled.')); }
-        }
-        if (admin) {
-            try { await identityView(accounts, get, run); }
-            catch (err) { accounts.append(el('p', 'Workload identity unavailable. ' + err.message)); }
-        }
+        await show(views[0]);
     });
     return dialog;
 }
 
 async function init() {
-    const flags = await request('/cp/features.json');
+    const local = await request('/cp/features.json');
+    const flags = portalFlags(local, local.administration === true
+        ? await request('/api/cp/v1/portal').catch(() => null) : null);
     if (flags.branding === true) {
         const settings = await request('/setting.json').catch(() => null);
         const title = settings?.product?.name;
         if (typeof title === 'string' && title.trim()) document.title = title;
     }
-    if (flags.bookmarks !== true && flags.workloadIdentity !== true) return;
+    if (flags.bookmarks !== true && flags.workloadIdentity !== true && flags.administration !== true) return;
     let modal, account, name;
     const trigger = action('Registry tools', () => {
         if (!modal) modal = panel(flags, () => { modal = null; });

@@ -101,14 +101,18 @@ func (repos repositories) serve(w http.ResponseWriter, r *http.Request, lookup p
 		http.Error(w, "unsupported npm endpoint", 404)
 		return
 	}
+	seeding := repo.Storage == "harbor" && strings.HasPrefix(path, "_seed/")
 	action := rbac.ActionPull
 	if r.Method != "GET" && r.Method != "HEAD" {
 		allow := "GET, HEAD"
-		publish := repo.canPublish(path)
-		if publish {
-			allow += ", " + publishMethod[format]
+		publish, method := repo.canPublish(path), publishMethod[format]
+		if seeding {
+			publish, method = repo.Seed, http.MethodPut
 		}
-		if !publish || r.Method != publishMethod[format] {
+		if publish {
+			allow += ", " + method
+		}
+		if !publish || r.Method != method {
 			h.Set("Allow", allow)
 			http.Error(w, "unsupported method", 405)
 			return
@@ -119,6 +123,14 @@ func (repos repositories) serve(w http.ResponseWriter, r *http.Request, lookup p
 	if err != nil || p == nil || p.Deleted || p.Name != name || p.ProjectID != repo.ID ||
 		!actor.Can(ctx, action, projectrbac.NewNamespace(repo.ID).Resource(rbac.ResourceRepository)) {
 		http.Error(w, "project access denied", 403)
+		return
+	}
+	if repo.Storage == "harbor" {
+		if seeding && (!repo.Seed || r.Method != http.MethodPut || !maySeed(actor, repo.ID)) {
+			http.Error(w, "seed access denied", 403)
+			return
+		}
+		repo.native(w, r, path, seeding, transport)
 		return
 	}
 	repo.forward(w, r, path, transport)

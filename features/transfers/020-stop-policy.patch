@@ -1,0 +1,15 @@
+diff --git a/src/jobservice/period/basic_scheduler.go b/src/jobservice/period/basic_scheduler.go
+index 0687b18..7255740 100644
+--- a/src/jobservice/period/basic_scheduler.go
++++ b/src/jobservice/period/basic_scheduler.go
+@@ -158,9 +158,7 @@ func (bs *basicScheduler) UnSchedule(policyID string) error {
+ 		}
+ 	}
+ 
+-	// REM from redis db
+-	// Accurately remove the item with the specified score
+-	removed, err := redis.Int64(conn.Do("ZREMRANGEBYSCORE", rds.KeyPeriodicPolicy(bs.namespace), numericID, numericID))
++	removed, err := removePolicy(conn, rds.KeyPeriodicPolicy(bs.namespace), numericID, policyID)
+ 	if err != nil {
+ 		return errors.Wrap(err, "unschedule periodic job error")
+ 	}

@@ -40,7 +40,7 @@ index 4ae9402..3005c21 100644
  	}, nil
  }
 diff --git a/src/server/middleware/security/security.go b/src/server/middleware/security/security.go
-index 6b16771..60a1cca 100644
+index 6b16771..b047b06 100644
 --- a/src/server/middleware/security/security.go
 +++ b/src/server/middleware/security/security.go
 @@ -18,6 +18,7 @@ import (
@@ -56,7 +56,7 @@ index 6b16771..60a1cca 100644
  		}
  		r = r.WithContext(lib.WithAuthMode(r.Context(), mode))
 +		// Coderpunch: handle reserved workload credentials before password handlers.
-+		if handleWorkload(w, r, next, workloads, robot_ctl.Ctl) {
++		if handleWorkload(w, r, next, currentWorkloads(r.Context()), robot_ctl.Ctl) {
 +			return
 +		}
  		for _, generator := range generators {

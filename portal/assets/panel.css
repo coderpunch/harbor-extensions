@@ -102,3 +102,58 @@
 .cp-dialog ul { font: inherit; }
 .cp-dialog { color-scheme: light; }
 .cp-dialog[data-theme="dark"] { color-scheme: dark; }
+
+.cp-dialog[data-view="Features"] { width: min(760px, 94vw); }
+.cp-dialog .cp-confirm { width: min(450px, 90vw); padding: 20px; }
+.cp-confirm h2 { margin-bottom: 10px; }
+.cp-confirm .cp-buttons { justify-content: end; }
+.cp-dialog button:disabled { opacity: .5; cursor: default; }
+.cp-admin { padding-top: 8px; overflow-wrap: anywhere; }
+.cp-admin .cp-row { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 12px 0; }
+.cp-admin .cp-row > :first-child { min-width: 0; }
+.cp-admin .cp-row > button { flex-shrink: 0; }
+.cp-admin .cp-row + .cp-row { border-top: 1px solid var(--line); }
+.cp-admin .cp-row p { margin: 2px 0 0; }
+.cp-admin strong { font-weight: 650; }
+.cp-admin .cp-sections { padding: 4px; background: var(--soft); border-radius: 8px; gap: 2px; }
+.cp-admin .cp-sections button { padding: 5px 10px; border-color: transparent; background: transparent; }
+.cp-admin .cp-sections button[aria-pressed=true] { background: var(--pane); color: var(--accent); border-color: var(--line); }
+.cp-admin .cp-card { margin: 12px 0; }
+.cp-admin .cp-card .cp-row { padding-top: 0; }
+.cp-admin .cp-card label { flex-grow: 1; margin-bottom: 0; }
+.cp-admin .cp-card > label { margin: 16px 0 4px; }
+.cp-admin .cp-card .cp-buttons input { width: 0; flex-grow: 1; margin: 0; }
+.cp-admin .cp-card .cp-buttons span { width: 18px; text-align: end; color: var(--muted); }
+.cp-admin .cp-card .cp-buttons { margin: 8px 0; }
+.cp-admin .cp-notice { background: var(--soft); border-inline-start: 3px solid var(--accent); padding: 10px; }
+.cp-admin .cp-pill { display: inline-block; color: var(--muted); border: 1px solid var(--line); border-radius: 30px; padding: 2px 10px; font-size: 13px; font-weight: 550; }
+.cp-admin .cp-switch { display: flex; align-items: center; gap: 6px; font-size: 13px; border-radius: 25px; padding: 4px 9px 4px 4px; }
+.cp-admin .cp-switch::before { content: ''; background: currentColor; border-radius: 50%; height: 16px; width: 16px; }
+.cp-admin .cp-switch[aria-checked=true], .cp-admin .cp-on { background: var(--accent); color: var(--button-text); border-color: var(--accent); }
+.cp-admin .cp-switch[aria-checked=true] { flex-direction: row-reverse; padding: 4px 4px 4px 9px; }
+@media (max-width: 550px) {
+  .cp-dialog section { padding: 0 12px 14px; }
+  .cp-dialog nav { margin: 0 -12px 10px; padding: 0 12px; gap: 8px; }
+  .cp-dialog nav button { font-size: 13px; padding-inline: 0; }
+  .cp-admin .cp-row { gap: 8px; }
+  .cp-admin > .cp-row { flex-wrap: wrap; }
+  .cp-admin .cp-card { padding: 10px; }
+  .cp-admin .cp-card button { padding-inline: 8px; }
+  .cp-admin .cp-sections button { font-size: 13px; padding-inline: 6px; }
+  .cp-admin .cp-card .cp-buttons { gap: 4px; }
+}
+
+.cp-admin .cp-up, .cp-admin .cp-down { display: grid; place-items: center; height: 37px; width: 32px; }
+.cp-admin .cp-up::before, .cp-admin .cp-down::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: 2px solid currentColor;
+  border-right: 0;
+  border-bottom: 0;
+  transform: translateY(2px) rotate(45deg);
+}
+.cp-admin .cp-down::before { transform: translateY(-2px) rotate(225deg); }
+
+.cp-dialog .cp-check { display: flex; align-items: center; gap: 6px; margin: 0; }
+.cp-dialog .cp-check input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }

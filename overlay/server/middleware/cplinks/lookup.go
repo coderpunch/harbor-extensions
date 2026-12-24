@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	beego "github.com/beego/beego/v2/server/web/context"
@@ -22,8 +23,10 @@ import (
 	"github.com/goharbor/harbor/src/controller/tag"
 	"github.com/goharbor/harbor/src/lib"
 	herrors "github.com/goharbor/harbor/src/lib/errors"
+	libhttp "github.com/goharbor/harbor/src/lib/http"
 	"github.com/goharbor/harbor/src/lib/q"
 	links "github.com/goharbor/harbor/src/pkg/cplinks"
+	"github.com/goharbor/harbor/src/pkg/cppolicy"
 	"github.com/goharbor/harbor/src/pkg/permission/types"
 	"github.com/goharbor/harbor/src/pkg/registry"
 	"github.com/goharbor/harbor/src/server/middleware/contenttrust"
@@ -36,9 +39,6 @@ var tagRef = regexp.MustCompile("^" + reference.TagRegexp.String() + "$")
 
 func Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		if !links.Enabled() {
-			return next
-		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				next.ServeHTTP(w, r)
@@ -57,6 +57,22 @@ func Middleware() func(http.Handler) http.Handler {
 				// Keep private repository names and lookup failures out of client errors.
 				http.Error(w, "linked project lookup unavailable", http.StatusServiceUnavailable)
 			}
+		})
+	}
+}
+
+// LocalOnly bypasses remote fetch middleware for linked hits. The linked
+// resolver checks the proxy project filter before any local content lookup.
+// Direct pulls continue to use Harbor's ordinary upstream behavior.
+func LocalOnly(remote func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		proxy := remote(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if links.Origin(r.Context()) != "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			proxy.ServeHTTP(w, r)
 		})
 	}
 }
@@ -90,7 +106,7 @@ func resolve(w http.ResponseWriter, r *http.Request, info lib.ArtifactInfo, repo
 	}
 
 	for i, repo := range repos {
-		d, err := lookup(ctx, kind, repo, info)
+		d, art, err := lookup(ctx, kind, repo, info)
 		if err != nil {
 			return err
 		}
@@ -107,7 +123,10 @@ func resolve(w http.ResponseWriter, r *http.Request, info lib.ArtifactInfo, repo
 		if !ok {
 			return errors.New("missing security context")
 		}
-		ctx = security.NewContext(links.WithOrigin(ctx, info.ProjectName), reader{sec})
+		if len(repo.Ancestors) == 0 || repo.Ancestors[0] != info.ProjectName {
+			return errors.New("missing linked project path")
+		}
+		ctx = security.NewContext(links.WithOrigin(ctx, repo.Ancestors...), reader{sec})
 		info.Repository = repo.Name
 		info.Digest = d
 		info.Tag = ""
@@ -120,19 +139,35 @@ func resolve(w http.ResponseWriter, r *http.Request, info lib.ArtifactInfo, repo
 		req.URL.Path = "/v2/" + repo.Name + "/" + kind + "/" + d
 		req.URL.RawPath = ""
 		req.RequestURI = req.URL.RequestURI()
-		// Native manifest checks below resolve project policy by ProjectName and
-		// artifact data by Repository/Reference. Run them first for the origin,
-		// then let the ordinary route enforce policy again for the destination.
-		forward := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			dest := info
-			dest.ProjectName = child
-			next.ServeHTTP(w, req.WithContext(lib.WithArtifactInfo(req.Context(), dest)))
-		})
-		if kind == "manifests" {
-			checkOrigin(forward).ServeHTTP(w, req.WithContext(lib.WithArtifactInfo(ctx, info)))
-		} else {
-			forward.ServeHTTP(w, req)
+		// Harbor enforces the destination's native policies in the ordinary
+		// route. Replay them for each ancestor against this same pinned artifact.
+		info.ProjectName = child
+		dest := req.WithContext(lib.WithArtifactInfo(ctx, info))
+		if kind != "manifests" {
+			next.ServeHTTP(w, dest)
+			return nil
 		}
+		var forward http.Handler = next
+		for index, name := range slices.Backward(repo.Ancestors) {
+			downstream := forward
+			forward = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				policyInfo := info
+				policyInfo.ProjectName = name
+				policyRequest := r.WithContext(lib.WithArtifactInfo(r.Context(), policyInfo))
+				// The registry handler checks both endpoints. Enforce additional
+				// scan rules at intermediate projects before proceeding.
+				if index > 0 && cppolicy.Restricted(name) {
+					if err := cppolicy.Check(policyRequest, repo.Name, name, art); err != nil {
+						libhttp.SendError(w, err)
+						return
+					}
+				}
+				checkOrigin(http.HandlerFunc(func(w http.ResponseWriter, checked *http.Request) {
+					downstream.ServeHTTP(w, checked.WithContext(lib.WithArtifactInfo(checked.Context(), info)))
+				})).ServeHTTP(w, policyRequest)
+			})
+		}
+		forward.ServeHTTP(w, dest)
 		return nil
 	}
 	next.ServeHTTP(w, r)
@@ -147,26 +182,37 @@ func (s reader) Can(ctx context.Context, action types.Action, resource types.Res
 }
 
 // An empty digest denotes a definitive miss.
-func lookup(ctx context.Context, kind string, repo links.Repository, info lib.ArtifactInfo) (string, error) {
+func lookup(ctx context.Context, kind string, repo links.Repository, info lib.ArtifactInfo) (string, *artifact.Artifact, error) {
 	if kind == "blobs" {
 		exists, err := registry.Cli.BlobExist(repo.Name, info.Digest)
 		if err != nil || !exists {
-			return "", err
+			return "", nil, err
 		}
-		return info.Digest, nil
+		// Distribution identifies a blob by path and digest alone. Confirm a
+		// linked hit still belongs to the same numeric project in Harbor.
+		if len(repo.Ancestors) > 0 {
+			record, err := repository.Ctl.GetByName(ctx, repo.Name)
+			if err != nil {
+				return "", nil, err
+			}
+			if record == nil || record.ProjectID != repo.ProjectID || record.Name != repo.Name {
+				return "", nil, errors.New("unexpected blob repository")
+			}
+		}
+		return info.Digest, nil, nil
 	}
 	art, err := artifact.Ctl.GetByReference(ctx, repo.Name, info.Reference, nil)
 	if herrors.IsNotFoundErr(err) {
-		return "", nil
+		return "", nil, nil
 	}
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if art == nil || art.RepositoryName != repo.Name || art.ProjectID != repo.ProjectID ||
 		digest.Digest(art.Digest).Validate() != nil || (info.Digest != "" && info.Digest != art.Digest) {
-		return "", errors.New("unexpected artifact")
+		return "", nil, errors.New("unexpected artifact")
 	}
-	return art.Digest, nil
+	return art.Digest, art, nil
 }
 
 func listTags(w http.ResponseWriter, r *http.Request, repos []links.Repository, next http.Handler) error {

@@ -3,11 +3,13 @@
 package workloadidentity_test
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -145,6 +147,78 @@ func checkExchange(t *testing.T, dir string) {
 	routes := web.NewControllerRegister()
 	routes.Add("/service/token", &token.Handler{})
 	handler := security.Middleware()(routes)
+	t.Run("runtime identity and pauses", func(t *testing.T) {
+		raw, err := os.ReadFile(dir + "/harbor")
+		require.NoError(t, err)
+		current := string(workloadidentity.Active().Configuration())
+		var cfg struct {
+			SecretlessPrefix string           `json:"secretless_prefix"`
+			Bindings         []map[string]any `json:"bindings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(current), &cfg))
+		cfg.Bindings[0]["username"] = "wi-renamed"
+		added := maps.Clone(cfg.Bindings[0])
+		added["username"], added["robot_id"], added["robot_name"] = "wi-backup", 13, "robot$demo+backup"
+		cfg.Bindings = append(cfg.Bindings, added)
+		encode := func() string {
+			data, err := json.Marshal(cfg)
+			require.NoError(t, err)
+			return string(data)
+		}
+		document := encode()
+		ctx, err := workloadidentity.WithConfig(t.Context(), []byte(document))
+		require.NoError(t, err)
+		expect := func(ctx context.Context, username string, code int) {
+			t.Helper()
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/service/token?service=harbor-registry&scope=repository:demo/app:pull", nil)
+			req.SetBasicAuth(username, string(raw))
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			require.Equal(t, code, rr.Code, username)
+			require.Empty(t, req.Header.Get("Authorization"))
+		}
+		expect(ctx, "wi-renamed", 200)
+		expect(ctx, "wi-reader", 401)
+		paused := workloadidentity.WithExchangeDisabled(ctx)
+		expect(paused, "wi-renamed", 401)
+		expect(paused, reader.Name, 401)
+		expect(paused, "robot$demo+backup", 401)
+		cfg.Bindings[0]["disabled"] = true
+		disabled := encode()
+		suspended, err := workloadidentity.WithConfig(ctx, []byte(disabled))
+		require.NoError(t, err)
+		expect(suspended, "wi-renamed", 401)
+		expect(suspended, reader.Name, 401)
+		expect(t.Context(), "wi-renamed", 401)
+
+		backup := *reader
+		backup.Name, backup.ID = "robot$demo+backup", 13
+		robots.On("Get", mock.Anything, backup.ID, &robot.Option{WithPermission: true}).Return(&backup, nil)
+		admin := ctxsecurity.NewContext(paused, local.NewSecurityContext(&cm.User{SysAdminFlag: true}))
+		req := httptest.NewRequestWithContext(admin, http.MethodPatch, "/api/v2.0/robots/13", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		v2handler.New().ServeHTTP(rr, req)
+		require.Equal(t, http.StatusForbidden, rr.Code)
+		require.Contains(t, rr.Body.String(), "static credentials are disabled")
+
+		policy := func(method, body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(admin, method, "/api/cp/v1/identity", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			security.WorkloadIdentityAdmin(rr, req)
+			return rr
+		}
+		view := policy("GET", "")
+		require.Equal(t, 200, view.Code)
+		require.JSONEq(t, `{"enabled":false,"mounted":true,"exchange_disabled":true,"config":`+document+`}`, view.Body.String())
+		require.Equal(t, 200, policy("POST", `{"override":`+disabled+`}`).Code)
+		require.Equal(t, 400, policy("POST", `{"override":`+current+`}`).Code)
+		untrusted := strings.Replace(document, "issuer.example", "new.example", 1)
+		require.Equal(t, 400, policy("POST", `{"override":`+untrusted+`}`).Code)
+		require.Equal(t, 200, policy("POST", `{"config":`+untrusted+`}`).Code)
+		require.Equal(t, view.Body.String(), policy("GET", "").Body.String())
+	})
 	t.Run("mapped static secret rejected", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/service/token?service=harbor-registry", nil)
 		req.SetBasicAuth(reader.Name, "any-static-secret")

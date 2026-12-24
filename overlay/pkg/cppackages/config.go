@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package cppackages authorizes a fixed set of external repositories using
-// Harbor's project ACLs. Package storage and caching belong to their managers.
+// Package cppackages serves Harbor OCI-backed and external package repositories
+// using the same Harbor project permission checks.
 package cppackages
 
 import (
+	"encoding/base64"
 	"errors"
 	"io"
 	"log"
@@ -18,12 +19,15 @@ import (
 )
 
 type repository struct {
-	Format   string `json:"format"`
-	Project  string `json:"project"`
-	ID       int64  `json:"project_id"`
-	URL      string `json:"url"`
-	Publish  bool   `json:"publish"`
-	AuthFile string `json:"authorization_file"`
+	Storage   string `json:"storage"`
+	Seed      bool   `json:"seed"`
+	robotName string
+	Format    string `json:"format"`
+	Project   string `json:"project"`
+	ID        int64  `json:"project_id"`
+	URL       string `json:"url"`
+	Publish   bool   `json:"publish"`
+	AuthFile  string `json:"authorization_file"`
 
 	base          *url.URL
 	authorization string
@@ -108,7 +112,38 @@ func load(path string) (repositories, error) {
 				return nil, errors.New("expected one Basic or Bearer authorization header value")
 			}
 		}
+		switch repo.Storage {
+		case "", "external":
+			if repo.Seed {
+				return nil, errors.New("seeding requires Harbor storage")
+			}
+		case "harbor":
+			if repo.Seed && repo.Format != "go" && repo.Format != "homebrew" && repo.Format != "nix" {
+				return nil, errors.New("seeding is available only for Go, Homebrew and Nix trees")
+			}
+			user, pass, ok := strings.Cut(basicValue(repo.authorization), ":")
+			if !ok || pass == "" || u.Path != "/" || !strings.Contains(user, repo.Project+"+") ||
+				!validPath(repo.Project) || len(repo.Project) > 200 {
+				return nil, errors.New("Harbor storage requires an HTTPS Core origin and a project robot Basic credential")
+			}
+			repo.robotName = user
+		default:
+			return nil, errors.New("unknown repository storage")
+		}
 		repos[key] = repo
 	}
 	return repos, nil
+}
+
+// Check the live configured robot prefix separately on each request.
+func basicValue(header string) string {
+	scheme, value, _ := strings.Cut(header, " ")
+	if !strings.EqualFold(scheme, "Basic") {
+		return ""
+	}
+	b, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil || strings.ContainsAny(string(b), "\r\n\x00") {
+		return ""
+	}
+	return string(b)
 }

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -108,6 +109,21 @@ func TestIsolatedTrustAndProbe(t *testing.T) {
 	require.NoError(t, err)
 	_, ok := v.Verify(t.Context(), "wi-good", raw)
 	require.True(t, ok)
+	// Changing a binding on an existing private issuer must retain its TLS
+	// roots, signature policy, and cache of verification keys.
+	replacement, err := json.Marshal(configuration{Bindings: []binding{makeBinding("wi-live", "/keys", ca, "ES256")}})
+	require.NoError(t, err)
+	updated, err := v.override(replacement)
+	require.NoError(t, err)
+	_, ok = updated.Verify(t.Context(), "wi-live", raw)
+	require.True(t, ok)
+	require.Equal(t, int32(2), requests.Load(), "a live edit must not refetch keys")
+	for _, root := range []string{"", other} {
+		untrusted, err := json.Marshal(configuration{Bindings: []binding{makeBinding("wi-live", "/redirect", root, "ES256")}})
+		require.NoError(t, err)
+		_, err = v.override(untrusted)
+		require.Error(t, err)
+	}
 	_, ok = v.Verify(t.Context(), "wi-wrong", raw)
 	require.False(t, ok)
 	_, ok = v.Verify(t.Context(), "wi-alg", raw)
@@ -117,4 +133,101 @@ func TestIsolatedTrustAndProbe(t *testing.T) {
 	_, err = v.Probe(t.Context(), "wi-redirect")
 	require.Error(t, err)
 	require.Equal(t, int32(4), requests.Load(), "redirect targets must not be fetched")
+}
+
+func TestRuntimePolicy(t *testing.T) {
+	original := active
+	t.Cleanup(func() { active = original })
+	active = nil
+	require.NoError(t, ValidateOverride(nil))
+	require.Error(t, ValidateOverride([]byte(testConfig)))
+
+	var mounted binding
+	require.NoError(t, json.Unmarshal([]byte(testBinding), &mounted))
+	mounted.FederatedOnly = true
+	other := mounted
+	other.Username, other.Issuer, other.JWKS = "wi-other", "https://second.example", "https://second.example/keys"
+	other.FederatedOnly = false
+	encode := func(bindings ...binding) []byte {
+		raw, err := json.Marshal(configuration{SecretlessPrefix: "ci-", Bindings: bindings})
+		require.NoError(t, err)
+		return raw
+	}
+	base := encode(mounted, other)
+	var err error
+	active, err = parse(strings.NewReader(string(base)), http.DefaultClient)
+	require.NoError(t, err)
+	require.NoError(t, ValidateOverride(base))
+	require.Error(t, ValidateOverride([]byte{}))
+	require.Error(t, ValidateOverride(make([]byte, limit+1)))
+	require.Error(t, ValidateOverride(encode(other)))
+	require.Error(t, ValidateOverride([]byte(strings.Replace(string(base), "ci-", "untrusted-", 1))))
+	for name, change := range map[string]func(*binding){
+		"issuer":       func(b *binding) { b.Issuer = other.Issuer },
+		"issuer URL":   func(b *binding) { b.JWKS = "https://unknown.example/keys" },
+		"mixed keys":   func(b *binding) { b.JWKS = other.JWKS },
+		"root":         func(b *binding) { b.CABundle = "/tmp/root" },
+		"audience":     func(b *binding) { b.Audience = "new audience" },
+		"algorithm":    func(b *binding) { b.SigningAlgorithm = "ES256" },
+		"removed lock": func(b *binding) { b.FederatedOnly = false },
+		"changed ID":   func(b *binding) { b.RobotID++ },
+		"changed name": func(b *binding) { b.RobotName += "-clone" },
+	} {
+		b := mounted
+		change(&b)
+		require.Error(t, ValidateOverride(encode(b, other)), name)
+	}
+
+	added := mounted
+	added.Username, added.Subject, added.SigningAlgorithm = "wi-backup", "job:backup", "RS256"
+	added.RobotID, added.RobotName = 18, "robot$proj+backup"
+	added.Claims = map[string]string{"project": "backup"}
+	proposed := encode(mounted, added)
+	require.NoError(t, ValidateTransition(nil, proposed))
+	require.Error(t, ValidateTransition(proposed, nil))
+	require.Error(t, ValidateTransition(proposed, base))
+	require.Error(t, ValidateTransition([]byte("invalid"), base))
+	ctx, err := WithConfig(t.Context(), proposed)
+	require.NoError(t, err)
+	snapshot := ForContext(ctx)
+	require.Same(t, active.bindings[mounted.Username].keys, snapshot.bindings[added.Username].keys)
+	require.Same(t, active.bindings[mounted.Username].verifier, snapshot.bindings[added.Username].verifier)
+	require.True(t, snapshot.StaticBlocked(added.RobotID, "renamed", ""))
+	require.False(t, ForContext(t.Context()).StaticBlocked(added.RobotID, added.RobotName, ""))
+	repeated, err := WithConfig(t.Context(), proposed)
+	require.NoError(t, err)
+	require.Same(t, snapshot, ForContext(repeated))
+	proposed[0] = '!'
+	require.Error(t, ValidateOverride(proposed))
+	_, err = WithConfig(ctx, base)
+	require.Error(t, err)
+	require.JSONEq(t, string(encode(mounted, added)), string(snapshot.Configuration()))
+
+	added.Disabled = true
+	paused := encode(mounted, added)
+	before := snapshot.Configuration()
+	require.NoError(t, ValidateTransition(before, paused))
+	ctx, err = WithConfig(WithExchangeDisabled(ctx), paused)
+	require.NoError(t, err)
+	require.True(t, ExchangeDisabled(ctx))
+	require.True(t, ForContext(ctx).StaticBlocked(0, added.RobotName, ""))
+	require.True(t, ForContext(ctx).SecretlessCreation(true, "ci-new"))
+	require.True(t, ForContext(ctx).bindings[added.Username].Disabled)
+
+	// Readers keep their own immutable snapshot while a new one replaces
+	// the single cache entry. All requests share the mounted key budget.
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			raw := [][]byte{paused, before}[i%2]
+			for range 12 {
+				current, err := WithConfig(t.Context(), raw)
+				if err != nil || ForContext(current).bindings[added.Username].Disabled != (i%2 == 0) {
+					t.Error("runtime snapshot leaked between requests")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

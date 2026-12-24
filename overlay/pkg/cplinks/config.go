@@ -5,7 +5,9 @@
 package cplinks
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -21,6 +23,7 @@ import (
 	rbacproject "github.com/goharbor/harbor/src/common/rbac/project"
 	"github.com/goharbor/harbor/src/common/security"
 	"github.com/goharbor/harbor/src/controller/project"
+	"github.com/goharbor/harbor/src/lib/pattern"
 	"github.com/goharbor/harbor/src/pkg/project/models"
 )
 
@@ -29,6 +32,7 @@ type configuration struct {
 }
 
 var config configuration
+var projectName = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
 
 func init() {
 	path, ok := os.LookupEnv("HARBOR_LINKED_PROJECTS_CONFIG")
@@ -54,11 +58,10 @@ func readConfig(r io.Reader) (configuration, error) {
 	if err != nil || len(data) > limit {
 		return configuration{}, invalid
 	}
-	if issues, err := strict.UnmarshalStrict(data, &cfg); err != nil || len(issues) > 0 || len(cfg.Projects) == 0 {
+	if issues, err := strict.UnmarshalStrict(data, &cfg); err != nil || len(issues) > 0 || cfg.Projects == nil {
 		return configuration{}, invalid
 	}
-	name := regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
-	valid := func(n string) bool { return len(n) <= 255 && name.MatchString(n) }
+	valid := func(n string) bool { return len(n) <= 255 && projectName.MatchString(n) }
 	for from, to := range cfg.Projects {
 		if !valid(from) || len(to) == 0 || len(to) > 16 {
 			return configuration{}, invalid
@@ -69,29 +72,131 @@ func readConfig(r io.Reader) (configuration, error) {
 			}
 		}
 	}
+	// Count shared branches once per incoming path and stop before descent.
+	for root := range cfg.Projects {
+		edges := 0
+		var validPath func(string, []string) bool
+		validPath = func(name string, ancestors []string) bool {
+			if len(ancestors) > 4 || slices.Contains(ancestors, name) {
+				return false
+			}
+			for _, next := range cfg.Projects[name] {
+				edges++
+				if edges > 32 || !validPath(next, append(ancestors, name)) {
+					return false
+				}
+			}
+			return true
+		}
+		if !validPath(root, nil) {
+			return configuration{}, invalid
+		}
+	}
 	return cfg, nil
 }
 
-// Enabled returns whether this installation has a link configuration.
-func Enabled() bool { return len(config.Projects) != 0 }
+type configKey struct{}
 
-func hosted(ctx context.Context, name string) (*models.Project, error) {
-	p, err := project.Ctl.GetByName(ctx, name)
+// Validate checks the file syntax and the fully expanded graph.
+func Validate(data []byte) error {
+	_, err := readConfig(bytes.NewReader(data))
+	return err
+}
+
+// BaseConfig returns a fresh JSON snapshot of the startup configuration.
+func BaseConfig() []byte {
+	if config.Projects == nil {
+		return []byte(`{"projects":{}}`)
+	}
+	data, _ := json.Marshal(config)
+	return data
+}
+
+// WithConfig selects one immutable override for a request, including its RBAC checks.
+func WithConfig(ctx context.Context, data []byte) (context.Context, error) {
+	cfg, err := readConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	if p == nil || p.Name != name || p.ProjectID <= 0 || p.Deleted || p.IsProxy() {
-		return nil, errors.New("invalid hosted project")
-	}
-	return p, nil
+	return context.WithValue(ctx, configKey{}, cfg), nil
 }
 
-// Grants is called after Harbor filters the requested resources through RBAC.
-// The first ID pins the source. Subsequent IDs pin allowed targets, so a
-// project deleted and recreated with the same name never inherits a link.
+func current(ctx context.Context) configuration {
+	if cfg, ok := ctx.Value(configKey{}).(configuration); ok {
+		return cfg
+	}
+	return config
+}
+
+// Repository binds a registry path to a project ID and its policy chain.
+type Repository struct {
+	Name      string
+	ProjectID int64
+	Ancestors []string
+}
+
+// Token issuance and reads share this walk. First authorized path wins.
+// A denied node prunes its subtree before any descendants are queried.
+func (cfg configuration) expand(ctx context.Context, repo string, allow func(int64, bool) bool) ([]Repository, error) {
+	source, suffix, ok := strings.Cut(repo, "/")
+	if !ok || suffix == "" || len(cfg.Projects[source]) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	var result []Repository
+	var walk func(string, []string) error
+	walk = func(name string, ancestors []string) error {
+		if seen[name] {
+			return nil
+		}
+		seen[name] = true
+		p, err := project.Ctl.GetByName(ctx, name)
+		if err != nil {
+			return err
+		}
+		if p == nil || p.Name != name || p.ProjectID <= 0 || p.Deleted {
+			return errors.New("invalid linked project")
+		}
+		if !allow(p.ProjectID, len(ancestors) == 0) {
+			return nil
+		}
+		if p.IsProxy() && len(cfg.Projects[name]) != 0 {
+			return errors.New("proxy cache must be a leaf")
+		}
+		// GetByName includes metadata by default. Mirror the native proxy
+		// filter even on tags, HEAD and projects that retained filter metadata.
+		filter, _ := p.GetMetadata(models.ProMetaProxyCacheFilterPattern)
+		kind, _ := p.GetMetadata(models.ProMetaProxyCacheFilterKind)
+		matched, err := pattern.Match(suffix, filter, kind)
+		if err != nil {
+			return err
+		}
+		if !matched {
+			return nil
+		}
+		result = append(result, Repository{Name: name + "/" + suffix, ProjectID: p.ProjectID, Ancestors: slices.Clone(ancestors)})
+		for _, next := range cfg.Projects[name] {
+			if err := walk(next, append(ancestors, name)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(source, nil); err != nil {
+		return nil, err
+	}
+	if len(result) < 2 {
+		return nil, nil
+	}
+	return result, nil
+}
+
+// Grants signs only project IDs accessible through an authorized path. The
+// source is always first. No partial grants survive an indeterminate lookup.
 func Grants(ctx context.Context, access []*token.ResourceActions) map[string][]int64 {
 	sec, ok := security.FromContext(ctx)
-	if !Enabled() || !ok || !sec.IsAuthenticated() {
+	cfg := current(ctx)
+	if len(cfg.Projects) == 0 || !ok || !sec.IsAuthenticated() {
 		return nil
 	}
 	var grants map[string][]int64
@@ -99,39 +204,20 @@ func Grants(ctx context.Context, access []*token.ResourceActions) map[string][]i
 		if a == nil || a.Type != "repository" || !slices.Contains(a.Actions, "pull") {
 			continue
 		}
-		source, rest, ok := strings.Cut(a.Name, "/")
-		targets := config.Projects[source]
-		if !ok || rest == "" || len(targets) == 0 {
-			continue
-		}
-		p, err := hosted(ctx, source)
-		if err != nil {
-			continue
-		}
-		canPull := func(id int64) bool {
+		repos, err := cfg.expand(ctx, a.Name, func(id int64, _ bool) bool {
 			return sec.Can(ctx, rbac.ActionPull, rbacproject.NewNamespace(id).Resource(rbac.ResourceRepository))
-		}
-		if !canPull(p.ProjectID) {
+		})
+		if err != nil || len(repos) < 2 {
 			continue
 		}
-		ids := []int64{p.ProjectID}
-		for _, target := range targets {
-			dest, err := hosted(ctx, target)
-			if err != nil {
-				// An unknown higher-ranked project must not silently select a lower one.
-				ids = nil
-				break
-			}
-			if canPull(dest.ProjectID) {
-				ids = append(ids, dest.ProjectID)
-			}
+		if grants == nil {
+			grants = map[string][]int64{}
 		}
-		if len(ids) > 1 {
-			if grants == nil {
-				grants = map[string][]int64{}
-			}
-			grants[a.Name] = ids
+		ids := make([]int64, len(repos))
+		for i, repo := range repos {
+			ids[i] = repo.ProjectID
 		}
+		grants[a.Name] = ids
 	}
 	return grants
 }
@@ -143,20 +229,14 @@ type scoped struct {
 
 // Bind attaches verified link grants without changing any standard Can result.
 func Bind(sec security.Context, grants map[string][]int64) security.Context {
-	if !Enabled() || len(grants) == 0 {
+	if len(grants) == 0 {
 		return sec
 	}
 	return &scoped{sec, grants}
 }
 
-// Repository binds a registry path to the project ID authorized by the token.
-type Repository struct {
-	Name      string
-	ProjectID int64
-}
-
-// Repositories returns the requested repository and its authorized direct
-// targets in configuration order. The caller must already have passed v2auth.
+// Repositories repeats the walk against the active configuration, pinning
+// every ancestor and destination to a grant after v2auth verifies the source.
 func Repositories(ctx context.Context, repo string) ([]Repository, error) {
 	sec, _ := security.FromContext(ctx)
 	bound, ok := sec.(*scoped)
@@ -164,39 +244,22 @@ func Repositories(ctx context.Context, repo string) ([]Repository, error) {
 		return nil, nil
 	}
 	ids := bound.grants[repo]
-	source, suffix, ok := strings.Cut(repo, "/")
-	targets := config.Projects[source]
-	if !ok || len(targets) == 0 || len(ids) < 2 {
+	if len(ids) < 2 {
 		return nil, nil
 	}
-	parent, err := hosted(ctx, source)
-	if err != nil {
-		return nil, err
-	}
-	if parent.ProjectID != ids[0] {
-		return nil, nil
-	}
-	repos := []Repository{{Name: repo, ProjectID: ids[0]}}
-	for _, name := range targets {
-		dest, err := hosted(ctx, name)
-		if err != nil {
-			return nil, err
+	return current(ctx).expand(ctx, repo, func(id int64, root bool) bool {
+		if root {
+			return id == ids[0]
 		}
-		if slices.Contains(ids[1:], dest.ProjectID) {
-			repos = append(repos, Repository{Name: name + "/" + suffix, ProjectID: dest.ProjectID})
-		}
-	}
-	if len(repos) < 2 {
-		return nil, nil
-	}
-	return repos, nil
+		return slices.Contains(ids[1:], id)
+	})
 }
 
 // PullOnly checks the originally requested scopes, before Harbor replaces
 // their actions with the caller's permissions. Upload and mount probes must
 // never see a layer that is absent from the destination repository.
-func PullOnly(access []*token.ResourceActions) bool {
-	if !Enabled() || len(access) == 0 || len(access) > 16 {
+func PullOnly(ctx context.Context, access []*token.ResourceActions) bool {
+	if len(current(ctx).Projects) == 0 || len(access) == 0 || len(access) > 16 {
 		return false
 	}
 	for _, a := range access {

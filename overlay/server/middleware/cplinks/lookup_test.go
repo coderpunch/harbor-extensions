@@ -26,6 +26,7 @@ import (
 	art "github.com/goharbor/harbor/src/pkg/artifact"
 	links "github.com/goharbor/harbor/src/pkg/cplinks"
 	"github.com/goharbor/harbor/src/pkg/project/models"
+	"github.com/goharbor/harbor/src/pkg/registry"
 	"github.com/goharbor/harbor/src/pkg/repository/model"
 	tagmodel "github.com/goharbor/harbor/src/pkg/tag/model/tag"
 	"github.com/goharbor/harbor/src/server/router"
@@ -35,6 +36,7 @@ import (
 	mockrepo "github.com/goharbor/harbor/src/testing/controller/repository"
 	mocktag "github.com/goharbor/harbor/src/testing/controller/tag"
 	mockaccessory "github.com/goharbor/harbor/src/testing/pkg/accessory"
+	mockregistry "github.com/goharbor/harbor/src/testing/pkg/registry"
 )
 
 func request(t *testing.T, method, path string) *http.Request {
@@ -49,7 +51,7 @@ func request(t *testing.T, method, path string) *http.Request {
 }
 
 func TestResolveManifest(t *testing.T) {
-	repos := []links.Repository{{Name: "demo/pkg/app", ProjectID: 1}, {Name: "base/pkg/app", ProjectID: 2}, {Name: "other/pkg/app", ProjectID: 3}}
+	repos := []links.Repository{{Name: "demo/pkg/app", ProjectID: 1}, {Name: "base/pkg/app", ProjectID: 2, Ancestors: []string{"demo"}}, {Name: "other/pkg/app", ProjectID: 3}}
 	obj := func(i int) *artifact.Artifact {
 		return &artifact.Artifact{Artifact: art.Artifact{
 			ID: 8, ProjectID: int64(i + 1), RepositoryName: repos[i].Name, Digest: "sha256:" + strings.Repeat("a", 64),
@@ -168,7 +170,7 @@ func TestMergedTagList(t *testing.T) {
 func TestRecreatedProjectDuringLookup(t *testing.T) {
 	repos := []links.Repository{
 		{Name: "demo/pkg/app", ProjectID: 1},
-		{Name: "base/pkg/app", ProjectID: 2},
+		{Name: "base/pkg/app", ProjectID: 2, Ancestors: []string{"demo"}},
 		{Name: "other/pkg/app", ProjectID: 3},
 	}
 	info := lib.ArtifactInfo{ProjectName: "demo", Repository: repos[0].Name, Reference: "latest"}
@@ -193,4 +195,19 @@ func TestRecreatedProjectDuringLookup(t *testing.T) {
 			require.Empty(t, w.Body.String())
 		})
 	}
+}
+
+func TestLinkedBlobProjectMismatch(t *testing.T) {
+	prevRepo, prevStore := repository.Ctl, registry.Cli
+	t.Cleanup(func() { repository.Ctl = prevRepo; registry.Cli = prevStore })
+	records := mockrepo.NewController(t)
+	store := mockregistry.NewClient(t)
+	repository.Ctl, registry.Cli = records, store
+	repo := links.Repository{Name: "base/pkg/app", ProjectID: 2, Ancestors: []string{"demo"}}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	store.On("BlobExist", repo.Name, digest).Return(true, nil).Once()
+	records.On("GetByName", mock.Anything, repo.Name).Return(&model.RepoRecord{Name: repo.Name, ProjectID: 99, RepositoryID: 4}, nil).Once()
+	got, _, err := lookup(t.Context(), "blobs", repo, lib.ArtifactInfo{Digest: digest})
+	require.ErrorContains(t, err, "unexpected blob repository")
+	require.Empty(t, got)
 }

@@ -1,0 +1,68 @@
+{
+  "repositories": [
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "npm",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "publish": true
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "maven",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "publish": true
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "pypi",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "publish": true
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "cargo",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "publish": true
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "nix",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "seed": true,
+      "publish": true
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "go",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "seed": true
+    },
+    {
+      "project": "demo",
+      "project_id": 7,
+      "format": "homebrew",
+      "url": "https://harbor.example.org/",
+      "storage": "harbor",
+      "authorization_file": "/run/secrets/demo-packages",
+      "seed": true
+    }
+  ]
+}

@@ -22,6 +22,10 @@ search indexing. Broker tests use a producer stub and in-memory HTTP
 transports. They need no broker, cloud account, cluster or Harbor deployment.
 Run `CGO_ENABLED=1 go test -race ./...` with a C compiler for the race check.
 
+The [optional local integration suite](live_local/README.md) exercises
+a Kafka broker, OpenSearch, the Google Pub/Sub emulator and an SQS-compatible
+server. It runs separately using verified release packages on disk.
+
 For a standalone process, copy [config.example.json](config.example.json)
 to `config.json`. Keep only the intended destinations and replace the example
 addresses. Supply secrets from the environment. Run the binary with a private

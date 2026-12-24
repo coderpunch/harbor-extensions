@@ -36,6 +36,7 @@ type binding struct {
 	Claims           map[string]string `json:"claims,omitempty"`
 	SigningAlgorithm string            `json:"signing_algorithm,omitempty"`
 	CABundle         string            `json:"ca_bundle,omitempty"`
+	Disabled         bool              `json:"disabled,omitempty"`
 	FederatedOnly    bool              `json:"federated_only,omitempty"`
 	RobotID          int64             `json:"robot_id"`
 	RobotName        string            `json:"robot_name"`
@@ -48,11 +49,22 @@ type configuration struct {
 	Bindings         []binding `json:"bindings"`
 }
 
+// Keep each issuer's entire trust policy together. Checking URLs, roots,
+// algorithms and audiences independently would allow mixing multiple issuers.
+type issuerTrust struct{ issuer, jwks, ca, algorithm, audience string }
+
+func (b binding) trust() issuerTrust {
+	return issuerTrust{b.Issuer, b.JWKS, b.CABundle, b.SigningAlgorithm, b.Audience}
+}
+
 type Verifier struct {
 	bindings      map[string]binding
 	config        configuration
 	blockedByName map[string]bool
 	blockedByID   map[int64]bool
+	locked        map[robotIdentity]bool
+	trusted       map[issuerTrust]binding
+	overrides     overrideCache
 }
 
 var active *Verifier
@@ -91,8 +103,15 @@ func validURL(raw string) bool {
 		!u.ForceQuery && u.RawQuery == "" && u.Fragment == ""
 }
 
+const limit = 1 << 20
+
 func parse(r io.Reader, client *http.Client) (*Verifier, error) {
-	const limit = 1 << 20
+	return parsePolicy(r, client, nil)
+}
+
+// An override reuses the mounted verifiers, TLS roots, refresh budgets and
+// key caches. The runtime path never creates a new issuer or network client.
+func parsePolicy(r io.Reader, client *http.Client, base *Verifier) (*Verifier, error) {
 	var cfg configuration
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil || len(data) > limit {
@@ -107,10 +126,15 @@ func parse(r io.Reader, client *http.Client) (*Verifier, error) {
 	if cfg.SecretlessPrefix != "" && !prefixPattern.MatchString(cfg.SecretlessPrefix) {
 		return nil, errors.New("secretless_prefix must be a lowercase name ending in a hyphen")
 	}
+	if base != nil && cfg.SecretlessPrefix != base.config.SecretlessPrefix {
+		return nil, errors.New("secretless_prefix is controlled by the mounted file")
+	}
 	v := &Verifier{
 		config:        cfg,
 		bindings:      make(map[string]binding),
 		blockedByID:   make(map[int64]bool),
+		locked:        make(map[robotIdentity]bool),
+		trusted:       make(map[issuerTrust]binding),
 		blockedByName: make(map[string]bool),
 	}
 	// Key caches are isolated by trust roots and permitted algorithm.
@@ -134,24 +158,36 @@ func parse(r io.Reader, client *http.Client) (*Verifier, error) {
 		if b.SigningAlgorithm != oidc.RS256 && b.SigningAlgorithm != oidc.ES256 {
 			return nil, fmt.Errorf("binding %d requires RS256 or ES256", i+1)
 		}
-		policy := trust{b.JWKS, b.CABundle, b.SigningAlgorithm}
-		if keys[policy] == nil {
-			k, err := newKeys(client, b.JWKS, b.CABundle, b.SigningAlgorithm)
-			if err != nil {
-				return nil, fmt.Errorf("binding %d: %w", i+1, err)
+		if base != nil {
+			anchor, ok := base.trusted[b.trust()]
+			if !ok {
+				return nil, fmt.Errorf("binding %d requires the same issuer, key URL, CA, algorithm and audience as a mounted binding", i+1)
 			}
-			keys[policy] = k
+			b.keys = anchor.keys
+			b.verifier = anchor.verifier
+		} else {
+			policy := trust{b.JWKS, b.CABundle, b.SigningAlgorithm}
+			if keys[policy] == nil {
+				k, err := newKeys(client, b.JWKS, b.CABundle, b.SigningAlgorithm)
+				if err != nil {
+					return nil, fmt.Errorf("binding %d: %w", i+1, err)
+				}
+				keys[policy] = k
+			}
+			b.keys = keys[policy]
+			b.verifier = oidc.NewVerifier(b.Issuer, b.keys, &oidc.Config{
+				ClientID: b.Audience, SupportedSigningAlgs: []string{b.SigningAlgorithm},
+			})
+
+			v.trusted[b.trust()] = b
 		}
-		b.keys = keys[policy]
-		b.verifier = oidc.NewVerifier(b.Issuer, b.keys, &oidc.Config{
-			ClientID: b.Audience, SupportedSigningAlgs: []string{b.SigningAlgorithm},
-		})
 		v.bindings[b.Username] = b
 		if b.FederatedOnly {
 			project, name, found := strings.Cut(b.RobotName, "+")
 			if !found || project == "" || name == "" {
 				return nil, fmt.Errorf("binding %d requires the full project robot name", i+1)
 			}
+			v.locked[robotIdentity{b.RobotID, b.RobotName}] = true
 			v.blockedByID[b.RobotID] = true
 			v.blockedByName[b.RobotName] = true
 		}
@@ -166,7 +202,7 @@ func Validate(raw []byte) error {
 	return err
 }
 
-// Configuration returns the mounted GitOps document, excluding runtime state.
+// Configuration exports this policy without its verifier or runtime cache.
 func (v *Verifier) Configuration() json.RawMessage {
 	if v == nil {
 		return json.RawMessage(`{"bindings":[]}`)
@@ -178,8 +214,11 @@ func (v *Verifier) Configuration() json.RawMessage {
 // Verify never selects an issuer or key endpoint from untrusted token data.
 // Avoid returning library errors, which can contain credentials or claims.
 func (v *Verifier) Verify(ctx context.Context, username, rawJWT string) (Target, bool) {
+	if v == nil || ExchangeDisabled(ctx) {
+		return Target{}, false
+	}
 	b, ok := v.bindings[username]
-	if !ok || len(rawJWT) > 16384 || strings.Count(rawJWT, ".") != 2 {
+	if !ok || b.Disabled || len(rawJWT) > 16384 || strings.Count(rawJWT, ".") != 2 {
 		return Target{}, false
 	}
 	token, err := b.verifier.Verify(ctx, rawJWT)

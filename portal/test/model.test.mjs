@@ -2,25 +2,31 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import {adminEnabled, artifactLink, artifactURL, parsePolicy, readBookmarks, record, repository, viewPath} from '../assets/model.js';
+import {adminEnabled, artifactLink, artifactURL, parsePolicy, portalFlags, projectLinks, cronExpression, readBookmarks, record, repository, viewPath} from '../assets/model.js';
 
 const current = '/harbor/projects/5/repositories/group%2Fapp/artifacts-tab';
 const load = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 
 test('disabled image defaults and enabled branding sample', () => {
     const flags = JSON.parse(load('assets/features.json'));
-    assert.deepEqual(flags, {branding:false, bookmarks:false, workloadIdentity:false});
+    assert.deepEqual(flags, {branding:false, bookmarks:false, workloadIdentity:false, administration:false});
     const settings = JSON.parse(load('examples/setting.json'));
     assert.match(settings.headerBgColor.lightMode, /^#[0-9a-f]{6}$/i);
     for (const file of [settings.loginBgImg, settings.product.logo]) assert.match(load('examples/' + file), /^<svg /);
 });
 
-test('only authenticated administrator view is eligible for identity tools', () => {
-    for (const stale of [null, {}, {sysadmin_flag:'true'}, {sysadmin_flag:false}]) {
-        assert.equal(adminEnabled({workloadIdentity:true}, stale), false);
+test('privileged tabs require each flag and administrator status', () => {
+    const admin = {sysadmin_flag:true};
+    for (const name of ['workloadIdentity', 'administration']) {
+        const flags = {[name]:true};
+        for (const stale of [null, {}, {sysadmin_flag:'true'}, {sysadmin_flag:false}]) {
+            assert.equal(adminEnabled(flags, stale, name), false);
+        }
+        assert.equal(adminEnabled({[name]:'true'}, admin, name), false);
+        assert.equal(adminEnabled({}, admin, name), false);
+        assert.equal(adminEnabled(flags, admin, name), true);
     }
-    assert.equal(adminEnabled({workloadIdentity:false}, {sysadmin_flag:true}), false);
-    assert.equal(adminEnabled({workloadIdentity:true}, {sysadmin_flag:true}), true);
+    assert.equal(adminEnabled({bookmarks:true}, admin, 'bookmarks'), false);
 });
 
 test('saved routes exclude external URLs, login flows, fragments and unknown parameters', () => {
@@ -67,4 +73,30 @@ test('policy drafts retain new robot settings and reject private keys before sub
     assert.throws(() => parsePolicy('{broken'));
     assert.throws(() => parsePolicy('{"bindings":"array"}'));
     assert.throws(() => parsePolicy('{"bindings":[{"ca_bundle":"-----BEGIN RSA PRIVATE KEY-----"}]}'));
+});
+
+test('public overrides are typed preferences and cannot enable administration', () => {
+    const local = {bookmarks:true, administration:false};
+    const active = {...local, administration:true};
+    assert.deepEqual(portalFlags(local, {administration:true, bookmarks:false}), local);
+    for (const data of [null, {}, {administration:false, bookmarks:'true', unexpected:true}]) {
+        assert.deepEqual(portalFlags(active, data), active);
+    }
+    assert.deepEqual(portalFlags(active, {bookmarks:false, branding:true}), {...active, bookmarks:false, branding:true});
+});
+
+test('link drafts preserve ranked destinations and reject invalid mappings', () => {
+    assert.deepEqual(projectLinks([]), {projects:{}});
+    assert.deepEqual(projectLinks([[' demo ', ['prod', 'base']]]), {projects:{demo:['prod','base']}});
+    assert.deepEqual(projectLinks([['constructor', ['library']]]).projects.constructor, ['library']);
+    for (const invalid of [
+        [['demo', []]], [['demo', ['demo']]], [['demo', ['base',' base']]],
+        [['Demo', ['base']]], [['demo', ['bad/input']]], [['x'.repeat(256), ['base']]],
+        [['demo', ['prod']], ['demo', ['base']]], [['demo', Array.from({length:17}, (_, i) => 'p' + i)]],
+    ]) assert.throws(() => projectLinks(invalid));
+});
+
+test('cron input requires minute alignment and six fields', () => {
+    assert.equal(cronExpression(' 0  30 2 * * * '), '0 30 2 * * *');
+    for (const invalid of ['', '1 0 2 * * *', '0 2 * * *']) assert.throws(() => cronExpression(invalid));
 });

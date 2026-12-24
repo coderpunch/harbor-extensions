@@ -16,11 +16,60 @@ Mount this individual file, leaving the scripts in the same directory intact.
 | `branding` | Use the configured product name as the browser tab title. |
 | `bookmarks` | Show Registry tools in the signed-in header and allow local favorites. |
 | `workloadIdentity` | Show workload identity administration in Registry tools to system administrators. Requires the matching Core extension. |
+| `administration` | Show the **Features** tab to system administrators and read Portal preferences from Core. Requires the matching Core feature management API. |
 
 Route `/cp/` to Portal and `/api/` to Core on the same host. Preserve Host
 and browser origin headers. Keep the page, module and JSON assets accessible
 through your proxy. Reload the page after changes. Disabling the UI does
 not change registry permissions or turn off Core features.
+
+## Manage registry features
+
+Deploy matching Core and Portal builds. Enable `HARBOR_FEATURE_MANAGEMENT=true`
+on Core and set `administration` to true in the mounted Portal flags.
+For the example's initial preferences, set the following additional Core
+environment variable on every replica.
+
+```sh
+HARBOR_PORTAL_DEFAULTS='{"branding":true,"bookmarks":true,"workloadIdentity":true}'
+```
+
+With administration enabled, Portal reads the three public preferences
+from `GET /api/cp/v1/portal` on page load. Core defaults each preference to
+false unless configured. The mounted flags serve as fallback if the API is
+unavailable. Only the deployment controls the administration flag itself.
+The native Harbor theme remains independent of the browser title preference.
+
+Sign in as a Harbor system administrator and open **Registry tools → Features**.
+With only administration enabled, the controls open directly. The management
+API at `/api/cp/v1/features` requires administrator access. Read-only mode
+shows current settings and hides mutation controls.
+
+* **Controls** shows the effective state. Select a switch, review its effect
+  and confirm to apply it. Deployment-managed settings and features that
+  still need configuration display their status. Reload open Portal pages
+  after changing a public preference.
+* **Project links** edits the full set of [ranked pull paths](../features/linked-projects/README.md).
+  Add a source and 1–16 distinct hosted destinations. Use the arrow controls
+  to reorder them. **Save links** enables lookup when there are links.
+  Removing all sources and saving disables lookup. Review the full list
+  before confirming because a different rank can change the selected digest.
+* **Transfers** lists operator-provisioned SFTP export, SFTP import and
+  model sync profiles. Confirm the profile name and direction with the
+  operator before **Run now**. The worker reads credentials and destinations
+  from deployment settings. To schedule a daily transfer at 02:30 UTC enter
+  `0 30 2 * * *` and choose **Save schedule**. The seconds field must be zero.
+  **Stop schedule** removes the recurring schedule before you replace it.
+  **Cancel job** requests cancellation of the latest pending or running
+  manual transfer. Neither action removes data already transferred.
+  **Refresh** shows manual job and schedule status separately. A scheduled
+  job alone does not confirm the latest transfer succeeded.
+
+Each confirmed change includes the revision used to load the settings.
+If another administrator saved first, refresh and review the current state
+before editing again. Refreshing and successful writes replace unsaved edits
+in the Features tab. If a request times out, check the current state and
+Jobservice before retrying, especially for transfers.
 
 ## Brand the login screen and portal
 
@@ -75,9 +124,20 @@ administrator's session on every request.
    restrictions in the JSON editor. Use only public CA certificates.
 4. **Validate** checks the draft in Core without making external requests.
    **Test keys** checks connectivity for an already mounted binding.
-5. Choose **Validate and download**. Review the exported `bindings.json`,
-   deploy it through the normal GitOps path and restart Core. The panel
-   cannot write the running configuration. Closing it discards edits.
+5. **Pause in draft** sets a binding's `disabled` field. Pausing prevents new
+   exchanges while preserving static login restrictions. Review the JSON.
+6. Choose **Validate and download** for GitOps. Review the exported
+   `bindings.json`, deploy it and restart Core. Closing the panel discards
+   unsaved edits.
+
+When management is writable and Core has a mounted identity policy, **Save
+live bindings** validates the complete draft against the mounted trust
+settings before asking for confirmation. Keep the same secretless prefix
+and existing static login restrictions. Use only preconfigured issuer, key
+URL, signing algorithm, public CA and audience combinations. A conflicting
+revision discards the stale draft and reloads the current bindings. Review
+and reapply edits to that version. Saving bindings leaves the separate
+sign-in switch unchanged.
 
 ## Check and roll back
 
@@ -93,7 +153,8 @@ a saved view and a tag with ordinary project permissions. Confirm that only
 a system administrator can see and validate bindings. Test the toolbar with
 the configured Portal theme after upstream upgrades.
 
-To roll back, remove the feature and branding mounts and use the matching
+Before rollback, stop any unwanted schedules and review saved settings in Core.
+To roll back Portal, remove the feature and branding mounts and use the matching
 official Portal image. Roll back Core separately if needed.
 
 ### Optional browser check
@@ -102,7 +163,8 @@ The [browser check](test/browser.mjs) loads the compiled Portal from an
 extracted image in Chromium. It intercepts HTTP requests, substitutes sample
 branding and simulates Core API responses. It exercises the visible controls,
 saved views, tag links, administrator-only binding editor, JSON download,
-signed-out login page and disabled settings. This check uses no real account.
+live save conflicts, feature switches, ranked links, transfer schedules,
+read-only mode, signed-out login page and disabled settings. This check uses no real account.
 Install Chromium locally and set `CHROMIUM_PATH` to its executable.
 
 ```sh

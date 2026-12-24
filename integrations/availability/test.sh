@@ -12,3 +12,4 @@ if ! python3 -c 'import yaml' 2>/dev/null; then
 fi
 export HARBOR_TEST_CHART="$tmp/harbor.tgz"
 "$python" -B "$here/test_availability.py"
+"$python" -B "$here/test_switchover.py"

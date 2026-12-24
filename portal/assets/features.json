@@ -1,5 +1,6 @@
 {
   "branding": false,
   "bookmarks": false,
-  "workloadIdentity": false
+  "workloadIdentity": false,
+  "administration": false
 }

@@ -4,7 +4,9 @@ Deploy one independent [Harbor HA installation](https://goharbor.io/docs/2.16.0/
 per region. Keep a **single writable origin per project** and replicate its
 immutable releases to one or more standby sites. A standby accepts writes
 from the replication account only. Route clients to a regional DNS name.
-No script here deploys a cluster, moves traffic or promotes a standby.
+The [guarded switchover](#guarded-switchover) can change which installation
+accepts writes. Cluster deployment, traffic isolation and routing remain
+operator actions.
 
 This directory targets [Harbor Helm 1.20.0](https://github.com/goharbor/harbor-helm/tree/v1.20.0)
 and Harbor 2.16.0. Run the examples from `integrations/availability` with
@@ -200,6 +202,129 @@ platforms and blobs with real clients and independently verify signatures,
 referrers, attestations, scan results and permissions. A metadata check
 cannot prove blob availability.
 
+## Guarded switchover
+
+**Harbor's read-only control is installation-wide.** Use this procedure
+only for two dedicated sites with the same projects and the same intended
+writer. Both sites must be reachable and healthy. Never use it for split
+project ownership, proxy caches or an unreachable former writer. There
+is no forced promotion.
+
+Run the deterministic offline drill before the first maintenance window.
+It uses two in-memory sites and exercises the same checks as the CLI,
+including a multi-platform index, an untagged child, multiple tags and
+a deliberately corrupted blob. It uses no network or credentials.
+
+```sh
+python3 -B test_switchover.py --drill
+```
+
+A separate local integration rehearsal used two independent Harbor Core
+2.16.0 processes, Redis, PostgreSQL and Distribution instances. It exercised
+the real configuration API, a pushed OCI image, promotion, rollback and
+authenticated upload denial. An extra tag on the promoted side blocked
+rollback with both sites read-only. The loopback fixture adapted the
+external hostname and omitted the health checks for its absent Portal,
+Jobservice and registryctl. This leaves end-to-end ingress, load-balanced
+replica convergence, live replication and object storage to a staging drill.
+The production client has no override for site health or HTTPS.
+
+### Prepare and compare
+
+Run `switchover.py` on one controlled Linux host. Reserve exclusive change
+control across BOTH sites including admin consoles and other automation.
+The CLI locks the local script during writes. This lock cannot coordinate
+different hosts or checkouts. Set `HARBOR_SOURCE_USER`,
+`HARBOR_SOURCE_PASSWORD_FILE`, `HARBOR_TARGET_USER` and
+`HARBOR_TARGET_PASSWORD_FILE` to separate short-lived site administrator
+accounts and paths to protected files. Use trusted per-site DNS names on
+HTTPS port 443 that match Harbor's configured external URLs. Preserve the
+source and target order through rollback.
+
+```bash
+sites=(--source harbor-east.example.org --target harbor-west.example.org)
+./switchover.py verify "${sites[@]}"
+```
+
+This preliminary check uses GET requests only. It compares every project,
+repository, artifact digest and tag reported by the Harbor administrator
+API, including untagged artifacts. It validates page counts, reads each
+manifest by digest and tag through the registry, checks child and subject
+references and hashes each referenced config and layer on both sites. It
+reads the inventories again to reject drift. Account for the bandwidth,
+egress charges and duration of multiple full reads. Pulls can update
+access statistics. Keep registry redirects disabled. Unsupported schemas,
+unavailable content, token expiry and manifests over 16 MiB block the
+transition. Reconcile mismatches before proceeding. No automatic deletion
+or overwriting takes place.
+
+### Fence and promote
+
+1. Quiesce client writes at every ingress, including alternative routes.
+   Drain uploads and background mutations. Complete final replication,
+   then pause **all** policies on both sites and wait for active executions
+   to finish. Stop scheduled retention, garbage collection and external
+   writers. Keep the administrative and pull paths reachable. Take recovery
+   checkpoints. Maintain isolation until the procedure is complete.
+2. Review the fence plan. Output `read_only` is ordered source then target.
+   Applying the exact plan authorizes the global outage for writes.
+
+```bash
+./switchover.py fence "${sites[@]}"
+# After review, supply the printed approval manually.
+./switchover.py fence "${sites[@]}" --apply "$FENCE_APPROVAL"
+```
+
+3. Check for `[true, true]`. The tool writes only `read_only` through
+   `PUT /api/v2.0/configurations` and verifies the setting. It submits
+   invalid project names and requires Harbor's specific read-only 403
+   on independent connections. Confirm all Core replicas have converged
+   through your own load balancer controls. Repeated requests alone cannot
+   establish that every replica was sampled.
+4. With both sites fenced, review and approve a fresh promotion plan.
+
+```bash
+./switchover.py promote "${sites[@]}"
+# Only after verifying the target, inventory and isolation.
+./switchover.py promote "${sites[@]}" --apply "$PROMOTION_APPROVAL"
+```
+
+5. Expect `[true, false]`. Apply repeats the full parity check and rejects
+   changed plans. It verifies both fences, opens only the target and checks
+   the old writer remains fenced. The approval is a deterministic plan
+   fingerprint. It offers no authentication or distributed locking.
+   Review it anew for every transition. Verify routing, TLS, token issuance,
+   permissions and real pulls before restoring client traffic.
+
+### Failure and rollback
+
+Any nonzero exit means keep traffic isolated. Inspect both sites before
+retrying. If an attempt to open the new writer returns an ambiguous result,
+the tool attempts to fence it again. Network loss, interrupted processes
+and concurrent administrators can leave the outcome uncertain. No API
+sequence provides an atomic two-region transaction.
+
+To return writes to the original source, first copy any new releases back
+under a separate controlled recovery procedure. A read-only Harbor also
+rejects replication pushes, so keep clients fenced externally while
+allowing narrowly scoped repair access. After draining, re-run the
+`fence` preview and apply above. Rollback requires both fences and the
+same complete parity checks as promotion.
+
+```bash
+./switchover.py rollback "${sites[@]}"
+# Review the rollback plan separately.
+./switchover.py rollback "${sites[@]}" --apply "$ROLLBACK_APPROVAL"
+```
+
+Expect `[false, true]`. Verify the original site before restoring its
+traffic. Leave automatic replication disabled until the passive site is
+externally restricted to the replication writer. Harbor's global read-only
+flag must be cleared there by the administrator before accepting mirrored
+pushes. Metadata verification cannot establish parity of users, policies,
+permissions, external package backends, orphaned storage objects or traffic
+routing. Check those independently.
+
 ## Maintenance, failover and recovery
 
 1. Record the image lock, chart, configuration and credential versions.
@@ -217,9 +342,11 @@ cannot prove blob availability.
    Restore matching old data and images if schema rollback is unsafe.
    Recheck the chart checksum, application version, secret handling and
    API contracts before changing the supported upstream release.
-3. During a regional outage, fence the old writer including robots and
-   automation. Pause outbound replication where possible. Verify the
-   standby independently, identify any missing releases and obtain an
+3. During a regional outage, use your independent infrastructure controls
+   to fence the old writer including robots and automation. The guarded CLI
+   refuses a transition while either site is unreachable. Pause outbound
+   replication where possible. Verify the standby independently, identify
+   any missing releases and obtain an
    explicit decision on data loss. Keep writes closed until fencing and
    the recovery point are confirmed. Reconfigure clients or routing,
    DNS, TLS names and token issuer URLs together. Test login, pull,

@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cpadmin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/goharbor/harbor/src/common/utils"
+	"github.com/goharbor/harbor/src/pkg/cplinks"
+	"github.com/goharbor/harbor/src/pkg/cptransfer"
+	"github.com/goharbor/harbor/src/pkg/workloadidentity"
+)
+
+const emptyLinks = `{"projects":{}}`
+
+type feature struct {
+	Key         string `json:"key"`
+	Title       string `json:"title"`
+	Enabled     bool   `json:"enabled"`
+	Configured  bool   `json:"configured"`
+	Managed     bool   `json:"managed"`
+	Description string `json:"description"`
+}
+
+type change struct {
+	Action   string          `json:"action"`
+	Revision string          `json:"revision"`
+	Key      string          `json:"key,omitempty"`
+	Enabled  *bool           `json:"enabled,omitempty"`
+	Links    json.RawMessage `json:"links,omitempty"`
+	Bindings json.RawMessage `json:"bindings,omitempty"`
+	Profile  string          `json:"profile,omitempty"`
+	Schedule string          `json:"schedule,omitempty"`
+}
+
+type transfer struct {
+	cptransfer.Profile
+	JobID          string `json:"job_id"`
+	Status         string `json:"status"`
+	ScheduleID     string `json:"schedule_id"`
+	Schedule       string `json:"schedule"`
+	ScheduleStatus string `json:"schedule_status"`
+}
+
+type view struct {
+	Revision string          `json:"revision"`
+	Writable bool            `json:"writable"`
+	Features []feature       `json:"features"`
+	Links    json.RawMessage `json:"links"`
+	Profiles []transfer      `json:"profiles"`
+}
+
+func (s snapshot) links() json.RawMessage {
+	if len(s.Links) > 0 {
+		return s.Links
+	}
+	return cplinks.BaseConfig()
+}
+
+func hasLinks(data []byte) bool {
+	var cfg struct {
+		Projects map[string][]string `json:"projects"`
+	}
+	return json.Unmarshal(data, &cfg) == nil && len(cfg.Projects) > 0
+}
+
+func (r *repository) portal(s snapshot) map[string]bool {
+	result := map[string]bool{}
+	for _, k := range portalKeys {
+		result[k] = s.enabled(k, r.defaults[k])
+	}
+	return result
+}
+
+func (r *repository) features(s snapshot) []feature {
+	portal := r.portal(s)
+	f := []feature{
+		{"branding", "Portal branding", portal["branding"], true, true, "Use the configured product name as the browser title. The mounted Harbor theme stays active."},
+		{"bookmarks", "Bookmarks", portal["bookmarks"], true, true, "Show saved views and tag shortcuts for each browser account."},
+		{"workloadIdentity", "Robot editor", portal["workloadIdentity"], true, true, "Show the administrator's workload identity editor."},
+	}
+	add := func(key, title, desc string, configured, managed bool) {
+		f = append(f, feature{key, title, configured && (!managed || s.enabled(key, true)), configured, managed, desc})
+	}
+	add("exchange", "Federated robot sign-in", "Control new token exchanges. Existing tokens expire normally and blocked passwords stay blocked.", workloadidentity.Active() != nil, true)
+	add("links", "Linked projects", "Use ranked links for authorized pulls. Pushes always target the named repository.", hasLinks(s.links()), true)
+	add("packages", "Package repositories", "Allow authenticated reads and authorized writes on the configured package routes.", os.Getenv("HARBOR_PACKAGE_REPOSITORIES_CONFIG") != "", true)
+	add("transfers", "Transfer profiles", "Use the Transfers tab to run jobs and manage recurring schedules.", os.Getenv("HARBOR_TRANSFER_CONFIG") != "", false)
+	add("audit", "Audit export", "Configure trusted proxy and collector settings on Core.", os.Getenv("HARBOR_AUDIT_EXPORT_CONFIG") != "", false)
+	add("policy", "Vulnerability policy", "Keep scan requirements and digest exceptions under deployment control.", os.Getenv("HARBOR_PULL_POLICY_CONFIG") != "", false)
+	add("immutability", "Conditional immutability", "Tag protection rules apply at the registry and management API.", os.Getenv("HARBOR_CONDITIONAL_IMMUTABILITY_CONFIG") != "", false)
+	add("pgx", "Database metrics", "Core pool telemetry uses the configured OTLP endpoint.", os.Getenv("HARBOR_PGX_METRICS_URL") != "", false)
+	add("iam", "RDS IAM", "Core database authentication requires deployment credentials and verified TLS.", os.Getenv("HARBOR_RDS_IAM") == "true", false)
+	return f
+}
+
+func list(ctx context.Context) ([]cptransfer.Profile, error) {
+	if os.Getenv("HARBOR_TRANSFER_CONFIG") == "" {
+		return []cptransfer.Profile{}, nil
+	}
+	return cptransfer.List(ctx)
+}
+
+func (r *repository) overview(ctx context.Context, s snapshot, writable bool) (view, error) {
+	result := view{s.Revision, writable, r.features(s), s.links(), []transfer{}}
+	profiles, err := list(ctx)
+	if err != nil {
+		return result, unavailable
+	}
+	seen := map[string]bool{}
+	for _, p := range profiles {
+		seen[p.Name] = true
+	}
+	for name, j := range s.Jobs {
+		if !seen[name] && (j.Periodic != "" || j.Manual != "") {
+			profiles = append(profiles, cptransfer.Profile{Name: name, Kind: "retired"})
+		}
+	}
+	sort.Slice(profiles, func(i, j int) bool { return profiles[i].Name < profiles[j].Name })
+	// Jobservice outages do not block management of unrelated controls.
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for _, p := range profiles {
+		rec := s.Jobs[p.Name]
+		status := func(id string) string {
+			if id == "" {
+				return ""
+			}
+			info, err := cptransfer.Status(probe, id)
+			if errors.Is(err, cptransfer.ErrMissing) {
+				return "Missing"
+			}
+			if err != nil || info == nil || info.Profile != p.Name {
+				return "Unavailable"
+			}
+			return info.Status
+		}
+		result.Profiles = append(result.Profiles, transfer{p, rec.Manual, status(rec.Manual), rec.Periodic, rec.Cron, status(rec.Periodic)})
+	}
+	return result, nil
+}
+
+func (c change) validShape() bool {
+	if c.Revision == "" {
+		return false
+	}
+	toggle := c.Key != "" || c.Enabled != nil
+	task := c.Profile != "" || c.Schedule != ""
+	switch c.Action {
+	case "toggle":
+		return c.Enabled != nil && c.Key != "" && !task && c.Links == nil && c.Bindings == nil
+	case "links":
+		return !toggle && !task && c.Links != nil && c.Bindings == nil
+	case "bindings":
+		return !toggle && !task && c.Bindings != nil && c.Links == nil
+	case "run", "schedule", "stop", "cancel":
+		if toggle || c.Profile == "" || c.Links != nil || c.Bindings != nil {
+			return false
+		}
+		if c.Action != "schedule" {
+			return c.Schedule == ""
+		}
+		fields := strings.Fields(c.Schedule)
+		if len(c.Schedule) > 256 || len(fields) != 6 || fields[0] != "0" {
+			return false
+		}
+		cron, err := utils.CronParser().Parse(strings.Join(fields, " "))
+		return err == nil && utils.IsCronReachable(cron)
+	default:
+		return false
+	}
+}
+
+func (r *repository) apply(ctx context.Context, s *snapshot, c change) (string, error) {
+	if !c.validShape() {
+		return "", invalid
+	}
+	switch c.Action {
+	case "toggle":
+		for _, f := range r.features(*s) {
+			if f.Key == c.Key && f.Managed && f.Configured {
+				s.Flags[c.Key] = *c.Enabled
+				return "", nil
+			}
+		}
+		return "", invalid
+	case "links":
+		if cplinks.Validate(c.Links) != nil {
+			return "", invalid
+		}
+		s.Links = c.Links
+		s.Flags["links"] = hasLinks(c.Links)
+		return "", nil
+	case "bindings":
+		if workloadidentity.Active() == nil || len(c.Bindings) > 1<<20 || c.Bindings[0] != '{' || workloadidentity.ValidateTransition(s.Bindings, c.Bindings) != nil {
+			return "", invalid
+		}
+		s.Bindings = c.Bindings
+		return "", nil
+	default:
+		return modifyJob(ctx, s, c)
+	}
+}
+
+func modifyJob(ctx context.Context, s *snapshot, c change) (string, error) {
+	rec := s.Jobs[c.Profile]
+	if c.Action == "stop" || c.Action == "cancel" {
+		id := rec.Manual
+		if c.Action == "stop" {
+			id = rec.Periodic
+		}
+		if id == "" {
+			return "", invalid
+		}
+		prior, err := cptransfer.Status(ctx, id)
+		if err != nil || prior == nil || prior.Profile != c.Profile {
+			return "", unavailable
+		}
+		if err = cptransfer.Stop(ctx, id); err != nil {
+			return "", unavailable
+		}
+		if c.Action == "stop" {
+			rec.Periodic = ""
+			rec.Cron = ""
+		}
+		s.Jobs[c.Profile] = rec
+		return "", nil
+	}
+	profiles, err := list(ctx)
+	if err != nil {
+		return "", unavailable
+	}
+	found := false
+	for _, p := range profiles {
+		if p.Name == c.Profile {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return "", invalid
+	}
+	if c.Action == "schedule" && rec.Periodic != "" {
+		return "", invalid
+	}
+	if c.Action == "run" && rec.Manual != "" {
+		prev, err := cptransfer.Status(ctx, rec.Manual)
+		if !errors.Is(err, cptransfer.ErrMissing) && (err != nil || prev == nil || prev.Profile != c.Profile) {
+			return "", unavailable
+		}
+		if prev != nil && (prev.Status == "Running" || prev.Status == "Pending") {
+			return "", invalid
+		}
+	}
+	id, err := cptransfer.Submit(ctx, c.Profile, c.Schedule)
+	if err != nil || id == "" {
+		return "", unavailable
+	}
+	if c.Action == "schedule" {
+		rec.Periodic = id
+		rec.Cron = strings.Join(strings.Fields(c.Schedule), " ")
+	} else {
+		rec.Manual = id
+	}
+	s.Jobs[c.Profile] = rec
+	return id, nil
+}
+
+func compensate(jobID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := cptransfer.Stop(ctx, jobID); err != nil {
+		log.Printf("transfer settings commit failed, check job %q in Jobservice", jobID)
+	}
+}

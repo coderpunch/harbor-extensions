@@ -21,12 +21,11 @@ type workloadVerifier interface {
 	Verify(context.Context, string, string) (workloadidentity.Target, bool)
 }
 
-var workloads workloadVerifier
-
-func init() {
-	if v := workloadidentity.Active(); v != nil {
-		workloads = v
+func currentWorkloads(ctx context.Context) workloadVerifier {
+	if v := workloadidentity.ForContext(ctx); v != nil {
+		return v
 	}
+	return nil
 }
 
 // Stop on every recognized attempt. Harbor's normal generator chain tries
@@ -48,7 +47,7 @@ func handleWorkload(w http.ResponseWriter, r *http.Request, next http.Handler, v
 		lib_http.SendError(w, errors.UnauthorizedError(nil))
 		return true
 	}
-	if blocked {
+	if blocked || workloadidentity.ExchangeDisabled(r.Context()) {
 		return reject()
 	}
 	service := r.URL.Query()["service"]

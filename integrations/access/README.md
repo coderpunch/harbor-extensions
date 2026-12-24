@@ -148,6 +148,11 @@ sample realm, tenancy, pagination, idempotence, role updates and removals,
 quota guards, drift, OIDC bootstrapping and certificate verification on a
 loopback HTTPS server. They do not contact a real issuer or Harbor.
 
+For a real local sign-in, run the [isolated acceptance test](acceptance/README.md).
+It starts Keycloak, Harbor Core, PostgreSQL and Redis on loopback, then
+checks signed registry grants, automatic token refresh, quota changes and
+role revocation. Use a disposable environment with no outside credentials.
+
 In staging, check a reader pull, denied reader push, allowed developer
 push, cross-project denial and withdrawal of a grant on fresh sign-in.
 Inspect the project's storage limit in Harbor. Keep credentials, ID tokens

@@ -11,7 +11,7 @@ index 4ae9402..c2fc475 100644
  	tok, err := tokenpkg.New(options, claims)
  	if err != nil {
 diff --git a/src/core/service/token/creator.go b/src/core/service/token/creator.go
-index e8f83c2..cb4beb8 100644
+index e8f83c2..edaf69f 100644
 --- a/src/core/service/token/creator.go
 +++ b/src/core/service/token/creator.go
 @@ -30,6 +30,7 @@ import (
@@ -27,7 +27,7 @@ index e8f83c2..cb4beb8 100644
  	}
  	access := GetResourceActions(scopes)
 +	// FilterAccess replaces the requested actions. Keep upload probes local.
-+	linkedPull := cplinks.PullOnly(access)
++	linkedPull := cplinks.PullOnly(r.Context(), access)
  	err = filterAccess(r.Context(), access, project.Ctl, g.filterMap)
  	if err != nil {
  		return nil, err
@@ -82,7 +82,7 @@ index a0d5787..831db6f 100644
  
  // tokenIssuedAfterProjectCreation prevents tokens from a deleted project
 diff --git a/src/server/registry/route.go b/src/server/registry/route.go
-index dae6024..a9b8686 100644
+index dae6024..c94afd4 100644
 --- a/src/server/registry/route.go
 +++ b/src/server/registry/route.go
 @@ -20,6 +20,7 @@ import (
@@ -103,3 +103,39 @@ index dae6024..a9b8686 100644
  	// catalog
  	root.NewRoute().
  		Method(http.MethodGet).
+@@ -53,7 +55,7 @@ func RegisterRoutes() {
+ 		Method(http.MethodGet).
+ 		Path("/*/manifests/:reference").
+ 		Middleware(metric.InjectOpIDMiddleware(metric.ManifestOperationID)).
+-		Middleware(repoproxy.ManifestMiddleware()).
++		Middleware(cplinks.LocalOnly(repoproxy.ManifestMiddleware())).
+ 		Middleware(contenttrust.ContentTrust()).
+ 		Middleware(vulnerable.Middleware()).
+ 		HandlerFunc(getManifest)
+@@ -61,7 +63,7 @@ func RegisterRoutes() {
+ 		Method(http.MethodHead).
+ 		Path("/*/manifests/:reference").
+ 		Middleware(metric.InjectOpIDMiddleware(metric.ManifestOperationID)).
+-		Middleware(repoproxy.ManifestMiddleware()).
++		Middleware(cplinks.LocalOnly(repoproxy.ManifestMiddleware())).
+ 		Middleware(contenttrust.ContentTrust()).
+ 		Middleware(vulnerable.Middleware()).
+ 		HandlerFunc(getManifest)
+@@ -94,7 +96,7 @@ func RegisterRoutes() {
+ 		Method(http.MethodGet).
+ 		Path("/*/blobs/:digest").
+ 		Middleware(metric.InjectOpIDMiddleware(metric.BlobsOperationID)).
+-		Middleware(repoproxy.BlobGetMiddleware()).
++		Middleware(cplinks.LocalOnly(repoproxy.BlobGetMiddleware())).
+ 		Handler(proxy)
+ 	// initiate blob upload
+ 	root.NewRoute().
+@@ -123,7 +125,7 @@ func RegisterRoutes() {
+ 		Method(http.MethodGet).
+ 		Path("/*/referrers/:reference").
+ 		Middleware(metric.InjectOpIDMiddleware(metric.ReferrersOperationID)).
+-		Middleware(repoproxy.ProxyReferrerMiddleware()).
++		Middleware(cplinks.LocalOnly(repoproxy.ProxyReferrerMiddleware())).
+ 		Handler(newReferrersHandler())
+ 	// others
+ 	root.NewRoute().Path("/*").Middleware(metric.InjectOpIDMiddleware(metric.OthersOperationID)).Handler(proxy)

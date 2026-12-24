@@ -8,7 +8,7 @@ registry and other unmodified services keep their matching upstream images.
 | Private image under `ghcr.io/coderpunch/` | Role |
 | --- | --- |
 | `harbor-core` | Registry access rules, package gateway, workload identity, audit and database extensions |
-| `harbor-jobservice` | Periodic job scheduling and matching database extensions |
+| `harbor-jobservice` | Native SFTP and model transfers, periodic scheduling and database extensions |
 | `harbor-portal` | Portal branding, bookmarks and administrator tools |
 | `harbor-events` | Optional standalone event delivery service |
 
@@ -16,24 +16,35 @@ registry and other unmodified services keep their matching upstream images.
 
 | Guide | What changes when enabled |
 | --- | --- |
+| [Feature administration](features/administration/README.md) | Manage live changes, ranked project links, robot bindings and transfer schedules across Core replicas. |
 | [Federated robot accounts](features/workload-identity/README.md) | Exchange workload tokens for scoped registry access. Create secretless project robots and optionally block static credentials. |
-| [Linked projects](features/linked-projects/README.md) | Search authorized hosted projects in priority order on a pull. Links are one hop and writes stay local. |
-| [Package repositories](features/packages/README.md) | Route npm, PyPI, Maven, Cargo, Nix, Go and Homebrew clients to configured HTTPS backends under Harbor project permissions. The backends handle storage and indexing. Native Harbor quotas and scans do not cover these packages. |
+| [Linked projects](features/linked-projects/README.md) | Search up to four links deep, honoring permissions and policies along each path. Proxy destinations serve cached content only. Writes stay local. |
+| [Package repositories](features/packages/README.md) | Store npm, PyPI, Maven, Cargo, Nix, Go and Homebrew objects as Harbor OCI artifacts with project inventory and quotas, or route requests to existing external backends. Client operations vary by format. |
 | [Pull policy](features/policy/README.md) and [admission policy](deploy/policy/README.md) | Check scan freshness, severity and fix availability in Core. Verify signatures, provenance and SBOMs at Kubernetes admission with Kyverno. |
 | [Conditional immutability](features/conditional-immutability/README.md) | Protect tags by recent push, last recorded pull or count per repository. |
 | [Audit export](features/audit/README.md) | Add client IP and user agent, JSON logs and OTLP export. Keep native audit storage because the bounded export queue can drop records. |
 | [PostgreSQL](features/database/README.md) | Export connection pool metrics and use AWS RDS IAM authentication in Core and Jobservice. Check all other database clients before switching credentials. |
 | [Job scheduling](features/scheduling/README.md) | Spread periodic work to reduce synchronized starts. |
-| [Portal](portal/README.md) | Customize the login screen and theme, save bookmarks and filters, and validate and export robot bindings for GitOps. |
+| [Portal](portal/README.md) | Customize the login screen and theme, save bookmarks and filters, and validate, export or save robot bindings. |
 | [SSO and project administration](integrations/access/README.md) | Broker SAML and other identity providers through Keycloak. Reconcile group roles and quotas after reviewing a plan. |
 | [Events and search](integrations/events/README.md) | Filter and retry webhook deliveries to HTTPS, Kafka, SQS, Pub/Sub, Splunk HEC and OpenSearch or Elasticsearch. |
-| [SFTP replication](integrations/sftp/README.md) | Schedule one-way OCI archive exports with host key and digest verification. |
-| [Model sync](integrations/model-sync/README.md) | Import selected Hugging Face revisions into OCI with license and content checks. |
-| [Regional availability](integrations/availability/README.md) | Render HA Helm values and manage asynchronous replication to standby regions. Provide external data services, traffic routing and failover operations. |
+| [SFTP replication](features/sftp/README.md) | Export or restore OCI archives using native Jobservice profiles with pinned SSH host keys and digest verification. A [standalone exporter](integrations/sftp/README.md) is also available. |
+| [Model sync](features/model-sync/README.md) | Queue or schedule licensed, commit-pinned Hugging Face imports through Jobservice. A [standalone importer](integrations/model-sync/README.md) is also available. |
+| [Regional availability](integrations/availability/README.md) | Render HA Helm values, replicate asynchronously and coordinate fenced switchover and rollback after checking both sites. Operators supply data services and control traffic routing. |
 
 These are independent implementations. Some functions run as companion
 services, client tools or deployment policies. No managed service or support
 agreement is included.
+
+## Enable administration
+
+After verifying the release, set `HARBOR_FEATURE_MANAGEMENT=true` on every
+Core replica and `administration` to true in the [Portal flags](portal/README.md).
+Sign in as a system administrator and open **Registry tools**. Read the
+[control settings and rollback guide](features/administration/README.md)
+before changing permissions. [Jobservice profiles](features/transfers/README.md)
+let administrators run, schedule and cancel transfers without entering
+credentials in the browser.
 
 ## Try a release
 
@@ -62,7 +73,7 @@ the signed release inventory.
 The [image workflow](.github/workflows/image.yml) tests pull requests. On
 main it publishes the tested archives, signs each index, its SLSA provenance
 and SPDX SBOM, then publishes the signed inventory. A tag such as
-`v2.16.0-cp.5` identifies the upstream release and workflow run. A full rerun
+`v2.16.0-cp.6` identifies the upstream release and workflow run. A full rerun
 appends the attempt number. A [daily scan](.github/workflows/scan.yml)
 checks the latest signed release at 03:23 UTC and retains reports for 30 days.
 Findings are advisory. No workflow deploys to a cluster.

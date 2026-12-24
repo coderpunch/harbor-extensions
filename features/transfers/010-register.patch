@@ -1,0 +1,20 @@
+diff --git a/src/jobservice/runtime/bootstrap.go b/src/jobservice/runtime/bootstrap.go
+index cd594d4..8ad1674 100644
+--- a/src/jobservice/runtime/bootstrap.go
++++ b/src/jobservice/runtime/bootstrap.go
+@@ -56,6 +56,7 @@ import (
+ 	"github.com/goharbor/harbor/src/lib/errors"
+ 	"github.com/goharbor/harbor/src/lib/metric"
+ 	redislib "github.com/goharbor/harbor/src/lib/redis"
++	"github.com/goharbor/harbor/src/pkg/cptransfer"
+ 	"github.com/goharbor/harbor/src/pkg/p2p/preheat"
+ 	"github.com/goharbor/harbor/src/pkg/queuestatus"
+ 	"github.com/goharbor/harbor/src/pkg/retention"
+@@ -314,6 +315,7 @@ func (bs *Bootstrap) loadAndRunRedisWorkerPool(
+ 			// Only for debugging and testing purpose
+ 			job.SampleJob: (*sample.Job)(nil),
+ 			// Functional jobs
++			cptransfer.JobName:              (*cptransfer.Job)(nil),
+ 			job.ImageScanJobVendorType:      (*scan.Job)(nil),
+ 			job.PurgeAuditVendorType:        (*purge.Job)(nil),
+ 			job.GarbageCollectionVendorType: (*gc.GarbageCollector)(nil),
