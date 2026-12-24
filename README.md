@@ -97,10 +97,11 @@ credentials in the browser.
    feature's rollback instructions before removing a control that enforces
    access or protects data.
 
-The earlier [workload identity image](https://github.com/coderpunch/harbor-extensions/actions/runs/51621835100)
-remains at `ghcr.io/coderpunch/harbor-workload-identity:v2.16.0-wi.2`.
-Its configuration still works on the new Core path. Earlier builds predate
-the signed release inventory.
+[Workload identity](features/workload-identity/README.md) is built into
+`ghcr.io/coderpunch/harbor-core`. The separate image has been retired.
+If you used a `wi.1` or `wi.2` build, switch to the signed Core image for
+your Harbor version and keep your existing `HARBOR_WORKLOAD_IDENTITY_CONFIG`
+mount on every Core replica.
 
 ## Build and verify
 
