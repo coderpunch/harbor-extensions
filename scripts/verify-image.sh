@@ -36,6 +36,7 @@ skopeo --override-arch amd64 copy "oci-archive:$archive" "docker-daemon:$image"
 case $component in
   portal)
     docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
+      nginx -t
       cd /usr/share/nginx/html
       grep -q /cp/panel.js index.html
       test -s cp/panel.js && test -s cp/panel.css && test -s cp/features.json
@@ -50,10 +51,13 @@ case $component in
     python3 scripts/check-jobservice.py "$tmp/jobservice"
     exit 0
     ;;
-  core) ;;
+  core)
+    docker run --rm --network none --entrypoint /harbor/harbor_core "$image" -help > "$tmp/direct.log" 2>&1
+    grep -q '  -mode string' "$tmp/direct.log"
+    ;;
   *) echo "Unknown component $component" >&2; exit 1 ;;
 esac
-run=(docker run --rm --network none --entrypoint /harbor/harbor_core)
+run=(docker run --rm --network none)
 "${run[@]}" "$image" -help > "$tmp/help.log" 2>&1
 grep -q '  -mode string' "$tmp/help.log"
 for suite in features/*/smoke.sh; do

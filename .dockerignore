@@ -18,3 +18,5 @@ portal/*
 !portal/assets/
 !portal/assets/**
 !scripts/version.sh
+!runtime/
+!runtime/*.go

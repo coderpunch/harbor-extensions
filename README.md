@@ -62,7 +62,7 @@ the signed release inventory.
 The [image workflow](.github/workflows/image.yml) tests pull requests. On
 main it publishes the tested archives, signs each index, its SLSA provenance
 and SPDX SBOM, then publishes the signed inventory. A tag such as
-`v2.16.0-cp.4` identifies the upstream release and workflow run. A full rerun
+`v2.16.0-cp.5` identifies the upstream release and workflow run. A full rerun
 appends the attempt number. A [daily scan](.github/workflows/scan.yml)
 checks the latest signed release at 03:23 UTC and retains reports for 30 days.
 Findings are advisory. No workflow deploys to a cluster.
@@ -78,10 +78,10 @@ docker buildx build --target core --platform linux/amd64,linux/arm64 \
 scripts/verify-image.sh image.tar "$(jq -r '."containerimage.digest"' metadata.json)" core
 ```
 
-Core and Jobservice are rebuilt from the same patched source tree. Their
-final images retain upstream users, entrypoints, health checks, libraries
-and tools. Flattening removes superseded binaries. The event bridge uses
-a scratch image.
+Core and Jobservice are rebuilt from the same patched source tree. The [minimal runtimes](runtime/README.md) use UID 10000, the original
+Harbor executable paths and a static launcher for certificate mounts and
+health checks. These two images and the event bridge contain no shell.
+The Portal serves the official assets through a slim nginx runtime.
 
 ## Add a feature
 

@@ -1,7 +1,7 @@
 # Harbor Portal extensions
 
 Use `ghcr.io/coderpunch/harbor-portal` with the same Coderpunch release as Core.
-The image keeps the upstream Angular bundles, nginx user and health check.
+The image serves the upstream Angular bundles with a slim nginx runtime. It uses UID and GID 10000 and a local wget health check.
 Its entry page loads same-origin CSS and JavaScript. The tools are off by default.
 
 ## Enable features
