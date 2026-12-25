@@ -67,7 +67,7 @@ func (repo repository) portalCargo(ctx context.Context, store nativeStore, pkg *
 	}
 	var crate bytes.Buffer
 	crate.Grow(int(object.Size))
-	if err := store.read(ctx, object, &crate); err != nil {
+	if err := store.read(ctx, path, object, &crate); err != nil {
 		return err
 	}
 	pkg.Readme, err = portalCargoReadme(ctx, crate.Bytes(), pkg.Name, pkg.Version)

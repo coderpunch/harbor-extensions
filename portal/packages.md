@@ -41,11 +41,20 @@ newest release.
 | --- | --- | --- |
 | [Cargo](../features/packages/cargo.md) | `fixture` | Sparse registry configuration, version status, `cargo add` and `cargo install` examples. **More Cargo commands** shows search and owner lookup. A yanked version suppresses install commands. |
 | [npm](../features/packages/npm.md) | `@group/fixture` | Path-scoped npmrc settings and a versioned install command. |
-| [PyPI](../features/packages/pypi.md) | `demo-pkg` | Simple index settings and a wheel download command. Source-only releases have no wheel. If every cached file for a version is yanked, the tab omits the install command. |
+| [PyPI](../features/packages/pypi.md) | `demo-pkg` | Available distribution types for each version. **Download wheel** appears for an unrestricted generic Python 3 wheel. |
 | Maven | `org.example:fixture` | Mirror configuration and artifact coordinates. The mirror example covers every repository. Use a dedicated settings file. The publish example assumes Maven Deploy Plugin 3.x. |
 | [Go](../features/packages/sumdb.md) | `example.org/fixture` | Module proxy settings and a module download command. Configure checksum privacy for private modules before fetching them. |
 | [Homebrew](../features/packages/homebrew.md) | `openssl@3` | Mirror settings, stable formula metadata and a command for the current bottle. Use trusted formulae. |
 | Nix | `0123456789abcdfghijklmnpqrsvwxyz` | Store path, uncompressed NAR size in bytes and its SHA-256 digest in hexadecimal. |
+
+For PyPI, Core counts source archives and wheels separately, excluding
+yanked files. Portal offers the binary-only download command when a
+`py3-none-any` or `py2.py3-none-any` wheel has no declared `Requires-Python`
+constraint. Other wheels can be specific to an interpreter, ABI or
+platform. Check compatibility in the target environment. Portal leaves
+out the command for source-only releases, yanked versions and releases
+with no distribution information. Review source archives in isolation
+before building them.
 
 For Nix, enter the 32 characters before the first hyphen in the store
 object name. Omit the directory, the hyphen and any `.narinfo` extension.
@@ -70,6 +79,8 @@ sources and dependencies before running install or build commands.
   metadata it adds `format` and `name`, with an optional `version` for
   Cargo. For example, use
   `/api/cp/v1/packages?project=demo&format=cargo&name=fixture&version=1.2.3`.
+  Each PyPI version carries `pypi.source`, `pypi.wheel` and `pypi.generic_py3`
+  flags describing the available files in that version's local index.
   Core checks the authenticated user, the project's current numeric ID
   and repository pull permission. Project robots use the separate package
   client interface. Hiding this tab leaves Core's permission checks and

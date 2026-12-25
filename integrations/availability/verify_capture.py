@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import backup
 import capture
 from switchover import Refused, require
@@ -102,28 +104,47 @@ def disposable(root):
             require(stopped == 0, "Disposable server stopped unexpectedly")
 
 
-def run(config, apply=False):
+def restore(config, selected, archive, root, postgres):
+    settings = dict(source=config["source"], revision=config["revision"], postgres=postgres,
+                    target=str(root / "restored"), scratch=str(config["scratch"]),
+                    keyring=config["keyring"])
+    verified = backup.validate(settings, False)
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        receipt = backup.recover(settings, verified, Path(temp), archive, selected["sha256"],
+                                 root / "restored.json")
+    require(receipt["created"] == selected["created"], "Capture timestamp mismatch")
+    db = backup.Database(settings)
+    capture.gate(db, "")
+    records = db.query(capture.INVENTORY)
+    capture.check_links(verified["target"] / "registry", records)
+    return receipt, verified["target"], db, records
+
+
+def run(config, apply=False, probe=None):
     paths = inputs(config)
     selected, archive = newest(paths, config)
+    if probe is not None:
+        import verify_capture_access
+        verified_probe = verify_capture_access.settings(probe)
     if not apply:
         return dict(dry_run=True, source=selected["source"], revision=selected["revision"],
-                    created=selected["created"], sha256=selected["sha256"])
+                    created=selected["created"], sha256=selected["sha256"],
+                    schema=backup.RESTORE if probe is None else backup.READY)
     with tempfile.TemporaryDirectory(dir=paths["scratch"]) as folder:
         root = Path(folder)
-        with disposable(root) as postgres:
-            settings = dict(source=config["source"], revision=config["revision"], postgres=postgres,
-                            target=str(root / "restored"), scratch=str(paths["scratch"]),
-                            keyring=config["keyring"])
-            verified = backup.validate(settings, False)
-            with tempfile.TemporaryDirectory(dir=root) as temp:
-                receipt = backup.recover(settings, verified, Path(temp), archive, selected["sha256"],
-                                         root / "restored.json")
-            require(receipt["created"] == selected["created"], "Capture timestamp mismatch")
-            db = backup.Database(settings)
-            capture.gate(db, "")
-            capture.check_links(verified["target"] / "registry", db.query(capture.INVENTORY))
+        if probe is None:
+            with disposable(root) as postgres:
+                receipt, *_ = restore(config, selected, archive, root, postgres)
+        else:
+            receipt = verify_capture_access.prove(config, selected, archive, root, verified_probe, restore)
+            backup.require_readiness(receipt)
+            require(all(receipt[key] == selected[key] for key in ("source", "revision", "created", "sha256"))
+                    and receipt["checks"]["image"] == verified_probe.digest
+                    and receipt["checks"]["coreSHA256"] == verified_probe.coreSHA256,
+                    "Access evidence differs from the selected capture or approved probe")
     require(newest(paths, config) == (selected, archive), "Capture changed during rehearsal")
-    output = paths["receipts"] / f"{receipt['restored']}-{receipt['sha256']}.json"
+    prefix = "readiness-" if probe is not None else ""
+    output = paths["receipts"] / f"{prefix}{receipt['restored']}-{receipt['sha256']}.json"
     capture.record(output, receipt)
     return dict(receipt, dry_run=False, receipt=str(output))
 
@@ -132,14 +153,20 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--probe", type=Path, help="approved private image and pinned Core for an upgrade drill")
     parser.add_argument("--apply", action="store_true", help="decrypt and restore on this disposable host")
     args = parser.parse_args()
     try:
-        result = run(read_json(args.config), args.apply)
+        probe = read_json(args.probe) if args.probe else None
+        require(args.probe is None or isinstance(probe, dict), "Invalid access probe configuration")
+        if args.probe and args.apply:
+            require({name for _, name in socket.if_nameindex()} == {"lo"},
+                    "Run the access rehearsal on an isolated host with only loopback")
+        result = run(read_json(args.config), args.apply, probe)
         print(json.dumps(result, sort_keys=True))
     except Refused as exc:
         sys.exit(str(exc))
-    except (ValueError, KeyError, AttributeError, TypeError, OSError, EOFError, tarfile.TarError,
+    except (ValueError, KeyError, AttributeError, TypeError, OSError, EOFError, ImportError, tarfile.TarError,
             subprocess.SubprocessError):
         sys.exit("Could not verify the newest capture. Check record delivery, keys and local recovery tools")
 

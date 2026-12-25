@@ -95,23 +95,30 @@ INSERT INTO artifact(project_id,repository_id,repository_name,type,media_type,ma
 INSERT INTO scan_report(uuid,digest,registration_uuid,mime_type,report)
     SELECT digest,digest,'current','application/vnd.security.vulnerability.report; version=1.1',
            '{"severity":"None"}'::json FROM unnest(array['clean','vulnerable','stale','failed','pending','orphan']) digest;
+-- The native report must win even when the generic result is newer.
+UPDATE scan_report SET mime_type='application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0'
+    WHERE uuid='vulnerable';
 INSERT INTO scan_report(uuid,digest,registration_uuid,mime_type,report)
-    VALUES ('older','vulnerable','current','application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0',
+    VALUES ('generic','vulnerable','current','application/vnd.security.vulnerability.report; version=1.1',
             '{"severity":"None"}');
-UPDATE scan_report SET report='{"severity":"Critical"}',critical_cnt=1,high_cnt=1 WHERE uuid='vulnerable';
+UPDATE scan_report SET report='{"severity":"Critical","generated_at":"2026-01-02T00:00:00Z"}',critical_cnt=1,high_cnt=1 WHERE uuid='vulnerable';
+UPDATE scan_report SET report='{"severity":"","scanner":{"name":"Trivy"},"generated_at":"2026-01-02T00:00:00Z","vulnerabilities":[]}',
+    critical_cnt=0,high_cnt=0,medium_cnt=0,low_cnt=0,none_cnt=0,unknown_cnt=0,fixable_cnt=0 WHERE uuid='clean';
 INSERT INTO execution(id,vendor_type,trigger,status,revision) VALUES (77,'IMAGE_SCAN','manual','Success',1);
 INSERT INTO task(execution_id,vendor_type,status,status_code,end_time,extra_attrs) VALUES
-    (77,'IMAGE_SCAN','Success',1,now(),'{"report_uuids":["older","failed"]}'),
+    (77,'IMAGE_SCAN','Success',1,now(),'{"report_uuids":["failed"]}'),
     (77,'IMAGE_SCAN','Success',1,now(),'{"report_uuids":["clean","vulnerable"]}'),
     (77,'IMAGE_SCAN','Success',1,now()-interval '30 hours','{"report_uuids":["stale"]}'),
     (77,'IMAGE_SCAN','Error',1,now(),'{"report_uuids":["failed"]}'),
     (77,'IMAGE_SCAN','Running',1,NULL,'{"report_uuids":["pending"]}');
+INSERT INTO task(execution_id,vendor_type,status,status_code,end_time,extra_attrs) VALUES
+    (77,'IMAGE_SCAN','Success',1,now(),'{"report_uuids":["generic"]}');
 INSERT INTO vulnerability_record(id,cve_id,registration_uuid,package,package_version,severity,fixed_version) VALUES
     (81,'CVE-a','current','  =pkg','v1','Critical','v3'),
     (82,'CVE-a','current','pkg-2','v2','High',NULL),
     (83,'CVE-b','current','pkg-3','v3','unexpected','');
 INSERT INTO report_vulnerability_record(report_uuid,vuln_record_id) VALUES
-    ('vulnerable',81),('vulnerable',82),('stale',83),('failed',81),('pending',81),('older',81);
+    ('vulnerable',81),('vulnerable',82),('stale',83),('failed',81),('pending',81),('generic',81);
 `
 
 func TestPostgresReport(t *testing.T) {
@@ -166,6 +173,23 @@ func TestPostgresReport(t *testing.T) {
 	if p := get("project=42"); p.Summary.Missing != 1 || p.Summary.Private != 0 || p.Total != 0 {
 		t.Fatal("nondefault scanner used unrelated result")
 	}
+	// Trivy emits an empty severity for an empty scan. Check that incomplete
+	// evidence or even one linked finding prevents a clean classification.
+	for _, update := range []string{
+		"UPDATE scan_report SET low_cnt=1 WHERE uuid='clean'",
+		"UPDATE scan_report SET low_cnt=NULL WHERE uuid='clean'",
+		"INSERT INTO report_vulnerability_record(report_uuid,vuln_record_id) VALUES ('clean',83)",
+	} {
+		if _, err := db.Exec(update); err != nil {
+			t.Fatal(err)
+		}
+		if m := get("project=41").Summary; m.Passing != 0 || m.Failed != 3 {
+			t.Fatal("unverified empty severity counted as clean")
+		}
+		if _, err := db.Exec("UPDATE scan_report SET low_cnt=0 WHERE uuid='clean'; DELETE FROM report_vulnerability_record WHERE report_uuid='clean'"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	s.maxAgeHours = 48
 	if relaxed := get("project=41"); relaxed.Summary.Stale != 0 || relaxed.Summary.Passing != 2 {
 		t.Fatal("age threshold did not apply to fresh scans")
@@ -188,6 +212,27 @@ func TestPostgresReport(t *testing.T) {
 	if len(org.Projects) != 1 || org.Projects[0].ID != 41 || org.Summary.Artifacts != 7 || !org.Organizations {
 		t.Fatalf("scope: %+v", org)
 	}
+	if org.Organization != "engineering" {
+		t.Fatal("scope missing in JSON")
+	}
+	var row map[string]any
+	if err := json.Unmarshal(org.Findings[0], &row); err != nil {
+		t.Fatal(err)
+	}
+	if row["scanner_uuid"] != "current" || row["report_uuid"] != "vulnerable" ||
+		row["organization"] != "engineering" || row["scan_generated_at"] != "2026-01-02T00:00:00Z" ||
+		row["observed_at"] == nil || row["mime_type"] != "application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0" {
+		t.Fatalf("native evidence unavailable: %+v", row)
+	}
+	selected := selection{41, "engineering", "one/app", "vulnerable"}
+	if _, err := s.lookup(ctx, selected); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []selection{{41, "engineering", "one/app", "index"}, {41, "engineering", "one/app", "chart"}, {41, "different", "one/app", "vulnerable"}, {42, "engineering", "two/app", "vulnerable"}, {41, "engineering", "two/app", "vulnerable"}} {
+		if _, err := s.lookup(ctx, invalid); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("invalid scope %+v: %v", invalid, err)
+		}
+	}
 	if get("organization=engineering&project=42").Summary.Projects != 0 {
 		t.Fatal("project selection broadened organization scope")
 	}
@@ -201,7 +246,7 @@ func TestPostgresReport(t *testing.T) {
 	if rows := csvRows("severity=critical"); len(rows) != 2 || rows[1][5] != "'  =pkg" {
 		t.Fatalf("finding CSV: %+v", rows)
 	}
-	if rows := csvRows("kind=coverage&organization=engineering"); len(rows) != 8 || rows[1][4] != "fresh" || rows[1][6] != "false" || rows[2][6] != "true" || rows[4][4] != "failed" {
+	if rows := csvRows("kind=coverage&organization=engineering"); len(rows) != 8 || rows[1][4] != "fresh" || rows[1][6] != "false" || rows[1][14] != "current" || rows[1][15] != "vulnerable" || rows[1][19] != "engineering" || rows[2][6] != "true" || rows[4][4] != "failed" {
 		t.Fatalf("coverage CSV: %+v", rows)
 	}
 	// A single linked High must not vouch for missing Critical findings or
@@ -279,6 +324,13 @@ func TestPostgresReport(t *testing.T) {
 	}
 	if last := get("severity=medium&offset=10000"); last.Total != 10001 || len(last.Findings) != 1 {
 		t.Fatal("pagination over large result failed")
+	}
+	if _, err := db.Exec("DELETE FROM report_vulnerability_record WHERE report_uuid='vulnerable' AND vuln_record_id=11001"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := csvRows("organization=engineering&project=41&severity=medium"); len(rows) != exportLimit+1 ||
+		rows[exportLimit][4] != "CVE-10000" || rows[exportLimit][15] != "engineering" {
+		t.Fatal("scoped export at the limit did not return all findings")
 	}
 	if _, err := db.Exec(`INSERT INTO project(owner_id,name) SELECT 1, 'bulk-'||g FROM generate_series(1,2001) g
         ON CONFLICT(project_id) DO NOTHING;

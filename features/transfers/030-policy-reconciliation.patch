@@ -1,0 +1,83 @@
+--- a/src/jobservice/period/basic_scheduler.go
++++ b/src/jobservice/period/basic_scheduler.go
+@@ -80,6 +80,16 @@
+ 		_ = conn.Close()
+ 	}()
+ 
++	// Reserve a transfer before placing any timed work in the queue.
++	if p.JobName == TransferJobName {
++		pid := time.Now().Unix() + rand.Int63n(10)
++		if err := reserveTransfer(conn, rds.KeyPeriodicPolicy(bs.namespace), pid, p); err != nil {
++			return -1, err
++		}
++		bs.enqueuer.scheduleNextJobs(p, conn)
++		return pid, nil
++	}
++
+ 	// Do the 1st round of enqueuing
+ 	bs.enqueuer.scheduleNextJobs(p, conn)
+ 
+--- a/src/jobservice/worker/cworker/c_worker.go
++++ b/src/jobservice/worker/cworker/c_worker.go
+@@ -438,6 +438,12 @@
+ 		},
+ 		// Use generic handler to handle as we do not accept context with this way.
+ 		func(job *work.Job) error {
++			if name == period.TransferJobName {
++				allowed, err := period.ClaimTransfer(w.namespace, w.redisPool, job)
++				if err != nil || !allowed {
++					return err
++				}
++			}
+ 			return redisJob.Run(job)
+ 		},
+ 	)
+--- a/src/jobservice/api/router.go
++++ b/src/jobservice/api/router.go
+@@ -53,7 +53,7 @@
+ }
+ 
+ // NewBaseRouter is the constructor of BaseRouter.
+-func NewBaseRouter(handler Handler, authenticator Authenticator) Router {
++func NewBaseRouter(handler Handler, authenticator Authenticator, transferPolicies ...http.Handler) Router {
+ 	br := &BaseRouter{
+ 		router:        mux.NewRouter(),
+ 		handler:       handler,
+@@ -61,6 +61,9 @@
+ 	}
+ 
+ 	// Register routes here
++	if len(transferPolicies) == 1 {
++		br.router.Handle("/api/v1/jobs/cp-transfer/policies", transferPolicies[0]).Methods(http.MethodGet)
++	}
+ 	br.registerRoutes()
+ 
+ 	if tracelib.Enabled() {
+--- a/src/jobservice/runtime/bootstrap.go
++++ b/src/jobservice/runtime/bootstrap.go
+@@ -81,6 +81,8 @@
+ 
+ // Bootstrap is coordinating process to help load and start the other components to serve.
+ type Bootstrap struct {
++	transfers period.TransferPolicies
++
+ 	jobContextInitializer job.ContextInitializer
+ 	syncEnabled           bool
+ }
+@@ -128,6 +130,7 @@
+ 		namespace := fmt.Sprintf("{%s}", cfg.PoolConfig.RedisPoolCfg.Namespace)
+ 		// Get redis connection pool
+ 		redisPool := bs.getRedisPool(cfg.PoolConfig.RedisPoolCfg)
++		bs.transfers = period.TransferPolicies{Namespace: namespace, Pool: redisPool}
+ 
+ 		// Do data migration if necessary
+ 		rdbMigrator := migration.New(redisPool, namespace)
+@@ -284,7 +287,7 @@
+ 	// Initialized API server
+ 	authProvider := &api.SecretAuthenticator{}
+ 	handler := api.NewDefaultHandler(ctl)
+-	router := api.NewBaseRouter(handler, authProvider)
++	router := api.NewBaseRouter(handler, authProvider, bs.transfers)
+ 	serverConfig := api.ServerConfig{
+ 		Protocol: cfg.Protocol,
+ 		Port:     cfg.Port,

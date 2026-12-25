@@ -18,16 +18,17 @@ import (
 )
 
 type profile struct {
-	Model          string   `json:"model"`
-	Revision       string   `json:"revision"`
-	Destination    string   `json:"destination"`
-	Licenses       []string `json:"allow_licenses"`
-	Include        []string `json:"include"`
-	Exclude        []string `json:"exclude"`
-	MaxBytes       int64    `json:"max_bytes"`
-	RobotFile      string   `json:"robot_file"`
-	HubTokenFile   string   `json:"hf_token_file"`
-	RegistryCAFile string   `json:"registry_ca_file"`
+	Model          string    `json:"model"`
+	Revision       string    `json:"revision"`
+	Destination    string    `json:"destination"`
+	Licenses       []string  `json:"allow_licenses"`
+	Include        []string  `json:"include"`
+	Exclude        []string  `json:"exclude"`
+	Approved       *Manifest `json:"approved_manifest"`
+	MaxBytes       int64     `json:"max_bytes"`
+	RobotFile      string    `json:"robot_file"`
+	HubTokenFile   string    `json:"hf_token_file"`
+	RegistryCAFile string    `json:"registry_ca_file"`
 }
 
 var (
@@ -38,6 +39,9 @@ var (
 	digestPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	licensePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,127}$`)
 	filenamePart   = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_. +@-]*$`)
+	// Only literal path characters, * and ? have identical semantics in the
+	// Python preview and Go worker. Bracket negation and escaping differ.
+	globPattern = regexp.MustCompile(`^[a-zA-Z0-9_./ +@*?-]{1,512}$`)
 )
 
 func decode(raw []byte, dst any) bool {
@@ -76,7 +80,7 @@ func Validate(config json.RawMessage) error {
 
 func parse(raw json.RawMessage) (profile, name.Tag, error) {
 	var p profile
-	if len(raw) > 64<<10 || !decode(raw, &p) || !repoPattern.MatchString(p.Model) ||
+	if len(raw) > 1<<20 || !decode(raw, &p) || !repoPattern.MatchString(p.Model) ||
 		len(p.Model) > 256 || !commitPattern.MatchString(p.Revision) {
 		return p, name.Tag{}, errors.New("model-sync requires owner/model and a full lowercase commit")
 	}
@@ -106,10 +110,13 @@ func parse(raw json.RawMessage) (profile, name.Tag, error) {
 	}
 	for _, patterns := range [][]string{p.Include, p.Exclude} {
 		for _, g := range patterns {
-			if _, err := path.Match(g, ""); err != nil || g == "" || len(g) > 512 {
+			if !globPattern.MatchString(g) {
 				return p, tag, errors.New("invalid model file glob")
 			}
 		}
+	}
+	if err := p.verifyApproval(); err != nil {
+		return p, name.Tag{}, err
 	}
 	return p, tag, nil
 }

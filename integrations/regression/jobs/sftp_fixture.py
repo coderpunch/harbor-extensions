@@ -99,6 +99,8 @@ def sftp(work):
 
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
+            with (work / "connections").open("ab") as count:
+                count.write(b".")
             with ssh.Transport(self.request) as transport:
                 transport.handshake_timeout = 5
                 transport.add_server_key(host)

@@ -1,0 +1,21 @@
+diff --git a/src/core/main.go b/src/core/main.go
+--- a/src/core/main.go
++++ b/src/core/main.go
+@@ -66,6 +66,7 @@
+ 	_ "github.com/goharbor/harbor/src/pkg/accessory/model/sbom"
+ 	_ "github.com/goharbor/harbor/src/pkg/accessory/model/subject"
+ 	"github.com/goharbor/harbor/src/pkg/audit"
++	"github.com/goharbor/harbor/src/pkg/cpaudit"
+ 	_ "github.com/goharbor/harbor/src/pkg/auditext/event/config"
+ 	_ "github.com/goharbor/harbor/src/pkg/auditext/event/login"
+ 	_ "github.com/goharbor/harbor/src/pkg/auditext/event/member"
+@@ -248,6 +249,9 @@
+ 		log.Fatalf("Failed to initialize API handlers with error: %s", err.Error())
+ 	}
+ 
++	if err := cpaudit.Initialize(ctx, config.SkipAuditLogDatabase(ctx)); err != nil {
++		log.Fatalf("cannot initialize durable audit delivery: %v", err)
++	}
+ 	health.RegisterHealthCheckers()
+ 	registerScanners(orm.Context())
+ 

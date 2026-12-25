@@ -44,8 +44,11 @@ For a self-contained Linux appliance with a surviving host, the
 [reference controllers](region-controller.md) can retire the original
 QEMU guest, seal the disk, verify a full disk replica and produce both
 observations. They require exclusive launch and storage control. A
-Kubernetes deployment with external stores needs separate evidence for
-those systems.
+Kubernetes deployment with dedicated PostgreSQL, Redis and S3 can use
+the [external backend controllers](ha_controller.md) to verify a cold
+checkpoint. Both cluster APIs and all external services must survive.
+The infrastructure operators establish the fences and restore the copy
+before the watcher verifies fresh observations.
 
 If any condition is unavailable, use [operator-led recovery](README.md#maintenance-failover-and-recovery)
 or [isolated cold restore](backup.md). Do not synthesize observations to

@@ -19,13 +19,15 @@ from switchover import Refused, Site, status, switch
 
 
 @contextmanager
-def auxiliary_health():
-    """These sites have no Portal, Jobservice or registryctl. Stub only their health URLs."""
-    class Health(BaseHTTPRequestHandler):
+def auxiliary_health(base=BaseHTTPRequestHandler):
+    """These sites have no Portal, Jobservice or registryctl. The proxy drill adds job and scanner endpoints."""
+    class Health(base):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
+            if self.path == "/api/v1/metadata" and base is not BaseHTTPRequestHandler:
+                return super().do_GET()
             self.send_response(200 if self.path in {"/", "/api/v1/stats", "/api/health"} else 404)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -113,6 +115,9 @@ def main():
             push(origin, admin, repo="private/app", tag="latest")
             sites.append(site)
         exercise(*sites)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from proxy_drill import trial
+    trial(args, LocalSite, auxiliary_health)
 
 
 if __name__ == "__main__":

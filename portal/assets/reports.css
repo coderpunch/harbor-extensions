@@ -129,3 +129,8 @@
 @media (max-width: 365px) {
   .cp-report-levels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.cp-report-preview > button { margin: 10px 0; }
+.cp-report-preview dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 12px 0; }
+.cp-report-preview dt { color: var(--muted); }
+.cp-report-preview dd { margin: 0; font: 13px/1.5 ui-monospace, monospace; }
+.cp-report-preview label { display: block; margin-block-start: 10px; }

@@ -20,6 +20,9 @@ func TestValidateNeedsNoWorkerSecrets(t *testing.T) {
 	p := profile{Model: "org/model", Revision: fixtureCommit, Destination: "registry.example:8443/project/model",
 		Include: []string{"*.safetensors"}, Licenses: []string{"mit"},
 		RobotFile: filepath.Join(root, "absent-robot"), HubTokenFile: filepath.Join(root, "absent-hub"), RegistryCAFile: filepath.Join(root, "absent-ca")}
+	size := int64(17)
+	p.Approved = &Manifest{Files: []ManifestFile{{Path: "model.safetensors", Size: &size, Object: "sha256:" + strings.Repeat("b", 64)}}, Licenses: []string{"mit"}}
+	p.Approved.Digest = p.selectionDigest(p.Approved.Files, p.Approved.Licenses)
 	raw, err := json.Marshal(p)
 	require.NoError(t, err)
 	require.NoError(t, Validate(raw))
@@ -39,6 +42,13 @@ func TestValidateNeedsNoWorkerSecrets(t *testing.T) {
 		func(p *profile) { p.Licenses = []string{"*"} },
 		func(p *profile) { p.Include = nil },
 		func(p *profile) { p.Exclude = []string{"[bad"} },
+		func(p *profile) { p.Include = []string{"[!a]*.json", "*.safetensors"} },
+		func(p *profile) { p.Include = []string{`dir\*.json`, "*.safetensors"} },
+		func(p *profile) { p.Exclude = []string{"model*"} },
+		func(p *profile) { p.Approved = nil },
+		func(p *profile) { p.Approved = &Manifest{Files: p.Approved.Files, Licenses: p.Approved.Licenses} },
+		func(p *profile) { p.Destination = "registry.example:8443/project/different" },
+		func(p *profile) { p.Revision = strings.Repeat("b", 40) },
 		func(p *profile) { p.MaxBytes = -1 },
 		func(p *profile) { p.MaxBytes = 1<<40 + 1 },
 	} {
@@ -49,8 +59,10 @@ func TestValidateNeedsNoWorkerSecrets(t *testing.T) {
 		require.Error(t, Validate(data))
 	}
 	for _, dst := range []string{"https://harbor.example/project/model", "registry.example/images", "registry.example/p/../model",
+		"h/p/r", "h..example/p/r", "h.example./p/r", "h.example:0/p/r", "h.example/p/" + strings.Repeat("r", 254),
 		"registry.example:65536/p/model", "registry.example/p/d:latest", "registry.example/p/d@sha256:bad", "user:123@registry.example/p/d"} {
 		p.Destination = dst
+		p.Approved.Digest = p.selectionDigest(p.Approved.Files, p.Approved.Licenses)
 		data, err := json.Marshal(p)
 		require.NoError(t, err)
 		require.Error(t, Validate(data), dst)

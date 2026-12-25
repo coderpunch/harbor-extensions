@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {action, el, input, review} from './ui.js';
 import {cronExpression, projectLinks, refreshSeconds, themeFields, themeOverrides} from './model.js';
+import {verifiedManifest} from './transfers.js';
 
 const endpoint = '/api/cp/v1/features';
 const group = () => el('div', '', 'cp-buttons');
@@ -106,7 +107,27 @@ function links(box, state, confirm, run, changed) {
     box.append(toolbar);
 }
 
-function transfers(box, state, confirm, run) {
+function showManifest(entry, {digest, files, bytes, licenses}) {
+    const count = files.length + (files.length === 1 ? ' file' : ' files') + ' · ' + bytes + ' bytes';
+    const details = el('details', '', 'cp-manifest');
+    details.append(el('summary', 'Review ' + count));
+    // A profile can contain thousands of files. Build the complete list when
+    // requested and preserve literal whitespace in paths.
+    details.addEventListener('toggle', () => {
+        if (!details.open || details.querySelector('ul')) return;
+        const rows = el('ul');
+        for (const file of files) {
+            const item = el('li');
+            item.append(el('strong', file.path), el('span', file.size + ' bytes'), el('code', file.object));
+            rows.append(item);
+        }
+        details.append(rows);
+    });
+    entry.append(el('p', 'Licenses · ' + licenses.join(', ')), el('p', 'Manifest · ' + digest), details);
+    return count + '. Manifest · ' + digest + '. ';
+}
+
+async function transfers(box, state, confirm, run) {
     if (!state.profiles?.length) {
         box.append(el('p', 'No transfer profiles. Configure SFTP or model sync in the deployment.'));
         return;
@@ -119,8 +140,13 @@ function transfers(box, state, confirm, run) {
         const running = ['Pending', 'Running'].includes(status);
         const type = kind === 'sftp' ? 'SFTP' : kind === 'model-sync' ? 'Model sync' : kind;
         const {preview, profileFingerprint} = profile;
-        const reviewed = !retired && /^[a-f0-9]{64}$/.test(profileFingerprint) &&
-            preview?.source && preview.destination && (kind === 'sftp' || (kind === 'model-sync' && preview.revision));
+        const manifest = kind === 'model-sync' ? await verifiedManifest(preview) : null;
+        const reviewed = typeof profileFingerprint === 'string' && /^[a-f0-9]{64}$/.test(profileFingerprint) &&
+            preview?.source && preview.destination && (kind === 'sftp' || manifest);
+        const handle = typeof schedule_id === 'string' && /^[0-9a-f]{24}$/.test(schedule_id);
+        const repair = handle && ['Missing','Stopped','Untracked'].includes(schedule_status);
+        const unavailable = schedule_status === 'Unavailable' ||
+            (handle ? !schedule_status : Boolean(schedule_id || schedule || schedule_status));
         let summary = '';
         heading.append(el('strong', name), pill(type));
         entry.append(heading);
@@ -130,19 +156,38 @@ function transfers(box, state, confirm, run) {
             entry.append(el('p', 'Source · ' + source), el('p', 'Revision · ' + pin),
                 el('p', 'Destination · ' + preview.destination));
             summary = source + ' → ' + preview.destination + '. Revision · ' + pin + '. ';
+            if (manifest) summary += showManifest(entry, manifest);
+        } else if (kind === 'model-sync') {
+            entry.append(el('p', 'Model preview unavailable or invalid. Verify the mounted manifest and open Portal over HTTPS before starting a transfer.', 'cp-notice'));
         } else if (!retired) {
             entry.append(el('p', 'Preview unavailable. Check the Core version and refresh before starting a transfer.', 'cp-notice'));
         }
         entry.append(el('p', 'Last manual job · ' + (status || 'None') + (job_id ? ' · ' + job_id : '')),
-            el('p', schedule ? 'Recurring · ' + schedule + ' UTC' : 'No recurring schedule'));
+            el('p', schedule ? 'Recurring · ' + schedule + ' UTC' :
+                (unavailable || schedule_id) ? 'Recurring schedule unknown' : 'No recurring schedule'));
         if (schedule_status || schedule_id) {
             entry.append(el('p', ['Schedule', schedule_status, schedule_id].filter(Boolean).join(' · ')));
         }
         if (profile.manual_profile_changed) {
             entry.append(el('p', 'The last manual job used a previous profile.', 'cp-notice'));
         }
+        let policyNotice = '';
+        if (repair) {
+            if (schedule_status === 'Untracked') {
+                policyNotice = 'Jobservice has an active policy without a matching saved schedule. It can still run.';
+            } else if (profile.schedule_active === true) {
+                policyNotice = 'The policy is active. Recurring transfers can still run despite the reported job status.';
+            } else if (profile.schedule_active === false) {
+                policyNotice = 'Jobservice found no active policy. Repair clears the saved schedule ID.';
+            } else {
+                policyNotice = 'The saved schedule needs repair. Its status alone cannot confirm that recurring runs have stopped.';
+            }
+            entry.append(el('p', policyNotice, 'cp-notice'));
+        } else if (unavailable) {
+            entry.append(el('p', 'Cannot verify the schedule. Check Jobservice and refresh before changing it.', 'cp-notice'));
+        }
         if (profile.schedule_profile_changed) {
-            entry.append(el('p', 'This schedule uses a previous profile. Stop it and review the current profile before scheduling again.', 'cp-notice'));
+            entry.append(el('p', 'This schedule uses a previous profile. Review the current profile before scheduling again.', 'cp-notice'));
         }
         box.append(entry);
         if (state.writable !== true) continue;
@@ -156,14 +201,18 @@ function transfers(box, state, confirm, run) {
         }
         if (job_id && running) actions.append(action('Cancel job', () => change('Cancel the latest manual job for',
             'cancel', 'Request cancellation. Previously transferred data may remain.')));
-        if (schedule_id) actions.append(action('Stop schedule', () => change('Stop the schedule for', 'stop',
+        if (repair) actions.append(action('Repair schedule', () => change('Repair the schedule for', 'repair',
+            policyNotice + ' ' + (profile.schedule_profile_changed ? 'This schedule uses a previous profile. ' : '') +
+            'Check policy ' + schedule_id + ' in Jobservice. Remove the matching policy if present and clear any saved ID only after confirming its absence. Manual jobs continue.',
+            {scheduleID:schedule_id})));
+        else if (schedule_id && !unavailable) actions.append(action('Stop schedule', () => change('Stop the schedule for', 'stop',
             'Stop future recurring runs. This does not cancel a manual job.')));
         if (actions.childElementCount) entry.append(actions);
         if (retired) {
             entry.append(el('p', 'This profile was removed from the deployment.'));
             continue;
         }
-        if (!reviewed) continue;
+        if (!reviewed || repair || unavailable) continue;
         if (schedule_id) {
             entry.append(el('p', 'Stop the current schedule before replacing it.'));
             continue;
@@ -321,17 +370,21 @@ export async function administration(box, get, run) {
         const revision = state.revision;
         review(box, title, explanation, () => run(async () => {
             const response = await get(endpoint, operation ? {revision, ...operation} : undefined).catch(err => {
+                if (operation?.action === 'repair') {
+                    throw Error('Schedule repair could not be confirmed. Refresh and check the policy in Jobservice before retrying.');
+                }
                 if (err.status === 409 && operation?.profileFingerprint) {
                     throw Error('The settings or transfer profile changed. Refresh and review the transfer again.');
                 }
                 throw err;
             });
-            render(response);
+            await render(response);
+            if (operation?.action === 'repair') return 'Schedule repaired. Review the current profile before saving a new schedule.';
             return operation ? 'Request accepted. Showing the latest registry settings.' : 'Settings refreshed.';
         }), dirty ? 'This reloads all sections. Any other unsaved edits will be lost.' : '');
     }
 
-    function render(data) {
+    async function render(data) {
         if (!Array.isArray(data?.features) || typeof data.revision !== 'string' || !data.revision) {
             throw Error('Unexpected response. Check the matching Harbor Core release.');
         }
@@ -362,7 +415,7 @@ export async function administration(box, get, run) {
         for (const name of sections) tabs.append(action(name, () => run(() => select(name))));
         box.append(...panes);
         select(views.has(current) ? current : sections[0]);
-        sections.forEach((name, i) => views.get(name)(panes[i], state, confirm, run, changed));
+        await Promise.all(sections.map((name, i) => views.get(name)(panes[i], state, confirm, run, changed)));
     }
-    render(await get(endpoint));
+    await render(await get(endpoint));
 }

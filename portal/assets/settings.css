@@ -1,4 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+.cp-admin .cp-manifest { margin-block: 10px; }
+.cp-admin .cp-manifest summary { color: var(--accent); cursor: pointer; font-weight: 550; }
+.cp-admin .cp-manifest ul { max-height: 250px; overflow: auto; }
+.cp-admin .cp-manifest li { display: grid; gap: 2px; }
+.cp-admin .cp-manifest strong { white-space: break-spaces; }
+.cp-admin .cp-manifest code { font-size: 12px; overflow-wrap: anywhere; white-space: normal; }
+
 /* Preserve the upstream login layout and colors when SAML is unavailable. */
 sign-in .login-wrapper .login .login-group:has(> .cp-saml) { padding-top: 28px; }
 sign-in .login-wrapper .login .cp-saml + .clr-form-control { margin-top: 12px !important; }

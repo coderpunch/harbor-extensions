@@ -21,10 +21,10 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "availability"))
 from switchover import Refused, Site, confirm_fence, preflight, require
+from feature_profile import CHART, chart_bytes, compile_profile
 from values import CUSTOM, DNS_LABEL, OFFICIAL, generate, read_json
 
 
-CHART = "6b7caf06c86ea94ef00aa6519769b48f634ecc3375ac68db4af724638bd03ae2"
 KEY = "6cae730eec24cb11d80747147e3565413812cd07d367c9c874cf92f0a7f31341"
 MAX_AGE = 24 * 3600
 LOCK = "harbor-extensions-upgrade-lock"
@@ -76,14 +76,16 @@ def fresh(receipt):
 
 
 def checkpoint(args, host, work):
+    from backup import require_readiness
+
     with private_file(args.receipt) as source:
         receipt_file = work / "receipt.json"
         receipt_file.write_bytes(source.read())
     receipt = read_json(receipt_file)
-    require(set(receipt) == {"schema", "source", "revision", "created", "restored", "sha256"}
-            and receipt["schema"] == "coderpunch.harbor/restore-v1"
-            and receipt["source"] == host and receipt["revision"] == str(args.revision),
+    require(isinstance(receipt, dict) and receipt.get("source") == host
+            and receipt.get("revision") == str(args.revision),
             "Restore receipt does not match this site and revision")
+    require_readiness(receipt)
     fresh(receipt)
     with private_file(args.archive) as archive:
         require(os.fstat(archive.fileno()).st_size > 0
@@ -92,13 +94,13 @@ def checkpoint(args, host, work):
     return receipt
 
 
-def inventory(directory, work, verify):
+def inventory(directory, work, verify, upstream="v2.16.0"):
     work.mkdir()
     blob = snapshot(directory / "release.json", work / "release.json")
     bundle = snapshot(directory / "release.sigstore.json", work / "release.sigstore.json")
     run("cosign", "verify-blob", *verify, "--bundle", bundle, blob)
     data = read_json(blob)
-    require(data["upstream"] == "v2.16.0" and re.fullmatch(r"[0-9a-f]{40}", data["commit"]),
+    require(data["upstream"] == upstream and re.fullmatch(r"[0-9a-f]{40}", data["commit"]),
             "Unsupported upstream or commit")
     pins = {}
     for name in CUSTOM:
@@ -137,6 +139,44 @@ def images(deployment, replicas=3):
     return [(c["name"], c["image"]) for c in pod["containers"]]
 
 
+def volume_source(volume):
+    """Canonicalize only the defaults applied to these pinned chart volumes."""
+    # The chart emits a null secret for ca-download when using an external
+    # ingress certificate. A volume with no source defaults to emptyDir.
+    if volume == {"name": "ca-download", "secret": None}:
+        return {"name": "ca-download", "emptyDir": {}}
+    normalized = dict(volume)
+    for kind in ("secret", "configMap"):
+        if isinstance(volume.get(kind), dict):
+            normalized[kind] = {"defaultMode": 0o644, **volume[kind]}
+    return normalized
+
+
+def feature_spec(pod):
+    """Compare actual extension settings without fetching any Secret payload."""
+    spec = pod["spec"]
+    annotations = pod["metadata"].get("annotations", {})
+    containers = []
+    for container in spec["containers"]:
+        fields = {key: container.get(key, [])
+                  for key in ("name", "image", "command", "args", "env", "envFrom")}
+        # The chart renders an empty job-logs subPath as YAML null. Kubernetes
+        # omits that zero-value field when reading a Deployment or Pod back.
+        fields["volumeMounts"] = [
+            {k: v for k, v in mount.items() if k != "subPath" or v not in (None, "")}
+            for mount in container.get("volumeMounts", [])
+        ]
+        containers.append(fields)
+    return {
+        "flags": annotations.get("checksum/cp-flags"),
+        "volumes": [volume_source(volume) for volume in spec.get("volumes", [])],
+        "containers": containers,
+        "init": bool(spec.get("initContainers")),
+        "reader": {k: spec.get("securityContext", {}).get(k) for k in ("runAsUser", "fsGroup")},
+        "token": spec.get("automountServiceAccountToken"),
+    }
+
+
 @dataclass
 class Render:
     file: Path
@@ -145,8 +185,8 @@ class Render:
     deployments: dict
 
 
-def render(args, work, site, release, official):
-    values = generate(site, release["tag"], {**release["images"], **official})
+def render(args, work, site, release, official, features=None):
+    values = generate(site, release["tag"], {**release["images"], **official}, features=features)
     path = work / (release["tag"] + ".json")
     path.write_text(json.dumps(values))
     raw = run("helm", "template", args.release, work / "harbor.tgz", "--namespace", args.namespace,
@@ -184,7 +224,14 @@ def validate_identity(args):
 
 def build(args, work):
     validate_identity(args)
-    snapshot(args.chart, work / "harbor.tgz", CHART)
+    features = None
+    chart = work / "harbor.tgz"
+    if args.features:
+        features = read_json(args.features)
+        profile = compile_profile(features)
+        chart.write_bytes(chart_bytes(args.chart, profile))
+    else:
+        snapshot(args.chart, chart, CHART)
     key = snapshot(HERE.parents[1] / "signing/cosign.pub", work / "cosign.pub", KEY)
     verify = ("--key", key, "--rekor-threshold=0", "--timestamp-threshold=0")
     current = inventory(args.current, work / "current", verify)
@@ -192,8 +239,8 @@ def build(args, work):
     require(target["tag"] == args.target_tag, "Signed tag does not match requested target")
     site, official = read_json(args.site), read_json(args.official)
     require(set(official) == set(OFFICIAL), "Expected only the three upstream image pins")
-    before = render(args, work, site, current, official)
-    after = render(args, work, site, target, official)
+    before = render(args, work, site, current, official, features)
+    after = render(args, work, site, target, official, features)
 
     def version(release):
         return tuple(map(int, release["tag"].split("-cp.")[1].split(".")))
@@ -206,6 +253,9 @@ def build(args, work):
             "site": site, "chartSHA256": CHART, "keySHA256": KEY, "current": current, "target": target,
             "checkpoint": checkpoint(args, site["host"], work),
             "onFailure": "rollback to reviewed revision if state is known, keep traffic fenced"}
+    if features is not None:
+        plan["features"] = features
+        plan["preparedChartSHA256"] = hashlib.sha256(chart.read_bytes()).hexdigest()
     return plan, verify, before, after
 
 
@@ -287,6 +337,28 @@ class Cluster:
                 "Deployment ownership changed or deletion in progress")
         return deployment
 
+    def feature_replicas(self, template, deployment, wait):
+        expected = feature_spec(template["spec"]["template"])
+        selector = template["spec"]["selector"]
+        require(deployment["spec"]["selector"] == selector
+                and feature_spec(deployment["spec"]["template"]) == expected,
+                "Unexpected feature configuration in deployment")
+        labels = ",".join(f"{k}={v}" for k, v in sorted(selector["matchLabels"].items()))
+        # Rollout status can complete before the last old Pod has terminated.
+        deadline = time.monotonic() + 180
+        while True:
+            pods = json.loads(self.kube("get", "pods", "-l", labels, "-o", "json"))["items"]
+            if not any(p["metadata"].get("deletionTimestamp") for p in pods):
+                break
+            require(wait and time.monotonic() < deadline, "Feature rollout still has terminating Pods")
+            time.sleep(3)
+        require(len(pods) == template["spec"]["replicas"], "Unexpected number of feature replicas")
+        for pod in pods:
+            status = pod["status"]
+            require(status["phase"] == "Running"
+                    and any(c["type"] == "Ready" and c["status"] == "True" for c in status["conditions"])
+                    and feature_spec(pod) == expected, "Feature replica not ready or configuration drifted")
+
     def healthy(self, site, revision, expected, wait=False):
         require(self.latest() == (revision, "deployed"), "Unexpected deployed revision or status")
         self.stored(revision, expected)
@@ -301,6 +373,13 @@ class Cluster:
                     and all(state[k] == 3 for k in ("replicas", "updatedReplicas", "availableReplicas",
                                                      "readyReplicas"))
                     and not state.get("unavailableReplicas"), "Workload unhealthy or image drift detected")
+            if getattr(self.args, "features", None) and any(key in CUSTOM for key, _ in wanted):
+                self.feature_replicas(expected.manifest["Deployment", name], deployment, wait)
+        flags = self.args.release + "-cp-flags"
+        if ("ConfigMap", flags) in expected.manifest:
+            live = json.loads(self.kube("get", "configmap", flags, "-o", "json"))
+            require(live["data"] == expected.manifest["ConfigMap", flags]["data"]
+                    and not live.get("binaryData"), "Portal feature flags drifted")
         require(preflight(site), "Harbor must stay read-only throughout the update")
         confirm_fence(site)
         require(self.latest() == (revision, "deployed"), "Release changed during validation")
@@ -367,6 +446,7 @@ def parse(argv=None):
     for flag in ("target-tag", "release", "namespace", "namespace-uid", "context"):
         cli.add_argument("--" + flag, required=True)
     cli.add_argument("--revision", type=int, required=True)
+    cli.add_argument("--features", type=Path, help="Same reviewed feature profile as installation")
     cli.add_argument("--kubeconfig", type=Path, help="Explicit trusted kubeconfig for apply")
     cli.add_argument("--rollback-compatible", action="store_true",
                      help="Confirm migration review, compatible persistent state and rollback approval")

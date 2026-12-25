@@ -46,27 +46,117 @@ export function findingLink({project_id, project, repository:name, digest}) {
     } catch { return null; }
 }
 
-// A missing counter must never look like zero findings or full coverage.
+// Every report is a snapshot. Reconcile project counts, scope and page
+// membership before showing the data or offering a download.
+const counters = ['artifacts', 'scanned', 'stale', 'failed', 'pending', 'missing', 'passing', 'fixable', ...levels];
+const validDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
+const present = value => typeof value === 'string' && value.length > 0;
+const visible = (row, project) => project && row.project === project.name &&
+    present(row.repository) && row.repository.startsWith(project.name + '/') && present(row.digest);
+const hasEvidence = row => present(row.report_uuid) && present(row.scanner_uuid) && present(row.mime_type) &&
+    validDate(row.scanned_at) && Date.parse(row.scanned_at) <= Date.parse(row.observed_at);
+const badReport = () => { throw Error('The report is incomplete. Refresh to try again.'); };
+
 export function checkReport(data, scope = {}) {
-    const counters = ['artifacts', 'scanned', 'stale', 'failed', 'pending', 'missing', 'passing', 'fixable', ...levels];
-    const valid = row => counters.every(key => count(row?.[key])) && row.fixable <= totalFor(row) &&
+    const valid = row => counters.every(key => count(row?.[key])) && count(totalFor(row)) &&
+        row.fixable <= totalFor(row) && (row.scanned > 0 || totalFor(row) === 0) &&
         row.scanned + row.missing + row.pending + row.failed === row.artifacts &&
         row.stale <= row.scanned && row.passing <= row.scanned - row.stale;
-    const project = p => valid(p) && typeof p.name === 'string' && count(p.id) && p.id > 0 &&
-        (!scope.project || String(p.id) === scope.project) && policies.every(([key]) => typeof p[key] === 'boolean');
-    const finding = f => count(f?.project_id) && levels.includes(f.severity) &&
-        (!scope.severity || f.severity === scope.severity) &&
-        typeof f.project === 'string' && typeof f.repository === 'string' && typeof f.digest === 'string';
     const s = data?.summary;
-    if (!valid(s) || !count(s.projects) || !count(data.max_age_hours) || !data.max_age_hours ||
-        !policies.every(([key]) => count(s[key]) && s[key] <= s.projects) || !Number.isFinite(Date.parse(data.generated_at)) ||
-        !Array.isArray(data.projects) || data.projects.length !== s.projects || !data.projects.every(project) ||
-        data.offset !== (scope.offset || 0) || !count(data.limit) || !data.limit || data.total !== totalFor(s, scope.severity) ||
-        !Array.isArray(data.findings) || !data.findings.every(finding) ||
-        data.findings.length !== Math.min(data.limit, Math.max(0, data.total - data.offset))) {
-        throw Error('The report is incomplete. Refresh to try again.');
+    if (!valid(s) || !count(s.projects) || s.projects > 2000 ||
+        !count(data.max_age_hours) || !data.max_age_hours || data.max_age_hours > 8760 ||
+        typeof data.organizations_enabled !== 'boolean' || (scope.organization && !data.organizations_enabled) ||
+        data.organization !== (scope.organization || '') || !validDate(data.generated_at) ||
+        !Array.isArray(data.projects) || data.projects.length !== s.projects ||
+        !count(data.offset) || data.offset > 100000 || data.offset !== (scope.offset || 0) ||
+        !count(data.limit) || !data.limit || data.limit > 200 || data.total !== totalFor(s, scope.severity) ||
+        !Array.isArray(data.findings) ||
+        data.findings.length !== Math.min(data.limit, Math.max(0, data.total - data.offset))) badReport();
+
+    const projects = new Map(), names = new Set();
+    for (const row of data.projects) {
+        if (!valid(row) || !present(row.name) || !count(row.id) || !row.id ||
+            projects.has(row.id) || names.has(row.name) ||
+            (scope.project && String(row.id) !== scope.project) ||
+            !policies.every(([key]) => typeof row[key] === 'boolean')) badReport();
+        projects.set(row.id, {...row});
+        names.add(row.name);
+    }
+    for (const key of [...counters, ...policies.map(([k]) => k)]) {
+        if (s[key] !== data.projects.reduce((sum, p) => sum + Number(p[key]), 0)) badReport();
+    }
+    for (const row of data.findings) {
+        const project = projects.get(row?.project_id);
+        if (!visible(row, project) || !levels.includes(row.severity) ||
+            row.organization !== data.organization || (scope.severity && row.severity !== scope.severity) ||
+            !validDate(row.observed_at) || !hasEvidence(row) ||
+            Math.abs(Date.parse(row.observed_at) - Date.parse(data.generated_at)) > 1 ||
+            --project[row.severity] < 0) badReport();
     }
     return data;
+}
+
+// Core quotes every cell, doubles quotes inside values and terminates rows
+// with CRLF. Embedded commas and newlines are data, not record boundaries.
+function* records(text) {
+    let pos = 0, row = [];
+    while (pos < text.length) {
+        if (text[pos++] !== '"') badReport();
+        let value = '';
+        for (;;) {
+            const end = text.indexOf('"', pos);
+            if (end < 0) badReport();
+            value += text.slice(pos, end);
+            pos = end + 1;
+            if (text[pos] !== '"') break;
+            value += '"';
+            pos++;
+        }
+        row.push(value);
+        if (text[pos] === ',') pos++;
+        else {
+            if (text.slice(pos, pos + 2) !== '\r\n') badReport();
+            pos += 2;
+            yield row;
+            row = [];
+        }
+    }
+    if (row.length) badReport();
+}
+
+// An export reads a new snapshot. Counts may differ after rescanning, but
+// the selected scope, project identities and filter must still hold.
+export function checkExport(text, data, scope, kind) {
+    const columns = ['project_id', 'project', 'repository', 'digest',
+        ...(kind === 'coverage' ? ['status', 'scanned_at', 'passing', ...levels, 'fixable'] :
+            ['cve', 'package', 'version', 'fixed_version', 'severity', 'scanned_at']),
+        'scanner_uuid', 'report_uuid', 'mime_type', 'scan_generated_at', 'observed_at', 'organization'];
+    const rows = records(text), header = rows.next().value;
+    if (!header || header.length !== columns.length || !columns.every((col,i) => col === header[i])) badReport();
+    const projects = new Map(data.projects.map(p => [String(p.id),p]));
+    let seen = 0, observed;
+    for (const cells of rows) {
+        if (++seen > 10000 || cells.length !== columns.length) badReport();
+        const row = Object.fromEntries(columns.map((col,i) => [col, cells[i]]));
+        if (!visible(row, projects.get(row.project_id)) || (scope.project && row.project_id !== scope.project) ||
+            row.organization !== (scope.organization || '') || !validDate(row.observed_at) ||
+            (observed && observed !== row.observed_at)) badReport();
+        observed = row.observed_at;
+        if (kind === 'findings') {
+            if (!hasEvidence(row) || !levels.includes(row.severity) ||
+                (scope.severity && row.severity !== scope.severity)) badReport();
+            continue;
+        }
+        for (const key of [...levels, 'fixable']) {
+            if (!/^(0|[1-9]\d*)$/.test(row[key])) badReport();
+            row[key] = Number(row[key]);
+        }
+        const complete = row.status === 'fresh' || row.status === 'stale';
+        const passing = row.status === 'fresh' && !row.high && !row.critical;
+        if (!count(totalFor(row)) || row.fixable > totalFor(row) || row.passing !== String(passing) ||
+            (complete && !hasEvidence(row)) || (!complete && (row.scanned_at || totalFor(row) ||
+                !['failed', 'pending', 'missing'].includes(row.status)))) badReport();
+    }
 }
 
 function download(blob, filename) {
@@ -77,13 +167,70 @@ function download(blob, filename) {
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
 
-function overview(data, exportCSV) {
+// This operation asks Core to evaluate the same additional rule as a direct
+// manifest pull. It deliberately makes a new observation, independent of the page.
+function preview(data, request, active, finding) {
+    const box = el('div', '', 'cp-report-preview');
+    const reference = finding ? null : input(box, 'Image manifest', 'project/repository@sha256:…', 460);
+    const message = el('div');
+    message.setAttribute('role', 'status');
+    const button = action(finding ? 'Evaluate this manifest' : 'Evaluate scan policy', async () => {
+        if (!active()) return;
+        button.disabled = true;
+        if (reference) reference.disabled = true;
+        message.textContent = 'Evaluating the additional scan policy…';
+        try {
+            const [name, digest, extra] = finding ?
+                [finding.repository, finding.digest] : reference.value.trim().split('@');
+            const project = data.projects.find(p => name.startsWith(p.name + '/'));
+            if (!project || extra !== undefined || !/^[a-z0-9]+:[a-f0-9]{32,128}$/.test(digest)) {
+                throw Error('Enter a repository in this report and its manifest digest.');
+            }
+            const params = new URLSearchParams({project:String(project.id), repository:name, digest});
+            if (data.organization) params.set('organization', data.organization);
+            const result = await request(endpoint + '/assessment?' + params);
+            if (!active()) return;
+            const verdict = {allow:'Allowed by scan policy', deny:'Denied by scan policy', unconfigured:'No additional scan policy'};
+            if (!result || !present(result.policy) || !Object.hasOwn(verdict, result.policy) || result.project_id !== project.id ||
+                result.repository !== name || result.digest !== digest || result.organization !== data.organization ||
+                !validDate(result.evaluated_at) || !present(result.reason) ||
+                (result.policy === 'allow' && (!validDate(result.scanned_at) || !validDate(result.scan_generated_at) ||
+                    !present(result.report_uuid) || !present(result.scanner_uuid) || !present(result.mime_type)))) badReport();
+            const fields = el('dl');
+            for (const [title, value] of [
+                ['Observed', result.evaluated_at], ['Threshold', result.deny_at], ['Max age', result.max_scan_age],
+                ['Fixable only', result.deny_at && (result.fixable_only ? 'Yes' : 'No')],
+                ['Scanner', result.scanner_uuid], ['Report', result.report_uuid], ['Format', result.mime_type],
+                ['Generated', result.scan_generated_at], ['Completed', result.scanned_at],
+                ['Exception until', result.exception_until],
+            ]) {
+                if (value) fields.append(el('dt', title), el('dd', value));
+            }
+            message.replaceChildren(el('strong', verdict[result.policy]), el('p', result.reason), fields,
+                el('p', 'This checks the direct manifest rule only. Harbor permissions, native checks, links and deployment policies still apply.'));
+            if (finding && result.report_uuid && result.report_uuid !== finding.report_uuid) {
+                message.append(el('p', 'The selected report has changed. Refresh the findings.'));
+            }
+        } catch (err) {
+            if (active()) message.textContent = 'Policy assessment unavailable. ' + err.message;
+        } finally {
+            button.disabled = false;
+            if (reference) reference.disabled = false;
+        }
+    });
+    reference?.addEventListener('input', () => message.replaceChildren());
+    box.append(button, message);
+    return box;
+}
+
+
+function overview(data, exportCSV, assess) {
     const s = data.summary, box = el('div', '', 'cp-report-overview');
     const metrics = el('div', '', 'cp-report-metrics');
     for (const [title, value, note] of [
         ['Image artifacts', s.artifacts, number(s.projects) + (s.projects === 1 ? ' project' : ' projects')],
         ['Fresh scans', s.scanned - s.stale, number(s.stale) + ' stale'],
-        ['Passing artifacts', s.passing, 'Fresh, no high or critical'],
+        ['Fresh, no high or critical', s.passing, 'Fixed coverage metric'],
         ['Fixable findings', s.fixable, 'Across all severities'],
     ]) {
         const card = el('div');
@@ -120,11 +267,17 @@ function overview(data, exportCSV) {
     scan.append(text, csv);
     box.append(metrics, scan);
     if (s.artifacts > 10000) box.append(el('p', 'Select up to 10,000 artifacts to export scan coverage.'));
-    if (s.projects) box.append(controls);
+    if (s.projects) {
+        const assessment = el('details', '', 'cp-report-controls');
+        assessment.append(el('summary', 'Check a manifest against the additional scan policy'),
+            el('p', 'Coverage counts are independent of pull decisions. Use a platform manifest digest from the coverage CSV.'),
+            assess());
+        box.append(controls, assessment);
+    }
     return box;
 }
 
-function finding(row, staleBefore) {
+function finding(row, staleBefore, assess) {
     const detail = el('details', '', 'cp-report-finding'), title = el('summary');
     title.append(el('span', label(row.severity), 'cp-report-' + row.severity),
         el('strong', row.cve || 'No identifier'), el('span', row.package || 'Unknown package'), el('span', row.repository));
@@ -132,7 +285,9 @@ function finding(row, staleBefore) {
     const scanned = Date.parse(row.scanned_at);
     const when = Number.isFinite(scanned) ? time(row.scanned_at) + (scanned < staleBefore ? ' · stale' : '') : '';
     for (const [name, value] of [['Installed', row.version], ['Fixed in', row.fixed_version],
-        ['Scanned', when], ['Digest', row.digest]]) {
+        ['Scanned', when], ['Digest', row.digest], ['Scanner', row.scanner_uuid],
+        ['Report', row.report_uuid], ['Format', row.mime_type], ['Generated', row.scan_generated_at],
+        ['Observed', row.observed_at]]) {
         fields.append(el('dt', name), el('dd', value || 'Not reported'));
     }
     detail.append(title, fields);
@@ -142,10 +297,11 @@ function finding(row, staleBefore) {
         link.href = path;
         detail.append(link);
     }
+    detail.append(assess(row));
     return detail;
 }
 
-function results(data, scope, load, exportCSV) {
+function results(data, scope, load, exportCSV, assess) {
     const {summary:s, offset, limit, total, findings} = data;
     const box = el('div'), top = el('div', '', 'cp-buttons');
     const json = action('JSON · this page', () => {
@@ -183,7 +339,7 @@ function results(data, scope, load, exportCSV) {
     box.append(pager);
     if (offset + limit > 100000 && offset + limit < total) box.append(el('p', 'Narrow the selection to see more results.'));
     const staleBefore = Date.parse(data.generated_at) - data.max_age_hours * 3600000;
-    for (const item of findings) box.append(finding(item, staleBefore));
+    for (const item of findings) box.append(finding(item, staleBefore, assess));
     return box;
 }
 
@@ -222,11 +378,25 @@ export function mountReports(root, {request, isAdmin}) {
     }
     async function load(scope, focus) {
         const current = ++revision;
+        async function guardedRequest(...args) {
+            try { return await request(...args); }
+            catch (err) {
+                if (current === revision && (err.status === 401 || err.status === 403)) {
+                    // An expired session or role change invalidates the entire
+                    // view, including any in-flight downloads and previews.
+                    revision++;
+                    content.replaceChildren();
+                    menu.replaceChildren(all);
+                    status.textContent = 'Report access denied. Check the signed-in account.';
+                }
+                throw err;
+            }
+        }
         const open = content.querySelector('.cp-report-controls')?.open;
         status.textContent = 'Loading report…';
         content.inert = true;
         try {
-            const data = checkReport(await request(reportURL(scope)), scope);
+            const data = checkReport(await guardedRequest(reportURL(scope)), scope);
             if (current !== revision) return;
             selection = scope;
             const hideOrganization = data.organizations_enabled === false;
@@ -246,7 +416,10 @@ export function mountReports(root, {request, isAdmin}) {
                 button.disabled = true;
                 status.textContent = 'Preparing CSV…';
                 try {
-                    const blob = await request(reportURL(scope, kind), {csv:true});
+                    const blob = await guardedRequest(reportURL(scope, kind), {csv:true});
+                    if (current !== revision) return;
+                    if (blob.size > 16 * 1024 * 1024) badReport();
+                    checkExport(await blob.text(), data, scope, kind);
                     if (current !== revision) return;
                     download(blob, 'harbor-' + kind + '.csv');
                     status.textContent = stamp;
@@ -256,7 +429,8 @@ export function mountReports(root, {request, isAdmin}) {
                     button.disabled = false;
                 }
             };
-            content.replaceChildren(overview(data, exportCSV), results(data, scope, load, exportCSV));
+            const assess = row => preview(data, guardedRequest, () => current === revision, row);
+            content.replaceChildren(overview(data, exportCSV, assess), results(data, scope, load, exportCSV, assess));
             const controls = content.querySelector('.cp-report-controls');
             if (open && controls) controls.open = true;
             content.inert = false;

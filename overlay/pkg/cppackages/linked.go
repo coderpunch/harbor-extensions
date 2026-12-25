@@ -71,6 +71,9 @@ func (repos repositories) authorizedLinks(ctx context.Context, source repository
 			if !ok || child.Storage != "harbor" || child.URL != source.URL || child.disabled(ctx) {
 				continue
 			}
+			if !repo.review.permitsLink(child.review) {
+				continue
+			}
 			if !actor.Can(ctx, rbac.ActionPull, projectrbac.NewNamespace(child.ID).Resource(rbac.ResourceRepository)) {
 				continue
 			}

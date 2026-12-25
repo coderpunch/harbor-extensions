@@ -69,7 +69,7 @@ def request(origin, grant, method, path, expected=200, body=None, content_type="
     return run.call(run.session, method, origin + "/v2/" + path, expected, headers=headers, data=body)
 
 
-def push(origin, admin, repo="private/app", tag="latest", payload=b"fixture"):
+def push(origin, admin, repo="private/app", tag="latest", payload=b"fixture", *, filename="sample"):
     """Build a deterministic single-layer OCI image and push it through Core."""
     grant = token(origin, ("admin", admin), repo)
 
@@ -86,7 +86,7 @@ def push(origin, admin, repo="private/app", tag="latest", payload=b"fixture"):
 
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as archive:
-        info = tarfile.TarInfo("sample")
+        info = tarfile.TarInfo(filename)
         info.size = len(payload)
         archive.addfile(info, io.BytesIO(payload))
     config = json.dumps({"architecture": "amd64", "os": "linux", "config": {},

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"math/rand/v2"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -42,6 +43,19 @@ func marshal(records []record) ([]byte, error) {
 				{Key: "harbor.project.id", Value: &common.AnyValue{Value: &common.AnyValue_IntValue{IntValue: r.Project}}},
 				{Key: "harbor.success", Value: &common.AnyValue{Value: &common.AnyValue_BoolValue{BoolValue: r.Successful}}},
 			},
+		}
+		if id := r.journal; id != nil {
+			// Persist both clocks. Replaying a committed event must reproduce
+			// the same projected bytes, even after a different replica takes over.
+			entry.ObservedTimeUnixNano = uint64(id.observed.UnixNano())
+			entry.Attributes = append(entry.Attributes,
+				text("harbor.audit.stream_id", id.stream),
+				&common.KeyValue{Key: "harbor.audit.sequence", Value: &common.AnyValue{Value: &common.AnyValue_IntValue{IntValue: id.sequence}}},
+				&common.KeyValue{Key: "harbor.audit.source_id", Value: &common.AnyValue{Value: &common.AnyValue_IntValue{IntValue: id.source}}},
+			)
+			if id.action != "" {
+				entry.Attributes = append(entry.Attributes, text("harbor.audit.action", id.action), text("harbor.audit.scope_hash", id.scope))
+			}
 		}
 		if r.UserHash != "" {
 			entry.Attributes = append(entry.Attributes, text("user.hash", r.UserHash))
@@ -149,6 +163,14 @@ func (e *exporter) post(ctx context.Context, body []byte, n uint64) (rejected ui
 	case http.StatusOK:
 		// Partial success is final under OTLP. A malformed success could
 		// already have been committed. Retrying it risks duplicating records.
+		if e.cfg.Durable {
+			// An empty protobuf is a valid success message. Do not let an
+			// unrelated empty 200 advance the durable delivery cursor.
+			media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			if err != nil || media != "application/x-protobuf" || len(resp.Header.Values("Content-Type")) != 1 {
+				return n, false, 0
+			}
+		}
 	default:
 		return n, false, 0
 	}

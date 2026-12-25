@@ -1,8 +1,11 @@
 """Run the packaged Harbor transfer worker in a disposable loopback-only Linux namespace."""
+import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import tarfile
 import time
@@ -14,6 +17,12 @@ from fixture import digest, push, registry, request, run, token  # noqa: E402
 from sftp_fixture import sftp  # noqa: E402
 
 FEATURES = "/api/cp/v1/features"
+
+
+def tiny_manifest(destination):
+    files = [{"object": digest(b"synthetic weights"), "path": "model.safetensors", "size": 17}]
+    data = dict(model="demo/tiny", destination=destination, revision="e" * 40, files=files, licenses=["mit"])
+    return dict(files=files, licenses=["mit"], digest=digest(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()))
 
 
 def prepare(work, origin, admin, ca, ssh, profiles):
@@ -36,6 +45,7 @@ def prepare(work, origin, admin, ca, ssh, profiles):
     restore = dict(settings, direction="import", repository=prefix + "restored", digest=digest(manifest))
     # The preview must be available without a Hub request or readable worker secrets.
     model = dict(model="demo/tiny", revision="e" * 40, destination=prefix + "tiny",
+                 approved_manifest=tiny_manifest(prefix + "tiny"),
                  allow_licenses=["mit"], include=["*.safetensors"],
                  robot_file=str(work / "missing"), hf_token_file=str(work / "token"))
     run.local_file(profiles, json.dumps({"profiles": [
@@ -67,8 +77,8 @@ def exercise(work, origin, admin, service, secret, manifest):
         run.check(data["revision"] != old, "Missing settings revision change")
         return next(p for p in data["profiles"] if p["name"] == profile)
 
-    def wait(job_id, status):
-        deadline = time.monotonic() + 25
+    def wait(job_id, status, timeout=25):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             response = run.call(run.session, "GET", service + "/api/v1/jobs/" + job_id,
                                 headers={"Authorization": "Harbor-Secret " + secret})
@@ -90,6 +100,7 @@ def exercise(work, origin, admin, service, secret, manifest):
               restore["preview"] == {"source": "SFTP archive", "revision": digest(manifest),
                                      "destination": prefix + "restored:latest"} and
               model["preview"] == {"source": "demo/tiny", "revision": "e" * 40,
+                                   "manifest": tiny_manifest(prefix + "tiny"),
                                    "destination": prefix + "tiny:" + "e" * 40}, "Incorrect transfer preview")
     reviewed = dict(revision=stale, profile="backup", profileFingerprint=backup["profileFingerprint"])
     api(dict(reviewed, action="schedule", schedule="bad"), 400)
@@ -140,6 +151,106 @@ def exercise(work, origin, admin, service, secret, manifest):
         result = request(origin, grant, "GET", repo + "/blobs/" + expected)
         run.check(digest(result.content) == expected, "Restored blob differs")
     print("PASS pinned SFTP export, digest-pinned import and authenticated OCI round trip")
+    return api, change, wait, archive
+
+
+def recover(work, service, secret, redis_url, worker, api, change, wait, archive):
+    # Only the fixture's private, password-protected Redis DB 2 is touched.
+    db = urlsplit(redis_url)
+    run.check(db.hostname == run.IP and db.port and db.password and db.path == "/2",
+              "Expected disposable scheduler database")
+    prefix = "{transfer_test}:"
+
+    def redis(*args):
+        return subprocess.check_output(
+            ["redis-cli", "--raw", "-h", run.IP, "-p", str(db.port), "-n", "2", *args],
+            env=dict(os.environ, REDISCLI_AUTH=db.password), timeout=5, stderr=subprocess.DEVNULL,
+            text=True).strip()
+
+    def policies():
+        view = run.call(run.session, "GET", service + "/api/v1/jobs/cp-transfer/policies",
+                        headers={"Authorization": "Harbor-Secret " + secret}).json()
+        run.check(view["complete"] is True, "Incomplete policy list")
+        return [p["id"] for p in view["policies"]]
+
+    def repair(schedule_id):
+        old = api()["revision"]
+        request_body = dict(revision=old, profile="backup", action="repair", scheduleID=schedule_id)
+        result = api(request_body)
+        run.check(result["history"][0]["action"] == "repair" and result["history"][0]["target"] == "backup"
+                  and not result["profiles"][0]["schedule_id"], "Repair was not audited")
+        api(request_body, 409)
+        run.check(policies() == [], "Policy survived repair")
+
+    rare = "0 0 0 1 1 *"
+    with worker():
+        run.call(run.session, "GET", service + "/api/v1/jobs/cp-transfer/policies", 401)
+        # Simulate losing a settings commit after Jobservice accepted the request.
+        params = dict(profile="backup", fingerprint=api()["profiles"][0]["profileFingerprint"])
+        request_body = dict(job=dict(name="CP_TRANSFER", parameters=params,
+                                     metadata=dict(kind="Periodic", cron_spec=rare, unique=False)))
+
+        def launch(expected):
+            return run.call(run.session, "POST", service + "/api/v1/jobs", expected,
+                            headers={"Authorization": "Harbor-Secret " + secret}, json=request_body)
+
+        untracked = launch(202).json()["job"]["id"]
+        profile = api()["profiles"][0]
+        run.check(profile["schedule_status"] == "Untracked" and profile["schedule_id"] == untracked,
+                  "Untracked execution not surfaced")
+        launch(500)
+        adopted = change("schedule", "backup", schedule=rare)["schedule_id"]
+        run.check(adopted == untracked and policies() == [untracked], "Duplicated an untracked policy")
+        api(dict(action="repair", profile="backup", revision=api()["revision"], scheduleID=adopted), 409)
+        change("stop", "backup")
+        repair(launch(202).json()["job"]["id"])
+        print("PASS orphaned policy discovery, duplicate refusal, exact adoption and audited retirement")
+        live = change("schedule", "backup", schedule=rare)["schedule_id"]
+        run.check(policies() == [live], "Expected one policy")
+    key = prefix + "job_stats:" + live
+    run.check(redis("HGET", key, "id") == live and redis("DEL", key) == "1", "Could not expire fixture stats")
+    with worker():
+        view = api()
+        run.check(view["profiles"][0]["schedule_status"] == "Missing" and
+                  view["profiles"][0]["schedule_active"] and policies() == [live],
+                  "Expected a live policy with missing statistics after restart")
+        api(dict(action="repair", profile="backup", revision=view["revision"], scheduleID="e" * 24), 409)
+        run.check(policies() == [live], "Wrong handle affected a live policy")
+        repair(live)
+        orphan = change("schedule", "backup", schedule=rare)["schedule_id"]
+        run.check(policies() == [orphan], "Replacement policy missing")
+    print("PASS restart, lost job statistics, stale repair rejection and verified exact policy removal")
+    run.check(redis("DEL", prefix + "period:policies") == "1", "Could not expire fixture policy")
+    with worker():
+        wait(orphan, "Scheduled")
+        missing = api()["profiles"][0]
+        run.check(missing["schedule_status"] == "Missing" and not missing["schedule_active"],
+                  "Stale job statistics confused with an active policy")
+        repair(orphan)
+        expired = change("schedule", "backup", schedule=rare)["schedule_id"]
+        run.check(policies() == [expired], "Replacement policy missing")
+    print("PASS lost policy detected despite surviving Scheduled status")
+    keys = redis("KEYS", prefix + "*").splitlines()
+    run.check(prefix + "period:policies" in keys and all(k.startswith(prefix) for k in keys),
+              "Unexpected disposable worker namespace")
+    run.check(redis("DEL", *keys) == str(len(keys)), "Could not reset scheduler data")
+    with worker():
+        run.check(policies() == [], "Expected an empty replacement scheduler")
+        missing = api()["profiles"][0]
+        run.check(missing["schedule_status"] == "Missing" and not missing["schedule_active"],
+                  "Active policy reported on an empty scheduler")
+        repair(expired)
+        archive.unlink()
+        before = (work / "connections").stat().st_size
+        epoch = (int(time.time() + 10) // 60 + 1) * 60
+        spec = time.strftime("0 %M %H %d %m *", time.gmtime(epoch))
+        scheduled = change("schedule", "backup", schedule=spec)["schedule_id"]
+        run.check(policies() == [scheduled], "Expected exactly one replacement")
+        wait(f"{scheduled}@{epoch}", "Success", timeout=100)
+        change("stop", "backup")
+        run.check(archive.is_file() and (work / "connections").stat().st_size == before + 1 and policies() == [],
+                  "Expected one timed SFTP transfer")
+    print("PASS empty scheduler recovery, one replacement and one timed SFTP execution")
 
 
 def main():
@@ -168,9 +279,16 @@ def main():
             for name in ("CORE_URL", "JOBSERVICE_SECRET", "CORE_SECRET", "HARBOR_TRANSFER_CONFIG",
                          "SSL_CERT_FILE", "PGSSLROOTCERT", "KEY_PATH"):
                 worker[name] = core[name]
-            with run.process("jobservice", work, worker, args.jobservice, "-c", config) as proc:
-                run.ready(proc, service + "/api/v1/stats", str(ca), "Jobservice")
-                exercise(work, origin, admin, service, core["CORE_SECRET"], image)
+
+            @contextlib.contextmanager
+            def start_worker():
+                with run.process("jobservice", work, worker, args.jobservice, "-c", config) as proc:
+                    run.ready(proc, service + "/api/v1/stats", str(ca), "Jobservice")
+                    yield
+
+            with start_worker():
+                checks = exercise(work, origin, admin, service, core["CORE_SECRET"], image)
+            recover(work, service, core["CORE_SECRET"], redis, start_worker, *checks)
 
 
 if __name__ == "__main__":

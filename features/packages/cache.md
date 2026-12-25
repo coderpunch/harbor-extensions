@@ -85,8 +85,10 @@ required entry fails validation. Check older versions too.
 For Go, Maven and Homebrew, Core checks paths and basic payload structure,
 including archive magic, and verifies `X-Checksum-Sha256` when supplied.
 Native client checks still matter. A checksum from the same service cannot
-establish publisher identity. The cache does not run downloaded code,
-inspect every archive entry, verify publisher signatures or scan packages.
+establish publisher identity. The cache does not execute or scan downloaded
+packages. [Signed package review](review.md) can require approvals from a
+publisher and a separate reviewer before storing or serving immutable
+payloads. Warm hits require current approvals too.
 
 ## Refresh and storage
 

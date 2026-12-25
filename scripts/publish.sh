@@ -77,6 +77,11 @@ cosign verify-blob "${verify[@]}" --bundle release/release.sigstore.json release
   echo
   echo 'Each signed multi-platform image has signed SLSA provenance and an SPDX SBOM.'
   echo
+  if [[ -z ${MAINTENANCE_LINE:-} ]]; then
+    echo "**Before upgrading from cp.14 or earlier**, drain old Events queues and migrate model profiles."
+    echo "See the [upgrade steps]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#choose-a-rollout-order) for applicable features and restore checks."
+    echo
+  fi
   jq -r '.tag as $tag | .images[] | "* `\(.image):\($tag)@\(.digest)`"' release/release.json
   echo
   echo "[Verification instructions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/signing/README.md)"

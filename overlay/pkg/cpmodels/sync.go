@@ -129,6 +129,11 @@ func run(ctx context.Context, config json.RawMessage, rt http.RoundTripper) erro
 	if err != nil {
 		return err
 	}
+	// Re-evaluate on every run, including repeated periodic executions.
+	// No file download or registry request is allowed before this check.
+	if !p.matchesApproval(files, licenses) {
+		return errors.New("resolved model selection differs from the approved manifest")
+	}
 	s.root, err = os.MkdirTemp("", "harbor-model-")
 	if err != nil {
 		return errors.New("cannot allocate model staging directory")

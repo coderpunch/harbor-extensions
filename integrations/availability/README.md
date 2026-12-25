@@ -86,6 +86,11 @@ render. Restart affected workloads after rotating environment references.
 
 ## Render and deploy
 
+For an installation with opt-in extensions, follow the
+[feature profile procedure](feature-profile.md) after preparing the six
+digests. Use its paired chart and values in place of the baseline render
+below. Keep the same profile for guarded updates.
+
 Copy `site.example.json` for each region. Set its six nonsecret fields.
 Review the actual published release and save a JSON object of six image
 index digests outside this directory. Each value is `sha256:` plus 64
@@ -209,11 +214,17 @@ cannot prove blob availability.
 
 ## Guarded switchover
 
+For a cold checkpoint involving external PostgreSQL, Redis and S3,
+use the [Kubernetes backend verification procedure](ha_controller.md).
+It requires access to both control planes and the backend services.
+
 **Harbor's read-only control is installation-wide.** Use this procedure
 only for two dedicated sites with the same projects and the same intended
 writer. Both sites must be reachable and healthy. Never use it for split
-project ownership, proxy caches or an unreachable former writer. There
-is no forced promotion.
+project ownership or an unreachable former writer. Proxy caches require
+the separate [managed cache plan](proxy-promotion.md), matching private
+bindings, warm content and local-only reads. That exception applies only
+to planned switching and rollback. There is no forced promotion.
 
 Run the deterministic offline drill before the first maintenance window.
 It uses two in-memory sites and exercises the same checks as the CLI,
@@ -339,7 +350,9 @@ Use only one capture schedule for a site.
 
 The [capture and recovery guide](backup.md) covers PostgreSQL, mounted
 registry data, deployment configuration, key handling and an isolated
-restore that issues a receipt for the [upgrade tool](../upgrades/README.md).
+restore. Before using the [upgrade tool](../upgrades/README.md),
+[prove private access](capture.md#prove-private-access-before-an-upgrade).
+A data-only restore receipt cannot authorize an upgrade.
 The [service](systemd/harbor-backup.service) and [timer](systemd/harbor-backup.timer)
 opt into a daily capture at 02:00 UTC. No units run on checkout or install.
 

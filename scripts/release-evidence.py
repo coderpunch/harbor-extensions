@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import tarfile
 from uuid import uuid4
 
@@ -217,6 +218,17 @@ def main():
     try:
         with tarfile.open(args.archive, "r:") as tf:
             result = predicates(Archive(tf), args.digest, os.environ)
+        image = result["provenance"]["buildDefinition"]["externalParameters"]["image"]
+        if "/harbor-portal:" in image and "/harbor-portal:v2.15." not in image:
+            # Regenerate from both actual platform layers even at signing time.
+            # Do not trust a build job to provide the attestation being signed.
+            generator = runpy.run_path(str(Path(__file__).with_name("portal-inventory.py")))
+            frontend = generator["generate"](args.archive, args.digest)
+            aggregate = result["spdx"]
+            aggregate["packages"].extend(frontend["packages"])
+            aggregate["relationships"].extend(frontend["relationships"])
+            aggregate["creationInfo"]["comment"] += frontend["creationInfo"]["comment"]
+            aggregate["creationInfo"]["creators"].extend(frontend["creationInfo"]["creators"])
         args.output.mkdir(parents=True, exist_ok=True)
         for name, data in result.items():
             (args.output / f"{name}.json").write_text(

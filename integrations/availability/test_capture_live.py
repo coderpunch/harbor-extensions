@@ -44,11 +44,45 @@ def verify_trial(root, record):
     outcome = verify_capture.run(policy, True)
     receipt, = receipts.glob("*.json")
     saved = json.loads(receipt.read_bytes())
-    harness.check(all(outcome[field] == saved[field] == record[field] for field in ("sha256", "source"))
+    harness.check(saved["schema"] == backup.RESTORE and
+                  all(outcome[field] == saved[field] == record[field] for field in ("sha256", "source"))
                   and not list((root / "scratch").iterdir()), "Recovery evidence or cleanup mismatch")
     harness.check(verify_capture.run(policy, False)["dry_run"] and list(receipts.glob("*.json")) == [receipt],
                   "Verification preview after restoration modified the receipt set")
     print("PASS automatic archive verification, recovery receipt and scratch cleanup")
+
+
+def readiness_trial(args, root, record, expected):
+    # The original site is gone. The only image bytes and grants available to
+    # this fresh Core come from the selected ciphertext.
+    policy = dict(source=drill.WEST, revision="7", records=str(root / "trusted"), archives=str(root / "output"),
+                  scratch=str(root / "scratch"), keyring=str(root / "keys"), receipts=str(root / "receipts"),
+                  maxAgeHours=24)
+    (root / "trusted").mkdir(mode=0o700)
+    capture.record(root / "trusted" / (record["sha256"] + ".json"),
+                   {k: record[k] for k in ("source", "revision", "created", "sha256", "archive")})
+    reader = harness.local_file(root / "reader", expected.reader[1])
+    probe = dict(core=str(args.core), migrations=str(args.migrations), coreSHA256=capture.file_digest(args.core),
+                 repository=drill.REPO, tag="latest", digest=drill.digest(expected.manifest),
+                 user=expected.reader[0], passwordFile=str(reader))
+    preview = verify_capture.run(policy, False, probe)
+    harness.check(preview["dry_run"] and preview["schema"] == backup.READY, "Wrong rehearsal preview")
+    outsider = harness.local_file(root / "outsider", expected.outsider[1])
+    try:
+        verify_capture.run(policy, True, dict(probe, user=expected.outsider[0], passwordFile=str(outsider)))
+    except backup.Refused:
+        harness.check(not list((root / "receipts").glob("readiness-*.json"))
+                      and not list((root / "scratch").iterdir()), "Failed access published a proof or leaked data")
+    else:
+        raise RuntimeError("Unrelated account authorized a private pull")
+    print("PASS unrelated account failed to produce upgrade evidence")
+    result = verify_capture.run(policy, True, probe)
+    receipt = json.loads(Path(result["receipt"]).read_bytes())
+    backup.require_readiness(receipt)
+    harness.check(receipt["sha256"] == record["sha256"] and receipt["checks"]["image"] == probe["digest"]
+                  and receipt["checks"]["verifiedBlobs"] == 2 and not list((root / "scratch").iterdir()),
+                  "Private pull receipt mismatch or residual plaintext")
+    print("PASS isolated upgrade readiness, exact private image pull, graph verification and anonymous denial")
 
 
 def capture_trial(root, source, ca, site):
@@ -166,6 +200,7 @@ def main():
                         "--export", env=env)
             data, expected, key_digest = origin_trial(args, root, health)
             # The source services and all their state have been destroyed.
+            readiness_trial(args, root, data, expected)
             with drill.database(root, env, ca, key) as (port, password):
                 target = drill.restore(root, data, port)
                 harness.check(drill.digest((target / "configuration/app.conf").read_bytes()) ==

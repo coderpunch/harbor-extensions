@@ -38,6 +38,9 @@ case $component in
     docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
       nginx -t
       cd /usr/share/nginx/html
+      sha256sum -c /usr/share/harbor-build/SHA256SUMS >/dev/null
+      test -s cp/transfers.js
+      test -s swagger-ui.bundle.js
       grep -q /cp/panel.js index.html
       for module in panel organizations reports settings packages identity; do
         test -s "cp/$module.js"

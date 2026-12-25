@@ -90,7 +90,20 @@ export function clientGuide(origin, project, route) {
         publish:route.publish === true && mode !== 'cache' ? guide.publish : undefined};
 }
 
-export function usage(format, name, {version, yanked}) {
+function pythonFiles({pypi}) {
+    if (typeof pypi?.source !== 'boolean' || typeof pypi.wheel !== 'boolean' ||
+        typeof pypi.generic_py3 !== 'boolean' || (pypi.generic_py3 && !pypi.wheel)) {
+        return 'File types unavailable. Check the project index before downloading.';
+    }
+    if (!pypi.wheel) return pypi.source ?
+        'Source distribution only. Review the source in an isolated environment before building.' :
+        'No files are available for this version.';
+    const files = pypi.source ? 'Wheel and source distribution.' : 'Wheel only.';
+    return files + (pypi.generic_py3 ? ' A generic Python 3 wheel is available.' :
+        ' Check the required Python version, ABI and platform on the target machine before downloading.');
+}
+
+export function usage(format, name, {version, yanked, pypi}) {
     if (yanked || !validVersion(version) || !validName(format, name)) return [];
     switch (format) {
         case 'cargo': return [
@@ -98,7 +111,8 @@ export function usage(format, name, {version, yanked}) {
             ['Install binary crate', "cargo install " + name + " --registry harbor --version '=" + version + "'"],
         ];
         case 'npm': return [['Install', 'npm install ' + name + '@' + version]];
-        case 'pypi': return [['Download wheel', 'python3 -m pip download --only-binary=:all: --no-deps ' + name + '==' + version]];
+        case 'pypi': return pypi?.wheel === true && pypi.generic_py3 === true && typeof pypi.source === 'boolean' ?
+            [['Download wheel', 'python3 -m pip download --only-binary=:all: --no-deps ' + name + '==' + version]] : [];
         case 'maven': return [['Fetch artifact', 'mvn dependency:get -Dartifact=' + name + ':' + version]];
         case 'go': return [['Fetch module', 'go mod download ' + name + '@' + version]];
         case 'homebrew': return [['Fetch current bottle', 'brew fetch --force-bottle ' + name]];
@@ -183,7 +197,8 @@ function detailPanel(container, route, requested, data, changeVersion) {
             body.append(el('p', 'Yanked. Choose another version for new installations. Existing lockfiles may still use it.', 'cp-pkg-warning'));
         } else {
             const commands = usage(format, name, row);
-            if (!commands.length) body.append(el('p', 'No command available for this version.'));
+            if (format === 'pypi') body.append(el('p', pythonFiles(row)));
+            else if (!commands.length) body.append(el('p', 'No command available for this version.'));
             for (const args of commands) body.append(snippet(...args));
         }
         if (format === 'cargo') {

@@ -18,6 +18,15 @@ import (
 
 const portalVersionLimit = 4096
 
+// Only non-yanked files count. The Portal can't infer a client's Python,
+// ABI or OS from a browser session, so distinguish unrestricted Python 3
+// wheels from those that need a compatibility check.
+type portalPyPI struct {
+	Source     bool `json:"source"`
+	Wheel      bool `json:"wheel"`
+	GenericPy3 bool `json:"generic_py3"`
+}
+
 var (
 	errPortalSelector = errors.New("invalid package selector")
 	portalMavenName   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*:[A-Za-z0-9_][A-Za-z0-9._-]*$`)
@@ -64,6 +73,7 @@ func (repo repository) portalCachedIndex(ctx context.Context, store nativeStore,
 
 func (repo repository) loadPortalPackage(ctx context.Context, store nativeStore, pkg *portalPackage, version string) error {
 	versions := map[string]bool{}
+	var python portalPyPICatalog
 	name := pkg.Name
 	switch repo.Format {
 	case "nix":
@@ -113,41 +123,13 @@ func (repo repository) loadPortalPackage(ctx context.Context, store nativeStore,
 		}
 		name = pypiNormalized(name)
 		pkg.Name = name
-		files := map[string]bool{}
-		if repo.Upstream == nil {
-			index, err := pypiLoad(ctx, store)
-			if err != nil {
-				return err
-			}
-			for f := range index[name] {
-				files[f] = true
-			}
-		} else {
-			raw, err := repo.portalIndex(ctx, store, "simple/"+name+"/", "", cacheIndexLimit)
-			if err != nil {
-				return err
-			}
-			var project pypiProject
-			if json.Unmarshal(raw, &project) != nil || project.Name != name {
-				return errIntegrity
-			}
-			for _, f := range project.Files {
-				files[f.Filename] = f.Yanked == nil || f.Yanked == false
-			}
+		var err error
+		python, err = repo.portalPythonFiles(ctx, store, name)
+		if err != nil {
+			return err
 		}
-		for filename, available := range files {
-			if !pypiCacheFilename(name, filename) {
-				return errIntegrity
-			}
-			var v string
-			if strings.HasSuffix(filename, ".whl") {
-				v = strings.Split(filename, "-")[1]
-			} else {
-				stem := strings.TrimSuffix(strings.TrimSuffix(filename, ".tar.gz"), ".zip")
-				v = stem[strings.LastIndexByte(stem, '-')+1:]
-			}
-			// A Python release remains available if any file has not been yanked.
-			versions[v] = versions[v] || available
+		for v, files := range python {
+			versions[v] = files.Source || files.Wheel
 		}
 	case "go":
 		path, err := module.EscapePath(name)
@@ -240,7 +222,7 @@ func (repo repository) loadPortalPackage(ctx context.Context, store nativeStore,
 		return errIntegrity
 	}
 	for v, available := range versions {
-		entry := portalVersion{Version: v}
+		entry := portalVersion{Version: v, PyPI: python[v]}
 		if !available {
 			yanked := true
 			entry.Yanked = &yanked
@@ -250,4 +232,73 @@ func (repo repository) loadPortalPackage(ctx context.Context, store nativeStore,
 	// Lexical display order alone never defines the latest release.
 	sort.Slice(pkg.Versions, func(i, j int) bool { return pkg.Versions[i].Version > pkg.Versions[j].Version })
 	return nil
+}
+
+type portalPyPICatalog map[string]*portalPyPI
+
+func (catalog portalPyPICatalog) add(name string, file pypiFile) error {
+	filename := file.Filename
+	if !pypiCacheFilename(name, filename) || len(file.RequiresPython) > 512 {
+		return errIntegrity
+	}
+	var version string
+	wheel := strings.HasSuffix(filename, ".whl")
+	if wheel {
+		version = strings.Split(filename, "-")[1]
+	} else {
+		stem := strings.TrimSuffix(strings.TrimSuffix(filename, ".tar.gz"), ".zip")
+		version = stem[strings.LastIndexByte(stem, '-')+1:]
+	}
+	files := catalog[version]
+	if files == nil {
+		if len(catalog) >= portalVersionLimit {
+			return errIntegrity
+		}
+		files = &portalPyPI{}
+		catalog[version] = files
+	}
+	// Keep a fully yanked release visible, but no withdrawn file may enable a command.
+	if file.Yanked != nil && file.Yanked != false {
+		return nil
+	}
+	if !wheel {
+		files.Source = true
+		return nil
+	}
+	files.Wheel = true
+	if file.RequiresPython == "" && (strings.HasSuffix(filename, "-py3-none-any.whl") ||
+		strings.HasSuffix(filename, "-py2.py3-none-any.whl")) {
+		files.GenericPy3 = true
+	}
+	return nil
+}
+
+func (repo repository) portalPythonFiles(ctx context.Context, store nativeStore, name string) (portalPyPICatalog, error) {
+	catalog := make(portalPyPICatalog)
+	if repo.Upstream == nil {
+		index, err := pypiLoad(ctx, store)
+		if err != nil {
+			return nil, err
+		}
+		for filename, record := range index[name] {
+			if err := catalog.add(name, pypiFile{Filename: filename, RequiresPython: record.RequiresPython}); err != nil {
+				return nil, err
+			}
+		}
+		return catalog, nil
+	}
+	raw, err := repo.portalIndex(ctx, store, "simple/"+name+"/", "", cacheIndexLimit)
+	if err != nil {
+		return nil, err
+	}
+	var project pypiProject
+	if json.Unmarshal(raw, &project) != nil || project.Name != name {
+		return nil, errIntegrity
+	}
+	for _, file := range project.Files {
+		if err := catalog.add(name, file); err != nil {
+			return nil, err
+		}
+	}
+	return catalog, nil
 }

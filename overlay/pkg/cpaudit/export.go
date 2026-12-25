@@ -25,6 +25,7 @@ type exporter struct {
 	otlp, jsonQueue                       chan record
 	dropped, rejected, delivered, retries atomic.Uint64
 	jsonDrops, jsonErrors                 atomic.Uint64
+	pending, blocked, gap, dbErrors       atomic.Uint64
 	client                                *http.Client
 	auth                                  string
 	stdout                                io.Writer
@@ -42,6 +43,7 @@ type record struct {
 	Project      int64     `json:"project_id"`
 	Resource     string    `json:"resource"`
 	Successful   bool      `json:"successful"`
+	journal      *identity
 	peer
 }
 

@@ -6,6 +6,10 @@ from pathlib import Path
 import re
 import sys
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from feature_profile import chart_bytes, compile_profile
 
 CUSTOM = ("core", "portal", "jobservice")
 OFFICIAL = ("registry", "registryctl", "exporter")
@@ -32,7 +36,7 @@ def redis_env(name, key):
     return {"name": name, "valueFrom": {"secretKeyRef": {"name": "ha-redis", "key": key}}}
 
 
-def generate(site, release, digests):
+def generate(site, release, digests, features=None):
     if not re.fullmatch(r"v2\.16\.0-cp\.[1-9][0-9]*(?:\.[1-9][0-9]*)?", release):
         raise ValueError("expected a published v2.16.0-cp.N release")
     if digests is not None:
@@ -118,6 +122,10 @@ def generate(site, release, digests):
     for component in CUSTOM:
         values[component]["image"] = {"repository": "ghcr.io/coderpunch/harbor-" + component,
                                       "tag": tag(component)}
+    if features is not None:
+        profile = compile_profile(features)
+        for component, extra in profile.env.items():
+            values[component]["extraEnvVars"].extend(extra)
     return values
 
 
@@ -125,6 +133,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--site", type=Path, required=True)
     parser.add_argument("--release", required=True)
+    parser.add_argument("--features", type=Path, help="Reviewed feature profile, without credentials")
+    parser.add_argument("--chart", type=Path, help="Original pinned upstream chart when using --features")
+    parser.add_argument("--prepared-chart", type=Path, help="New chart file to install alongside the generated values")
     version = parser.add_mutually_exclusive_group(required=True)
     version.add_argument("--digests", type=Path, help="JSON object of image index digests")
     version.add_argument("--preview-unpinned", action="store_true", help="render only for inspection")
@@ -134,7 +145,17 @@ def main():
         digests = read_json(args.digests) if args.digests else None
         if args.digests and digests is None:
             raise ValueError("empty digest lock")
-        result = generate(site, args.release, digests)
+        if any((args.features, args.chart, args.prepared_chart)):
+            if not all((args.features, args.chart, args.prepared_chart, args.digests)):
+                raise ValueError("--features, --chart, --prepared-chart and --digests are required together")
+            features = read_json(args.features)
+            profile = compile_profile(features)
+            result = generate(site, args.release, digests, features)
+            data = chart_bytes(args.chart, profile)
+            with args.prepared_chart.open("xb") as output:
+                output.write(data)
+        else:
+            result = generate(site, args.release, digests)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     json.dump(result, sys.stdout, indent=2)

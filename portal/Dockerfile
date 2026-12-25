@@ -1,12 +1,12 @@
-FROM goharbor/harbor-portal:v2.16.0@sha256:58f6b3f0e2a1ba17c1305e76a817421647fba10671030b8b5aa1cf7819d5eecd AS portal
+FROM --platform=$BUILDPLATFORM goharbor/harbor-portal:v2.16.0@sha256:58f6b3f0e2a1ba17c1305e76a817421647fba10671030b8b5aa1cf7819d5eecd AS portal
 
-# Run the transformation on the build host even for a foreign target.
-FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS assets
-COPY --from=portal /usr/share/nginx/html/index.html /build/index.html
-RUN set -eu; html=/build/index.html; \
-    grep -q '</head>' "$html"; \
-    sed -i 's|</head>|<link rel="stylesheet" href="/cp/panel.css"><script type="module" src="/cp/panel.js"></script></head>|' "$html"; \
-    grep -q 'cp/panel.js' "$html"
+# Rebuild both apps from the same immutable source as Core. The official
+# image supplies only the published API schema, never executable JS.
+FROM --platform=$BUILDPLATFORM node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f AS assets
+WORKDIR /build
+COPY scripts/prepare.sh portal/build/ ./
+COPY --from=portal /usr/share/nginx/html/swagger.json /build/swagger.json
+RUN --mount=type=cache,target=/root/.npm bash compile.sh
 
 COPY <<'NGINX' /build/nginx.conf
 worker_processes auto;
@@ -34,13 +34,13 @@ http {
 }
 NGINX
 
-# Preserve Alpine's package inventory. Use the official Portal only for its
-# static files, including Swagger UI. The Helm chart mounts its own nginx.conf.
+# Keep build evidence outside the document root. Helm mounts its own nginx.conf.
 FROM nginx:stable-alpine-slim@sha256:2192246648c6f5e77d39051cc572201eca0eb006a4bad0347eeab4768415b682
 # Require the patched BusyBox family and zlib from the base image's signed repositories.
 RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' 'zlib>=1.4-r0'
-COPY --from=portal /usr/share/nginx/html/ /usr/share/nginx/html/
-COPY --from=assets /build/index.html /usr/share/nginx/html/index.html
+RUN rm -rf /usr/share/nginx/html
+COPY --from=assets /build/html/ /usr/share/nginx/html/
+COPY --from=assets /build/evidence/ /usr/share/harbor-build/
 COPY --from=assets /build/nginx.conf /etc/nginx/nginx.conf
 COPY portal/assets/ /usr/share/nginx/html/cp/
 USER 10000:10000

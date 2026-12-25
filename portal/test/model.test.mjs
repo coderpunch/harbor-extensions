@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-    adminEnabled, artifactLink, artifactURL, availableRobot, cronExpression, parsePolicy, portalFlags,
+    adminEnabled, artifactLink, artifactURL, availableRobot, cronExpression, isHarborAdmin, parsePolicy, portalFlags,
     projectLinks, readBookmarks, record, refreshSeconds, repository, robotBinding, themeOverrides, viewPath,
 } from '../assets/model.js';
 
@@ -25,18 +25,29 @@ test('the SAML login switch can only come from the mounted Portal file', () => {
     assert.equal(portalFlags({...off, saml:true}, {saml:false}).saml, true);
 });
 
-test('privileged tabs require each flag and administrator status', () => {
-    const admin = {sysadmin_flag:true};
+test('effective administrator status matches Harbor for local and external roles', () => {
+    for (const sysadmin_flag of [true, false, null, undefined, 'true', 1]) {
+        for (const admin_role_in_auth of [true, false, null, undefined, 'true', 1]) {
+            assert.equal(isHarborAdmin({sysadmin_flag, admin_role_in_auth}),
+                sysadmin_flag === true || admin_role_in_auth === true);
+        }
+    }
+});
+
+test('privileged tabs require each flag and an effective system administrator', () => {
     for (const name of ['workloadIdentity', 'administration', 'reports']) {
         const flags = {[name]:true};
-        for (const stale of [null, {}, {sysadmin_flag:'true'}, {sysadmin_flag:false}]) {
+        for (const stale of [null, {}, {sysadmin_flag:'true'}, {sysadmin_flag:false}, {admin_role_in_auth:'true'},
+            {admin_role_in_auth:false, sysadmin_flag:false}, {has_admin_role:true}]) {
             assert.equal(adminEnabled(flags, stale, name), false);
         }
-        assert.equal(adminEnabled({[name]:'true'}, admin, name), false);
-        assert.equal(adminEnabled({}, admin, name), false);
-        assert.equal(adminEnabled(flags, admin, name), true);
+        for (const admin of [{sysadmin_flag:true}, {sysadmin_flag:false, admin_role_in_auth:true}]) {
+            assert.equal(adminEnabled({[name]:'true'}, admin, name), false);
+            assert.equal(adminEnabled({}, admin, name), false);
+            assert.equal(adminEnabled(flags, admin, name), true);
+            assert.equal(adminEnabled({bookmarks:true}, admin, 'bookmarks'), false);
+        }
     }
-    assert.equal(adminEnabled({bookmarks:true}, admin, 'bookmarks'), false);
 });
 
 test('saved routes exclude external URLs, login flows, fragments and unknown parameters', () => {

@@ -74,13 +74,14 @@ func TestLocalPubSub(t *testing.T) {
 		}
 	}
 
-	q, err := openQueue(filepath.Join(t.TempDir(), "queue.db"), 1<<20, []string{"local"})
+	dest := Destination{Name: "local", Kind: "pubsub", BrokerConfig: BrokerConfig{PubSubTopic: topic}}
+	q, err := openQueue(filepath.Join(t.TempDir(), "queue.db"), 1<<20, []Destination{dest})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer q.db.Close()
 	sender := &pubsubSender{client: client, topic: topic}
-	dest := Destination{Name: "local", Kind: "pubsub", BrokerConfig: BrokerConfig{PubSubTopic: topic}}
+
 	ingress := handler(token, "", []Destination{dest}, q)
 	if res := incoming(ingress, "POST", "/events", "Bearer "+token, "application/json", push); res.Code != http.StatusAccepted {
 		t.Fatalf("unexpected ingress status %d", res.Code)

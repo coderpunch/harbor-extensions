@@ -75,6 +75,25 @@ labels and the binding of each input statement to its platform manifest.
   present on both platforms appears twice. File records and file verification
   details remain in the original BuildKit documents. The aggregate marks
   packages with `filesAnalyzed: false`.
+* The current Portal also has one shared frontend inventory. The
+  [generator](../scripts/portal-inventory.py) verifies both platform
+  filesystems, upstream revision, npm lock digests, asset checksums and
+  entry points before signing. Records starting with `SPDXRef-frontend-angular-`
+  and `SPDXRef-frontend-swagger-` contain the production lock closure and
+  Angular license-listed helpers. Each npm checksum covers the source tarball.
+  The creation comment includes the hash of the asset manifest. Bundling
+  can remove unused dependencies. The records describe build inputs and
+  do not establish which functions execute. Custom `cp/` modules have no
+  npm dependencies and are covered by the signed image digest.
+
+To reproduce the frontend portion from a current release archive, check
+out the exact signed revision, verify the inventory and archive as above,
+then run the following from the project root.
+
+```sh
+python3 -I -B scripts/portal-inventory.py --archive harbor-portal.oci.tar \
+  --digest "$(jq -er .images.portal.digest release.json)" --output frontend.spdx.json
+```
 
 The generator writes predicates only. The [publish job](../scripts/publish.sh)
 signs the index and attaches both predicates using `cosign attest` against

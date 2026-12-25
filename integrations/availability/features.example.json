@@ -1,0 +1,27 @@
+{
+  "schema": "coderpunch.harbor/features-v1",
+  "core": {
+    "management": true,
+    "organizations": true,
+    "reports": true,
+    "reportMaxAgeHours": 24,
+    "portalDefaults": {"bookmarks": true, "workloadIdentity": true}
+  },
+  "jobSpreadSeconds": 59,
+  "secrets": {
+    "workloadIdentity": {"name": "cp-robot-bindings-v2"},
+    "saml": {"name": "cp-saml-v1", "files": ["idp.pem"]},
+    "packages": {"name": "cp-packages-v3", "files": ["authorization"]},
+    "transfers": {"name": "cp-transfers-v2"},
+    "worker": {"name": "cp-transfer-credentials-v1", "files": ["robot.json", "id_ed25519"]}
+  },
+  "portal": {
+    "administration": true,
+    "bookmarks": true,
+    "organizations": true,
+    "reports": true,
+    "workloadIdentity": true,
+    "saml": true,
+    "packages": true
+  }
+}

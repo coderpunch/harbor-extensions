@@ -78,6 +78,7 @@ func (s *summary) add(p project) {
 type report struct {
 	GeneratedAt   time.Time         `json:"generated_at"`
 	MaxAgeHours   int               `json:"max_age_hours"`
+	Organization  string            `json:"organization"`
 	Organizations bool              `json:"organizations_enabled"`
 	Summary       summary           `json:"summary"`
 	Projects      []project         `json:"projects"`
@@ -87,8 +88,8 @@ type report struct {
 	Limit         int               `json:"limit"`
 }
 
-var findingColumns = []string{"project_id", "project", "repository", "digest", "cve", "package", "version", "fixed_version", "severity", "scanned_at"}
-var coverageColumns = []string{"project_id", "project", "repository", "digest", "status", "scanned_at", "passing", "critical", "high", "medium", "low", "unknown", "none", "fixable"}
+var findingColumns = []string{"project_id", "project", "repository", "digest", "cve", "package", "version", "fixed_version", "severity", "scanned_at", "scanner_uuid", "report_uuid", "mime_type", "scan_generated_at", "observed_at", "organization"}
+var coverageColumns = []string{"project_id", "project", "repository", "digest", "status", "scanned_at", "passing", "critical", "high", "medium", "low", "unknown", "none", "fixable", "scanner_uuid", "report_uuid", "mime_type", "scan_generated_at", "observed_at", "organization"}
 
 // Quote every cell, double embedded quotes and force formula-like values to
 // text, including when preceded by invisible space or format characters.
@@ -149,7 +150,7 @@ func (s *service) read(ctx context.Context, f filter) ([]byte, error) {
 	}
 	defer rows.Close()
 	out := report{
-		GeneratedAt: now, MaxAgeHours: s.maxAgeHours, Organizations: s.organizations,
+		GeneratedAt: now, Organization: f.organization, MaxAgeHours: s.maxAgeHours, Organizations: s.organizations,
 		Projects: []project{}, Findings: []json.RawMessage{}, Limit: f.limit, Offset: f.offset,
 	}
 	var csv bytes.Buffer

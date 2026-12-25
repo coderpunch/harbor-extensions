@@ -1,0 +1,20 @@
+{
+  "queue_mib": 256,
+  "destinations": [
+    {
+      "name": "audit",
+      "source": "audit",
+      "kind": "sns",
+      "sns_topic_arn": "arn:aws:sns:us-east-1:123456789012:harbor-audit",
+      "queue_mib": 192
+    },
+    {
+      "name": "notifications",
+      "source": "webhook",
+      "kind": "webhook",
+      "url": "https://automation.example.org/harbor",
+      "hmac_env": "SIGNING_KEY",
+      "queue_mib": 64
+    }
+  ]
+}

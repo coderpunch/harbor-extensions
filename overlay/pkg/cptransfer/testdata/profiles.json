@@ -41,6 +41,19 @@
         "allow_licenses": ["mit"],
         "include": ["*.safetensors", "*.json", "README.md"],
         "exclude": ["*/*"],
+        "approved_manifest": {
+          "licenses": [
+            "mit"
+          ],
+          "files": [
+            {
+              "object": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "path": "model.safetensors",
+              "size": 17
+            }
+          ],
+          "digest": "sha256:5031249a8a0f3cd2fffeded003f1120696aa18a9b08a9a91e5fa2301d099630c"
+        },
         "max_bytes": 1073741824,
         "robot_file": "/run/secrets/model.json",
         "hf_token_file": "/run/secrets/hf-token"

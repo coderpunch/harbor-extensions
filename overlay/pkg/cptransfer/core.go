@@ -37,6 +37,7 @@ type JobStatus struct {
 	Profile     string `json:"profile"`
 	Cron        string `json:"cron"`
 	fingerprint string
+	periodic    bool
 }
 
 // Matches reports whether the job was submitted for this exact profile.
@@ -100,7 +101,7 @@ func Status(ctx context.Context, jobID string) (*JobStatus, error) {
 		return nil, errUnknownJob
 	}
 	fingerprint, _ := info.Parameters["fingerprint"].(string)
-	return &JobStatus{JobID: jobID, Status: info.Status, Profile: name, Cron: info.CronSpec, fingerprint: fingerprint}, nil
+	return &JobStatus{JobID: jobID, Status: info.Status, Profile: name, Cron: info.CronSpec, fingerprint: fingerprint, periodic: info.JobKind == job.KindPeriodic}, nil
 }
 
 // Stop checks the job's identity before asking Harbor to stop it or unschedule it.
@@ -112,9 +113,21 @@ func Stop(ctx context.Context, jobID string) error {
 	return err
 }
 
+func call(ctx context.Context, method, path string, payload any, expected int) (*job.StatsInfo, error) {
+	b, err := rawCall(ctx, method, path, payload, expected)
+	if err != nil || expected == http.StatusNoContent {
+		return nil, err
+	}
+	var stats job.Stats
+	if json.Unmarshal(b, &stats) != nil || stats.Info == nil {
+		return nil, errJobService
+	}
+	return stats.Info, nil
+}
+
 // Harbor's common job client has no single-job status method. Use its native
 // transport and authorization with request deadlines and redirects disabled.
-func call(ctx context.Context, method, path string, payload any, expected int) (*job.StatsInfo, error) {
+func rawCall(ctx context.Context, method, path string, payload any, expected int) ([]byte, error) {
 	if os.Getenv(configEnv) == "" {
 		return nil, errDisabled
 	}
@@ -155,9 +168,10 @@ func call(ctx context.Context, method, path string, payload any, expected int) (
 	if expected == http.StatusNoContent {
 		return nil, nil
 	}
-	var stats job.Stats
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&stats) != nil || stats.Info == nil {
+	const maxBytes = 4 << 20
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil || len(b) > maxBytes {
 		return nil, errJobService
 	}
-	return stats.Info, nil
+	return b, nil
 }

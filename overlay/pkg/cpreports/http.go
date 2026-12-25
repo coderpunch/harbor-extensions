@@ -150,7 +150,7 @@ func failure(w http.ResponseWriter, status int, msg string) {
 func ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if current == nil || (r.URL.Path != Path && r.URL.Path != exportPath) {
+	if current == nil || (r.URL.Path != Path && r.URL.Path != exportPath && r.URL.Path != assessmentPath) {
 		http.NotFound(w, r)
 		return
 	}
@@ -164,7 +164,13 @@ func ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, 405, "Expected GET")
 		return
 	}
-	f, ok := parse(r.URL.RawQuery, r.URL.Path == exportPath, current.organizations)
+	var f filter
+	var sel selection
+	if r.URL.Path == assessmentPath {
+		sel, ok = parseSelection(r.URL.RawQuery, current.organizations)
+	} else {
+		f, ok = parse(r.URL.RawQuery, r.URL.Path == exportPath, current.organizations)
+	}
 	if !ok {
 		failure(w, 400, "Invalid report filters or unsupported scope")
 		return
@@ -179,8 +185,17 @@ func ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	body, err := current.read(ctx, f)
+	var body []byte
+	var err error
+	if r.URL.Path == assessmentPath {
+		body, err = current.assessment(ctx, sel)
+	} else {
+		body, err = current.read(ctx, f)
+	}
 	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		failure(w, 404, "Image manifest outside the selected scope or unavailable")
+		return
 	case errors.Is(err, tooLarge):
 		failure(w, 422, "Report too large. Narrow the scope or request a smaller page.")
 		return

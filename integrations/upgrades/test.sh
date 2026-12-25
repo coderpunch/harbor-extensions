@@ -10,5 +10,6 @@ if ! python3 -c 'import yaml' 2>/dev/null; then
 fi
 export HARBOR_TEST_CHART="$tmp/harbor.tgz" KUBECONFIG=/dev/null
 "$python" -B "$here/test_rollout.py"
+"$python" -B "$here/test_features.py"
 "$python" -B "$here/test_migrate.py"
 "$python" -B "$here/test_read_route.py"

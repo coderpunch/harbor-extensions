@@ -30,6 +30,7 @@ type Config struct {
 }
 
 type Destination struct {
+	QueueMiB     uint64   `json:"queue_mib,omitempty"`
 	Name         string   `json:"name"`
 	Source       string   `json:"source"`
 	ProjectIDs   []int64  `json:"project_ids"`
@@ -102,6 +103,22 @@ func loadConfig(data []byte) (Config, error) {
 			}
 		}
 	}
+	routes, err := planRoutes(c.QueueMiB<<20, c.Destinations)
+	if err != nil {
+		return c, err
+	}
+	// Never make a valid ingress request permanently retry due to a queue
+	// that is too small even when empty. A projected audit row occupies less
+	// than 1 KiB, including the retry counter and key.
+	for _, route := range routes {
+		minimum := uint64(maxBody + 17)
+		if route.audit {
+			minimum = 64 << 10
+		}
+		if route.limit < minimum {
+			return c, fmt.Errorf("destination %s needs a reservation of at least %d bytes for one full request", route.name, minimum)
+		}
+	}
 	return c, nil
 }
 
@@ -125,8 +142,10 @@ func handler(token, auditToken string, destinations []Destination, q *queue) htt
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	if auditToken != "" {
 		mux.HandleFunc("POST /v1/logs", auditHandler(auditToken, destinations, q))
+		mux.HandleFunc("GET /status/audit", q.status(auditToken, true))
 	}
 	authorized := bearer(token)
+	mux.HandleFunc("GET /status/webhook", q.status(token, false))
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		if !authorized(w, r) {
 			return
@@ -217,7 +236,7 @@ func serve(ctx context.Context, addr, dbPath, cert, key string, c Config, token 
 		names = append(names, d.queueName())
 		senders = append(senders, s)
 	}
-	q, err := openQueue(dbPath, c.QueueMiB<<20, names)
+	q, err := openQueue(dbPath, c.QueueMiB<<20, c.Destinations)
 	if err != nil {
 		return err
 	}

@@ -39,9 +39,10 @@ type Profile struct {
 
 // Preview never contains a worker path, SFTP endpoint or credential.
 type Preview struct {
-	Source      string `json:"source"`
-	Revision    string `json:"revision,omitempty"`
-	Destination string `json:"destination"`
+	Source      string             `json:"source"`
+	Revision    string             `json:"revision,omitempty"`
+	Destination string             `json:"destination"`
+	Manifest    *cpmodels.Manifest `json:"manifest,omitempty"`
 }
 
 // Keep the mounted schema and the serialized field order used by existing
@@ -106,14 +107,15 @@ func (p profile) preview() (*Preview, error) {
 	switch p.Kind {
 	case "model-sync":
 		var m struct {
-			Model       string `json:"model"`
-			Revision    string `json:"revision"`
-			Destination string `json:"destination"`
+			Model       string             `json:"model"`
+			Revision    string             `json:"revision"`
+			Destination string             `json:"destination"`
+			Approved    *cpmodels.Manifest `json:"approved_manifest"`
 		}
 		if json.Unmarshal(p.Config, &m) != nil {
 			return nil, errConfig
 		}
-		return &Preview{Source: m.Model, Revision: m.Revision, Destination: m.Destination + ":" + m.Revision}, nil
+		return &Preview{Source: m.Model, Revision: m.Revision, Destination: m.Destination + ":" + m.Revision, Manifest: m.Approved}, nil
 	case "sftp":
 		var a struct {
 			Direction  string `json:"direction"`

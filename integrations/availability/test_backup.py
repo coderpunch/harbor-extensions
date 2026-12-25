@@ -18,6 +18,29 @@ import backup
 
 
 class Guards(unittest.TestCase):
+    def test_readiness_requires_a_verified_private_pull_for_the_same_archive(self):
+        base = dict(schema=backup.RESTORE, source="west.example.test", revision="7",
+                    created=100, restored=200, sha256="a" * 64)
+        proof = backup.readiness(base, graph_sha256="b" * 64, image="sha256:" + "c" * 64,
+                                 core_sha256="d" * 64, blobs=2)
+        backup.require_readiness(json.loads(json.dumps(proof)))
+        for invalid in (base, dict(base, schema=backup.READY), dict(proof, binding=None),
+                        dict(proof, sha256="e" * 64), dict(proof, source="other.example.test"),
+                        dict(proof, revision="8"), dict(proof, created=99), dict(proof, restored=201)):
+            with self.subTest(invalid=invalid), self.assertRaises(backup.Refused):
+                backup.require_readiness(invalid)
+        for change in (dict(privatePull=False), dict(anonymousDenied=False), dict(privatePull=1),
+                       dict(anonymousDenied=1), dict(verifiedBlobs=1), dict(verifiedBlobs=True),
+                       dict(repositoryGraph="e" * 64), dict(coreSHA256="f" * 64),
+                       dict(image="sha256:" + "e" * 64), dict(extra=True)):
+            with self.subTest(change=change), self.assertRaises(backup.Refused):
+                backup.require_readiness(dict(proof, checks={**proof["checks"], **change}))
+        for key in proof["checks"]:
+            partial = proof["checks"].copy()
+            del partial[key]
+            with self.subTest(missing=key), self.assertRaises(backup.Refused):
+                backup.require_readiness(dict(proof, checks=partial))
+
     def test_fence_must_be_closed(self):
         with patch("backup.preflight", return_value=False), patch("backup.confirm_fence") as probe:
             with self.assertRaises(backup.Refused):
@@ -264,6 +287,9 @@ class RecoveryDrill(unittest.TestCase):
                                              revision="7", sha256=created["sha256"], created=created["created"],
                                              restored=restored["restored"]))
             self.assertEqual((target / "registry" / obj).read_bytes(), blob)
+            self.assertFalse((target / "registry/repositories").exists())
+            with self.assertRaisesRegex(backup.Refused, "private pull"):
+                backup.require_readiness(restored)
             self.assertEqual((target / "configuration/site").read_text(), "fixture")
             restore["target"] = str(root / "another")
             receipt = root / "another.json"

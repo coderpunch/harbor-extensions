@@ -56,9 +56,15 @@ export function parsePolicy(raw) {
     return cfg;
 }
 
+// Match Harbor's current-user view for both locally assigned and IdP-granted
+// administration. This controls visibility only. Core authorizes each request.
+export function isHarborAdmin(user) {
+    return user?.sysadmin_flag === true || user?.admin_role_in_auth === true;
+}
+
 export function adminEnabled(flags, user, feature) {
     return ['workloadIdentity', 'administration', 'reports'].includes(feature) &&
-        flags?.[feature] === true && user?.sysadmin_flag === true;
+        flags?.[feature] === true && isHarborAdmin(user);
 }
 
 // A public server response can override local preferences only where the

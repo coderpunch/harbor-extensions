@@ -11,10 +11,17 @@ does not by itself grant permission to merge a pull request.
 | --- | --- |
 | [Registry and latency](registry/README.md) | Anonymous reads, a push by a read-only robot, a failed authenticated push or pull, incorrect federated registry or REST permissions, password restrictions or revocation, wrong OCI bytes, or p95 above 500 ms over 20 warm local pulls of a 64 KiB payload. |
 | [Audit delivery](audit/check.py) | Retryable outages lose events, permanent errors loop or the native audit trail differs from the three issued requests. |
+| [Durable export](audit/durable.py) | An outage or abrupt restart loses policy changes, creates a journal gap or advances beyond unacknowledged records. |
+| [Audit receipts](audit/receipts.py) | Projected Events receipts differ from the Core journal or a restored stream accepts an inconsistent receiver checkpoint. |
+| [Runtime scanner](scanner/README.md) | Scanner evidence, signature, pull decisions, SBOMs or exported reports disagree on a disposable registry. |
+| [Package review](../package-review/README.md) | The local Trivy gate approves a blocked fixture or rejects the expected format inventory. |
 | [Linked replication](../linked-replication/README.md) | Permission checks, ranked selection, copy by digest or conflict handling fail. |
 | [Concurrent clients](scale/README.md) | Incorrect private image bytes, cross-project access, incomplete work, excessive latency or a throughput regression in the bounded workload. |
 | [Schema change](../upgrades/drill_schema.md) | The packaged SQL fails the pinned checksum for a supported starting schema, loses seeded data, fails a migration probe or cannot restore a pre-upgrade dump. |
-| [Jobservice](jobs/check.py) | A scheduling or revision error, failed pinned SFTP export or import, or an archive or restored image digest mismatch. |
+| [Jobservice](jobs/check.py) | A revision error, duplicated or unaudited schedule recovery after loss of statistics or Redis data, an incorrect timed execution count, a failed pinned SFTP transfer or a digest mismatch. |
+| [Scheduled ModelPack](jobs/model.md) | A worker imports different files than the CLI preview, ignores changed metadata or publishes the wrong digest. |
+| [Admin roles](browser/admin_roles.py) | A local or OIDC administrator loses access or a demoted user retains privileged controls or API access after signing in again. |
+| [Swagger UI](../../portal/test/swagger-browser.mjs) | The packaged bundle omits API operations, cannot exercise an intercepted request or contacts an external service. |
 | [Portal controls](../../portal/test/browser.mjs) | The packaged Portal fails to render or edit bindings, branding, settings, organization controls or reports against simulated responses. |
 | [Portal](browser/session.mjs) | A delegate sees system controls or cannot update quotas, a report download fails, branding and change history disagree, or logout fails to revoke access. Playwright serves the packaged Angular files and uses the real Core API. |
 | [Organizations and reports](tenancy/check.py) | Membership leaks across projects, a quota exceeds the shared budget, inherited policy permits an unsigned or unscanned pull, a stale write succeeds, a missing scan counts as passing or a scoped CSV differs from the pushed image. |
@@ -43,7 +50,11 @@ Run from the repository root.
 set -euo pipefail
 trial=$(mktemp -d)
 scripts/prepare-regression.sh "$trial"
-for scenario in registry audit linked scale schema jobs portal browser tenancy identity saml availability capture recovery; do
+bash integrations/regression/scanner/prepare.sh "$trial"
+PACKAGE_REVIEW_TRIVY="$trial/bin/trivy" PACKAGE_REVIEW_CACHE="$trial/scanner" \
+  bash integrations/package-review/test.sh
+for scenario in registry scanner audit durable receipts linked scale schema jobs model \
+                portal browser tenancy identity saml admin-roles availability capture recovery; do
   scripts/run-regression.sh "$trial" "$scenario"
 done
 ```
@@ -82,6 +93,12 @@ each platform of all four components. The [daily scan](../../.github/workflows/s
 checks the latest signed release on each [supported line](../../SECURITY.md) by digest at 03:23 UTC. Both fail for any
 High or Critical finding, including an unfixed one, or for a failed or
 incomplete scan. Review lower-severity findings in the JSON reports.
+On the current line the gate separately scans Angular and Swagger UI.
+Candidate inputs come from both packaged filesystems. A separate pre-release
+scan also covers both complete lockfiles, including compiler dependencies. Daily inputs come
+from the verified index-level SPDX attestation. Both scans require every
+expected npm name and version in the report. The 2.15 maintenance line
+predates frontend inventory and retains the eight platform scans.
 A failed daily scan leaves existing releases and deployments intact.
 
 The [notification workflow](../../.github/workflows/notify.yml) reports

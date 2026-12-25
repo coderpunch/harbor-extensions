@@ -620,6 +620,9 @@ func serveNPMWithChanges(w http.ResponseWriter, r *http.Request, name, baseURL s
 	// retry can resume if the index write previously failed.
 	tarball := npmTarball(name, m.Version)
 	if err := store.Save(ctx, tarball, data, false); err != nil {
+		if errors.Is(err, errPackageReview) {
+			return fail(http.StatusForbidden)
+		}
 		if !errors.Is(err, errConflict) {
 			return fail(502)
 		}

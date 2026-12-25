@@ -12,6 +12,7 @@ import backup
 import capture
 import switchover
 import verify_capture
+import verify_capture_access
 
 
 class Origin:
@@ -181,6 +182,18 @@ class Capture(unittest.TestCase):
         self.assertTrue(self.layer.is_file())
         self.failed_closed()
 
+    def test_recovery_rechecks_links_after_successful_file_restore(self):
+        self.layer_link.unlink()
+        self.assertTrue(self.layer.is_file())
+        self.origin.frozen = True
+        policy = dict(self.config, keyring=str(self.root))
+        restored = dict(created=10, revision=policy['revision'], source=policy['source'],
+                        schema=backup.RESTORE, restored=20, sha256='a' * 64)
+        with patch('backup.validate', return_value={'target': self.root}), \
+                patch('backup.recover', return_value=restored), self.assertRaises(FileNotFoundError) as missing:
+            verify_capture.restore(policy, restored, self.root / 'archive.gpg', self.root, {})
+        self.assertEqual(Path(missing.exception.filename), self.layer_link)
+
     def test_corrupt_blob_prevents_publication(self):
         self.layer.write_text('[]')
         self.failed_closed()
@@ -295,6 +308,63 @@ class Verify(unittest.TestCase):
             self.assertEqual(result['sha256'], self.item['sha256'])
             db.assert_not_called()
             decrypt.assert_not_called()
+
+    def probe(self):
+        core = self.root / 'core'
+        core.write_bytes(b'local executable')
+        core.chmod(0o700)
+        reader = self.root / 'reader'
+        reader.write_bytes(b'test-reader')
+        reader.chmod(0o400)
+        return dict(core=str(core), coreSHA256=capture.file_digest(core), migrations=str(self.root),
+                    repository='private/app', tag='known', digest='sha256:' + '6' * 64,
+                    user='robot$reader', passwordFile=str(reader))
+
+    def test_probe_is_local_and_pinned(self):
+        probe = self.probe()
+        with patch('verify_capture_access.prove') as inspect:
+            self.assertEqual(verify_capture.run(self.config, False, probe)['schema'], backup.READY)
+            for change in (dict(coreSHA256='a' * 64), dict(repository='../private'),
+                           dict(tag='?'), dict(digest='latest'), dict(origin='https://other.test'),
+                           dict(passwordFile='password'), dict(user='')):
+                with self.subTest(change=change), self.assertRaises(backup.Refused):
+                    verify_capture.run(self.config, True, dict(probe, **change))
+            Path(probe['passwordFile']).chmod(0o644)
+            with self.assertRaisesRegex(backup.Refused, 'private reader'):
+                verify_capture.run(self.config, True, probe)
+            inspect.assert_not_called()
+
+    def test_only_private_hosted_tag_is_eligible(self):
+        probe = verify_capture_access.settings(self.probe())
+        selected = json.dumps([probe.repository, probe.digest, probe.tag])
+        for names, inventory in [('', selected), ('private', selected.replace('known', 'different'))]:
+            with self.subTest(names=names), patch('backup.Database') as db:
+                db.query.return_value = names
+                with self.assertRaisesRegex(backup.Refused, 'private hosted project'):
+                    verify_capture_access.verify_image(probe, self.root, db, inventory)
+
+    def test_failed_or_partial_probe_never_publishes(self):
+        probe = self.probe()
+        base = {k: v for k, v in self.item.items() if k != 'archive'}
+        other = backup.readiness(dict(base, schema=backup.RESTORE, restored=self.now + 1, sha256='b' * 64),
+                                 graph_sha256='c' * 64, image=probe['digest'],
+                                 core_sha256=probe['coreSHA256'], blobs=2)
+        for result in (backup.Refused('pull failed'), dict(schema=backup.RESTORE), other):
+            with self.subTest(result=result), patch('verify_capture_access.prove', side_effect=[result]):
+                with self.assertRaises(backup.Refused):
+                    verify_capture.run(self.config, True, probe)
+                self.assertEqual(list((self.root / 'receipts').iterdir()), [])
+                self.assertEqual(list((self.root / 'scratch').iterdir()), [])
+
+    def test_cli_refuses_access_probe_on_connected_host(self):
+        probe = self.root / 'probe.json'
+        probe.write_text(json.dumps(self.probe()))
+        command = ['verify_capture.py', '--config', 'unread', '--probe', str(probe), '--apply']
+        with patch('sys.argv', command), patch('verify_capture.os.umask'), \
+                patch('socket.if_nameindex', return_value=[(1, 'lo'), (2, 'eth0')]), \
+                patch('verify_capture.run') as run, self.assertRaisesRegex(SystemExit, 'only loopback'):
+            verify_capture.main()
+        run.assert_not_called()
 
     def test_untrusted_file_or_missing_new_archive(self):
         new, archive = self.make('b', self.now + 1, '42')

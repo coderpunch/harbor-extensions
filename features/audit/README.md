@@ -5,8 +5,14 @@ and setting `HARBOR_AUDIT_EXPORT_CONFIG` to its absolute path. Start with
 [example.json](example.json) and replace the endpoint or remove that setting.
 For a local trial, `{"enrich_description":true}` works without a collector.
 Invalid settings stop startup. Restart every Core replica after a change,
-including credential rotation. To disable the extension, remove the environment
-variable and restart. Existing database rows keep their descriptions.
+including credential rotation. For the default in-memory mode, remove the
+environment variable and restart to disable the extension. Existing database
+rows keep their descriptions.
+
+For recovery across outages and restarts, follow the [durable OTLP
+guide](durable.md). It covers PostgreSQL changes, administrative revisions,
+independent receipt checks, replay and safe retirement. **Fence writers before
+restoring a database with durable auditing enabled.**
 
 ## Configuration
 
@@ -17,6 +23,7 @@ variable and restart. Existing database rows keep their descriptions.
 | `otlp_endpoint` | Send [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/#otlphttp) protobuf to a full HTTPS logs URL, typically ending in `/v1/logs`. The collector certificate must chain to a system trust root. Redirects are blocked. |
 | `otlp_base_url` | Alternative to `otlp_endpoint`. Append `/v1/logs` to this HTTPS origin and optional path. Use one of the two settings. |
 | `pseudonymize` | Publish a checksum in place of the username and omit peer metadata. Harbor's `GDPR_AUDIT_LOGS=true` always enables this. |
+| `durable_otlp` | Opt into a PostgreSQL delivery journal. Requires OTLP, pseudonymization and database audit logging. |
 | `authorization_file` | Optional read-only Secret mount containing the complete Basic or Bearer authorization header value on one line. Requires an OTLP endpoint. |
 | `events` | Array of exact Harbor event names. Omit or leave empty to select all enabled events. Upstream filtering still applies, including pull logging settings. |
 | `trusted_proxies` | Optional canonical IP ranges in CIDR notation. Default to an empty array to record only the direct TCP peer. |
@@ -36,7 +43,7 @@ the first untrusted address. Malformed chains fall back to the immediate peer.
 Keep proxy ranges narrow. An untrusted workload inside a trusted range could
 otherwise forge an origin. Background events may have no HTTP metadata.
 
-## What the records contain
+## Default event fields
 
 The two structured outputs carry event name and time, operator, project ID,
 resource, outcome, client address and user agent. For OTLP, filter by
@@ -61,12 +68,12 @@ This does not rewrite Harbor's own audit fields or historical records.
 Checksums are linkable, and other resource names can still identify people.
 Restrict access to all sinks.
 
-Harbor's database schema stays unchanged. If the description and client
+In default mode the database schema stays unchanged. If the description and client
 metadata exceed 1,024 bytes, Core tries just the IP, then preserves the
 original description. Export selection has no effect on which events Harbor
 stores. A full queue or collector outage never suppresses native logging.
 
-## Delivery and overload
+## Default delivery and overload
 
 Keep durable native audit storage enabled. JSON and OTLP each have an
 independent 1,024-record memory queue. If a queue fills, its newest arrival
@@ -90,7 +97,7 @@ acknowledging it may receive duplicates. Forwarding is best effort.
 Size the collector and its durable storage for the peak rate across all Core
 replicas. Check native audit records when reconciling losses.
 
-## Monitor delivery
+## Monitor default delivery
 
 Scrape each replica's existing Harbor Core Prometheus endpoint over a
 trusted network. These metrics appear when their output is configured.
@@ -109,7 +116,7 @@ sustained queue growth and retries before overflow. Counters reset at
 process restart. An abrupt exit can discard queued records without updating
 the counters. Core also logs aggregate losses once per minute when present.
 
-## Verify the configuration
+## Verify the default configuration
 
 Run a permitted pull on a test instance and check the `pull_artifact` event
 in the selected outputs. Check the origin through each trusted proxy with

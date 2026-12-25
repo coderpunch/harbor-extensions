@@ -126,6 +126,7 @@ Examples below are independent requests with illustrative revision numbers.
 | `bindings` | Supply `bindings` containing a complete [robot policy](../workload-identity/README.md). Existing password locks and mounted issuer restrictions remain in force. |
 | `run` and `schedule` | Review the [transfer preview](../transfers/README.md#api-approval) and pass its `profile` name and `profileFingerprint`. For a schedule, also provide six UTC cron fields starting with zero in `schedule`. |
 | `cancel` and `stop` | Specify the `profile` name to cancel the last manual job or remove the recurring schedule, even if the profile was removed. Omit the fingerprint. Stop a schedule before replacing it. |
+| `repair` | Review [schedule recovery](../transfers/README.md#schedule-recovery), then provide `profile` and the current `schedule_id` as `scheduleID`. This retires a broken schedule and records the change in history. |
 
 Each successful write records an increasing revision, actor, operation,
 target and time in `public.cp_feature_changes_v1`. **History** shows up to

@@ -24,6 +24,10 @@ COMMIT = re.compile("[a-f0-9]{40}")
 PART = r"[a-z0-9]+(?:[._-][a-z0-9]+)*"
 TARGET = re.compile(rf"[a-z0-9][a-z0-9.-]*(?::[0-9]{{1,5}})?(?:/{PART}){{2,}}")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+# Shared with cpmodels. Bracket negation and backslash escaping differ
+# between fnmatchcase and path.Match, so accept only literals, * and ?.
+GLOB = re.compile(r"[a-zA-Z0-9_./ +@*?-]{1,512}")
+LICENSE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,127}")
 
 
 class SyncError(Exception):
@@ -66,8 +70,20 @@ def media_type(name):
 
 def plan(args):
     ref = args.revision or args.track
-    if not REPO.fullmatch(args.model) or not TARGET.fullmatch(args.destination):
+    if not REPO.fullmatch(args.model) or len(args.model) > 256 or not TARGET.fullmatch(args.destination):
         raise SyncError("Expected owner/model and registry/project/repository without a tag")
+    registry, _, repository = args.destination.partition("/")
+    host, _, port = registry.partition(":")
+    if (".." in host or host.endswith(".") or (port and not 1 <= int(port) <= 65535)
+            or ("." not in host and not port) or len(repository) > 255):
+        raise SyncError("Expected an explicit registry host and valid project/repository")
+    patterns = args.include + args.exclude
+    if len(patterns) > 64 or any(not GLOB.fullmatch(pattern) for pattern in patterns):
+        raise SyncError("Invalid model file glob. Use literal path characters, * and ? only")
+    if len(args.allow_license) > 64 or any(not LICENSE.fullmatch(value) for value in args.allow_license):
+        raise SyncError("Invalid license allowlist")
+    if not 1 <= args.max_bytes <= 1 << 40:
+        raise SyncError("Invalid model byte limit")
     if args.revision is not None and not COMMIT.fullmatch(args.revision):
         raise SyncError("Use a full lowercase commit hash with --revision")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./-]*", ref) or ".." in ref:
@@ -84,17 +100,21 @@ def plan(args):
     licenses = card.get("license") if isinstance(card, dict) else None
     if isinstance(licenses, str):
         licenses = [licenses]
-    if (not isinstance(licenses, list) or not licenses
+    if (not isinstance(licenses, list) or not licenses or len(licenses) > 64
             or any(not isinstance(x, str) or not x.strip() or x not in args.allow_license for x in licenses)):
         raise SyncError("Missing or unapproved model card license")
     selected = {}
     size = 0
+    if not isinstance(info["siblings"], list) or len(info["siblings"]) > 16384:
+        raise SyncError("Invalid or excessive Hub file list")
     for item in info["siblings"]:
         name = item["rfilename"]
+        if not isinstance(name, str) or len(name.encode()) > 512:
+            raise SyncError("Invalid model path or path exceeds 512 bytes")
         if (not any(fnmatchcase(name, p) for p in args.include)
                 or any(fnmatchcase(name, p) for p in args.exclude)):
             continue
-        if (name in selected or len(name) > 512
+        if (name in selected
                 or any(not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_. +@-]*", p) for p in name.split("/"))):
             raise SyncError("Unsafe or duplicate file path in selection")
         media_type(name)
@@ -102,6 +122,7 @@ def plan(args):
             raise SyncError("Missing or invalid file size")
         if "lfs" in item:
             if (not re.fullmatch("[0-9a-f]{64}", item["lfs"]["sha256"])
+                    or type(item["lfs"]["size"]) is not int
                     or item["lfs"]["size"] != item["size"]):
                 raise SyncError("Invalid LFS metadata")
         elif not COMMIT.fullmatch(item["blobId"]):
@@ -149,6 +170,17 @@ def download(root, args, sha, item):
 
 def encode(data):
     return json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+
+
+def selection_manifest(args, sha, licenses, files):
+    """Bind the exact source objects and destination before downloading anything."""
+    entries = [{"path": item["rfilename"], "size": item["size"],
+                "object": ("sha256:" + item["lfs"]["sha256"] if "lfs" in item
+                           else "git:" + item["blobId"])} for item in files]
+    body = {"model": args.model, "revision": sha, "destination": args.destination,
+            "licenses": licenses, "files": entries}
+    return {"digest": "sha256:" + hashlib.sha256(encode(body)).hexdigest(),
+            "licenses": licenses, "files": entries}
 
 
 def descriptor(media, digest, size):
@@ -207,10 +239,17 @@ def resolve(target, credentials):
 def sync(args):
     sha, licenses, files = plan(args)
     target = f"{args.destination}:{sha}"
-    print(json.dumps({"target": target, "licenses": licenses, "bytes": sum(f["size"] for f in files),
-                      "files": [f["rfilename"] for f in files]}, sort_keys=True), flush=True)
+    approved = selection_manifest(args, sha, licenses, files)
     if not args.apply:
+        print(json.dumps({"target": target, "model": args.model, "revision": sha,
+                          "destination": args.destination, "include": args.include, "exclude": args.exclude,
+                          "allow_licenses": args.allow_license, "max_bytes": args.max_bytes,
+                          "licenses": licenses, "bytes": sum(f["size"] for f in files),
+                          "files": [f["rfilename"] for f in files],
+                          "approved_manifest": approved}, sort_keys=True), flush=True)
         return
+    if args.approve_manifest != approved["digest"]:
+        raise SyncError("Model selection changed. Preview and approve the exact manifest again")
     version = subprocess.run(["oras", "version"], capture_output=True, text=True, timeout=15)
     if version.returncode or not re.search(r"^Version:\s+1\.5\.0$", version.stdout, re.M):
         raise SyncError("Expected ORAS 1.5.0. Run install-oras.sh")
@@ -249,7 +288,12 @@ def parse_args(argv):
     parser.add_argument("--hf-token-file", type=Path, help="Optional mounted read-only Hub token")
     parser.add_argument("--registry-config", type=Path, help="Mounted Docker config.json for ORAS")
     parser.add_argument("--apply", action="store_true", help="Download, verify and publish (default is plan only)")
+    parser.add_argument("--approve-manifest", help="Exact approved_manifest.digest from a reviewed preview")
     args = parser.parse_args(argv)
+    if args.apply and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.approve_manifest or ""):
+        parser.error("--apply needs --approve-manifest with a reviewed selection digest")
+    if not args.apply and args.approve_manifest is not None:
+        parser.error("--approve-manifest requires --apply")
     if args.apply and not (args.registry_config and args.registry_config.is_file()):
         parser.error("--apply requires a readable --registry-config file")
     return args

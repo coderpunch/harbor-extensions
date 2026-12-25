@@ -12,6 +12,10 @@ Cargo routes. Writes stay in the requested project. Use the
 [Portal package browser](../../portal/packages.md) for setup instructions
 and details from authorized repositories.
 
+[Signed package review](review.md) can require a publisher signature and
+an independent Trivy review before admitting or serving immutable payloads
+in all seven Harbor-hosted and cached formats. Enable it per route.
+
 * **Harbor storage** publishes OCI artifacts through the local Harbor Core
   distribution API. Use [native.json](native.json) as a starting point.
 * **Harbor pull-through cache** uses Harbor storage to fill read-only package
@@ -60,7 +64,8 @@ has type `application/vnd.coderpunch.package.v1`, a config binding repository
 and path, an `org.coderpunch.package.path` annotation and one data layer.
 Harbor can account for these artifacts in project inventory and quota. They
 do not become container images. Do not assume the configured image scanner
-understands the package bytes.
+understands the package bytes. Use [package review](review.md) for a
+separate approval process and signed quarantine decisions.
 
 * Payload tags are `p-` followed by the lowercase SHA-256 of the decoded
   relative path. The gateway rejects replacement with different bytes.

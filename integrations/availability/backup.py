@@ -21,6 +21,8 @@ from switchover import Refused, Site, confirm_fence, preflight, require, transit
 from values import hostname, read_json
 
 SCHEMA = "coderpunch.harbor/backup-v1"
+RESTORE = "coderpunch.harbor/restore-v1"
+READY = "coderpunch.harbor/upgrade-readiness-v1"
 DUMP = "registry.dump"
 HEX = r"[0-9a-f]{64}"
 GPG = ["gpg", "--no-options", "--batch", "--no-tty", "--quiet"]
@@ -28,6 +30,42 @@ TABLES = ("project", "repository", "artifact", "blob")
 COUNTS = "SELECT " + ", ".join(f"(SELECT count(*) FROM public.{table})" for table in TABLES)
 DIGESTS = """SELECT digest FROM public.artifact
              UNION SELECT digest_blob FROM public.artifact_blob ORDER BY 1"""
+
+
+def readiness(receipt, *, graph_sha256, image, core_sha256, blobs):
+    """Encode completed checks for one trusted, freshly restored archive."""
+    require(isinstance(receipt, dict)
+            and set(receipt) == {"schema", "source", "revision", "created", "restored", "sha256"}
+            and receipt["schema"] == RESTORE and hostname(receipt["source"])
+            and isinstance(receipt["revision"], str) and re.fullmatch("[1-9][0-9]*", receipt["revision"])
+            and type(receipt["created"]) is int and type(receipt["restored"]) is int
+            and 0 < receipt["created"] <= receipt["restored"]
+            and all(isinstance(d, str) and re.fullmatch(HEX, d)
+                    for d in (receipt["sha256"], graph_sha256, core_sha256))
+            and isinstance(image, str) and re.fullmatch("sha256:" + HEX, image)
+            and type(blobs) is int and blobs >= 2, "Invalid restore or private pull evidence")
+    result = dict(receipt, schema=READY, checks={
+        "repositoryGraph": graph_sha256, "coreSHA256": core_sha256,
+        "image": image, "verifiedBlobs": blobs, "privatePull": True, "anonymousDenied": True,
+    })
+    # Detect accidental mixing of evidence from different runs. Like the
+    # archive checksum this requires independently trusted receipt delivery.
+    result["binding"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+    return result
+
+
+def require_readiness(receipt):
+    """A file restore or database-only drill cannot approve a deployment."""
+    require(isinstance(receipt, dict) and receipt.get("schema") == READY
+            and isinstance(receipt.get("checks"), dict),
+            "Require a private pull rehearsal with verify_capture.py --probe")
+    checks = receipt["checks"]
+    base = {k: v for k, v in receipt.items() if k not in ("binding", "checks")}
+    expected = readiness(dict(base, schema=RESTORE), graph_sha256=checks.get("repositoryGraph"),
+                         image=checks.get("image"), core_sha256=checks.get("coreSHA256"),
+                         blobs=checks.get("verifiedBlobs"))
+    require(checks.get("privatePull") is True and checks.get("anonymousDenied") is True
+            and receipt == expected, "Incomplete or inconsistent upgrade evidence")
 
 
 def execute(command, stdout=subprocess.PIPE, **options):
@@ -295,7 +333,7 @@ def recover(config, paths, work, archive, sha256, receipt):
             os.fsync(dst.fileno())
         with path.open("rb") as restored:
             require(file_hash(restored) == digest, "Restored file mismatch")
-    result.update(schema="coderpunch.harbor/restore-v1", restored=int(time.time()))
+    result.update(schema=RESTORE, restored=int(time.time()))
     with tempfile.NamedTemporaryFile("w", dir=receipt.parent, prefix=".receipt-") as output:
         os.fchmod(output.fileno(), 0o600)
         json.dump(result, output)

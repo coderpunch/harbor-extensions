@@ -184,10 +184,76 @@ the archive. The drill checks the ciphertext, decrypted manifest, dump,
 database counts, referenced blobs, restored file hashes, read-only state
 and repository links. It stops PostgreSQL and removes the disposable
 tree before publishing a [restore receipt](backup.md#verify-and-restore-in-isolation)
-in `receipts`. A failed drill cannot authorize an upgrade. Inspect
-leftover scratch before retrying after interruption. The drill tests
-the checkpoint. Rehearse secrets, a compatible Harbor boot and real
-client access separately using isolated infrastructure.
+in `receipts`. This default drill and `backup.py restore` both produce
+`coderpunch.harbor/restore-v1`. These data checks alone cannot authorize
+an upgrade. Inspect leftover scratch before retrying after interruption.
+
+## Prove private access before an upgrade
+
+Before capture, create a small, single-platform OCI image with at least
+one layer in a hosted, explicitly private project. Keep its tagged digest
+and a dedicated pull-only robot account valid through the rehearsal.
+Include the matching Core encryption key and token signing key as `key`
+and `private_key.pem` in the archived configuration, as shown in
+[the capture example](capture.example.json). Use the source release's
+trusted Core executable and SQL migrations. Verify both against the
+approved distribution independently of the archive.
+
+Prepare the isolated recovery directories and trusted capture record as
+above. Use a disposable Linux network namespace with **only loopback**
+and no access to live services. The optional probe starts PostgreSQL,
+Redis, Distribution and Core over loopback. The socket-only systemd
+verification example runs the data checks only. Use a separate
+unprivileged rehearsal account or job with the complete `integrations`
+tree, compatible PostgreSQL binaries, GnuPG, OpenSSL, `redis-server` and
+`docker-registry` in PATH. Install Python packages `bcrypt`, `cryptography`,
+`PyJWT` and `requests`. Keep temporary files on private encrypted storage.
+
+Save a protected probe file such as `/etc/harbor/private-image.json`.
+Replace the example values with the approved repository, tag, full
+manifest digest, Core binary SHA-256 and robot name. Put only the robot
+secret in a separate regular file owned by the rehearsal user, mode 0400
+or 0600. All paths must be absolute.
+
+```json
+{
+  "core": "/opt/harbor/harbor_core",
+  "coreSHA256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "migrations": "/opt/harbor/migrations",
+  "repository": "private/restore-check",
+  "tag": "known",
+  "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "user": "robot$private+restore",
+  "passwordFile": "/run/credentials/restore-reader"
+}
+```
+
+```bash
+args=(--config /etc/harbor/verify_capture.json --probe /etc/harbor/private-image.json)
+python3 -I -B verify_capture.py "${args[@]}"
+# After reviewing the preview
+python3 -I -B verify_capture.py "${args[@]}" --apply
+```
+
+Review the preview's selected source, revision and archive digest before
+applying. The probe repeats the restore and checks the repository links
+against the recovered inventory. It boots a fresh Core with the archived
+keys, recovered database, new Redis and a local filesystem copy of the
+registry. Anonymous manifest and layer reads must return 401. The robot
+must obtain a signed grant limited to pulling the selected repository,
+retrieve the exact manifest by tag and digest, and fetch the matching
+configuration and every layer. The database must stay fenced with the
+same inventory. Portal, Jobservice and registry controller health are
+simulated. Rehearse a full deployment and external dependencies separately.
+
+Only a successful probe publishes a `readiness-*.json` file with schema
+`coderpunch.harbor/upgrade-readiness-v1`. Pass **that file** and the same
+ciphertext to the [upgrade tool](../upgrades/README.md) within 24 hours
+of capture. Keep both files private. Transport the receipt independently
+through an authenticated channel. Its checksum binds the results to the
+source, revision, timestamps and archive digest to catch mixed records.
+It has no independent signature. A failed probe requires investigation
+and a fresh successful rehearsal.
 
 ## Schedule and test
 

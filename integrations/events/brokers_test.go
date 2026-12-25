@@ -67,6 +67,21 @@ func TestBrokerKafka(t *testing.T) {
 	}
 }
 
+func TestSQSReceiverUsesConfiguredQueue(t *testing.T) {
+	snsFixture(t)
+	t.Setenv("AWS_ENDPOINT_URL_SQS", "https://unbound.invalid")
+	d := Destination{Kind: "sqs", BrokerConfig: BrokerConfig{SQSQueueURL: "https://sqs.us-east-1.amazonaws.com/123456789012/events"}}
+	s, err := newBroker(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	options := s.(*sqsSender).client.Options()
+	if options.BaseEndpoint != nil || options.Region != "us-east-1" || options.HTTPClient.(*http.Client).CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("unexpected SQS endpoint override or redirect policy")
+	}
+}
+
 func TestBrokerSQS(t *testing.T) {
 	for _, group := range []string{"", "events"} {
 		var m sqs.SendMessageInput

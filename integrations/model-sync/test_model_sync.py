@@ -45,6 +45,10 @@ class SyncTests(unittest.TestCase):
         files.append({"rfilename": WEIGHT, "size": len(data),
                       "lfs": {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}})
         self.info = {"id": MODEL, "sha": SHA, "cardData": {"license": "mit"}, "siblings": files}
+        approved = sync.selection_manifest(sync.parse_args(ARGS), SHA, ["mit"],
+                                           sorted((f for f in files if f["rfilename"] != "code.py"),
+                                                  key=lambda f: f["rfilename"]))
+        self.apply.extend(["--approve-manifest", approved["digest"]])
         self.requests = []
         self.fetch = sync.fetch
         self.enterContext(patch("model_sync.fetch", side_effect=self.hub))
@@ -66,6 +70,48 @@ class SyncTests(unittest.TestCase):
         result = json.loads(self.stdout.getvalue())
         self.assertEqual(result["target"], TARGET)
         self.assertEqual(result["files"], sorted(set(self.files) - {"code.py"}))
+        self.assertEqual(result["approved_manifest"]["digest"], self.apply[-1])
+        self.assertEqual(result["approved_manifest"]["files"][-1]["path"], WEIGHT)
+
+    def test_shared_worker_and_portal_vector(self):
+        # Same fixed selection and canonical digest as cpmodels/approval_test.go.
+        self.info["siblings"] = [
+            {"rfilename": "weights/model.gguf", "size": 123, "lfs": {"size": 123, "sha256": "c" * 64}},
+            {"rfilename": "nested/path/config.json", "size": 1, "blobId": "d" * 40},
+            {"rfilename": "config.json", "size": 2, "blobId": "b" * 40},
+        ]
+        args = sync.parse_args([MODEL, "harbor.example.org/models/demo", "--revision", SHA,
+                                "--allow-license", "mit", "--include", "*.json",
+                                "--include", "weights?model.gguf", "--exclude", "nested/*"])
+        sync.sync(args)
+        preview = json.loads(self.stdout.getvalue())["approved_manifest"]
+        self.assertEqual([f["path"] for f in preview["files"]], ["config.json", "weights/model.gguf"])
+        self.assertEqual(preview["digest"], "sha256:c8121aff588d4939051c8074c2ad44c0670d94603f3b8ad7645e86e83141dd36")
+
+    def test_ambiguous_globs_fail_before_hub_access(self):
+        for flag in ("--include", "--exclude"):
+            for glob in ("[!a]*.json", "[^a]*.json", r"weights\*.json", "", "x" * 513):
+                with self.subTest(flag=flag, glob=glob), self.assertRaisesRegex(sync.SyncError, "glob"):
+                    sync.plan(sync.parse_args(ARGS + [flag, glob]))
+        self.assertEqual(self.requests, [])
+
+    def test_manifest_must_be_approved_before_apply(self):
+        for approval in ([], ["--approve-manifest", "abc"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                sync.parse_args(ARGS + self.apply[:-2] + approval)
+        args = sync.parse_args(ARGS + self.apply)
+        with patch("subprocess.run") as oras:
+            for delta in ({"blobId": "d" * 40}, {"size": 170}, {"rfilename": "file.md"}):
+                with patch.dict(self.info["siblings"][0], delta), self.assertRaisesRegex(sync.SyncError, "selection changed"):
+                    sync.sync(args)
+            args.destination = "registry.example/models/other"
+            with self.assertRaisesRegex(sync.SyncError, "selection changed"):
+                sync.sync(args)
+            tracking = sync.parse_args([MODEL, REPO, "--track", "main"] + ARGS[4:] + self.apply)
+            with patch.dict(self.info, {"sha": "d" * 40}), self.assertRaisesRegex(sync.SyncError, "selection changed"):
+                sync.sync(tracking)
+            oras.assert_not_called()
+        self.assertTrue(all(path.startswith("/api/") for path in self.requests))
 
     def test_pin_and_origin_must_match(self):
         args = sync.parse_args(ARGS)
@@ -104,7 +150,9 @@ class SyncTests(unittest.TestCase):
         for extra in (["--max-bytes", "1"], ["--exclude", WEIGHT]):
             with self.assertRaises(sync.SyncError):
                 sync.plan(sync.parse_args(ARGS + extra))
-        for repo in ("-x/y/z", "h/p/r:latest", "https://h/p/r", "user:password@h/p/r", "h/p/../r"):
+        for repo in ("-x/y/z", "h/p/r:latest", "https://h/p/r", "user:password@h/p/r", "h/p/../r",
+                     "h/p/r", "h..example/p/r", "h.example./p/r", "h.example:65536/p/r", "h.example:0/p/r",
+                     "h.example/p/" + "r" * 254):
             with self.subTest(repo=repo), self.assertRaises(sync.SyncError):
                 sync.plan(sync.parse_args(ARGS[2:] + ["--", MODEL, repo]))
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

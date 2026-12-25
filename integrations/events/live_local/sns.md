@@ -38,7 +38,13 @@ to retry. The local queue must drain and the subscriber must receive the
 original JSON and event ID. The FIFO case also checks the group and
 deduplication IDs.
 
-Both `TestLocalSNS/events` and `TestLocalSNS/events.fifo` must pass. Moto's
+The `TestLocalSNS/independent-audit-subscribers` case exercises the
+[independent delivery example](../independent.example.json) with a journaled
+administrative record. One consumer receives the event while a separate
+queue remains unread. The second consumer then checks for the same event
+and ID after the bridge has drained.
+
+All three `TestLocalSNS` cases must pass. Moto's
 in-memory state and the test binary disappear on shutdown. Discard the
 virtual environment after testing. Live AWS authentication, IAM policy,
 KMS, regional availability and service quotas remain unverified.

@@ -1,0 +1,27 @@
+{
+  "tag": "v2.15.5-cp.12",
+  "upstream": "v2.15.5",
+  "commit": "af1c388bf0f049909c588e3d271918f5fbe366cb",
+  "images": {
+    "core": {
+      "image": "ghcr.io/coderpunch/harbor-core",
+      "digest": "sha256:54c612fd13cadb2174071cd08b39ef440e96602ca17396f431ab4a0b3856d71f",
+      "archiveSHA256": "3dbb3cc99ca665904036ddc0daac60989821cb8d192bbef21caf4618588825b8"
+    },
+    "jobservice": {
+      "image": "ghcr.io/coderpunch/harbor-jobservice",
+      "digest": "sha256:dc612af9176634f83a2b5d2b629063284d283074f2c96b17c66cd24d0acf47cf",
+      "archiveSHA256": "37116133b817f308828601c59e746f623a16930ae4a210cb0d69bde31f29552e"
+    },
+    "portal": {
+      "image": "ghcr.io/coderpunch/harbor-portal",
+      "digest": "sha256:7af443aa8c02612ea26bf9ae24cc5753e8e365b8aa0c7059f3e7584197fec6cd",
+      "archiveSHA256": "a3545d428c24cd1a06dea4193c1f3bdaa71231a9b3e02cadb2190bf5486f23ac"
+    },
+    "events": {
+      "image": "ghcr.io/coderpunch/harbor-events",
+      "digest": "sha256:58f1cf1afaa8f8addaf95b67a1587b36126507f61c1aef66cd630e533e4b9e7d",
+      "archiveSHA256": "4ecaa56425bf49e3ad56739c3e618c2a5e7b05ffe4bf9155a57ba08b19112ba9"
+    }
+  }
+}

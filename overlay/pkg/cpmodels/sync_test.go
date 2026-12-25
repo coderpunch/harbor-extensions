@@ -57,6 +57,7 @@ type modelFixture struct {
 	config                    json.RawMessage
 	problem                   string
 	downloads, pushes, writes atomic.Int32
+	fileRequests              atomic.Int32
 }
 
 func newModelFixture(t *testing.T, problem string) *modelFixture {
@@ -71,7 +72,7 @@ func newModelFixture(t *testing.T, problem string) *modelFixture {
 		"exclude": []string{"*/*"}, "max_bytes": 1024, "robot_file": robot, "hf_token_file": token,
 	})
 	require.NoError(t, err)
-	f := &modelFixture{t: t, config: config, problem: problem,
+	f := &modelFixture{t: t, problem: problem,
 		registry: registry.New(registry.Logger(log.New(io.Discard, "", 0)))}
 	git := func(name, body string) map[string]any {
 		blob := fmt.Sprintf("blob %d\x00%s", len(body), body)
@@ -83,6 +84,22 @@ func newModelFixture(t *testing.T, problem string) *modelFixture {
 	f.metadata = map[string]any{"id": "org/demo", "sha": fixtureCommit, "cardData": card,
 		"siblings": []any{weight, git("config.json", `{"model_type":"fixture"}`), git("README.md", "fixture model\n"),
 			git("tools.py", "never import"), git("unused/other.json", "exclude")}}
+	var p profile
+	require.NoError(t, json.Unmarshal(config, &p))
+	approved := &Manifest{Licenses: []string{"mit"}}
+	for _, i := range []int{2, 1, 0} {
+		entry := f.metadata["siblings"].([]any)[i].(map[string]any)
+		size := int64(entry["size"].(int))
+		object := "sha256:" + weight["lfs"].(map[string]any)["sha256"].(string)
+		if hash, ok := entry["blobId"].(string); ok {
+			object = "git:" + hash
+		}
+		approved.Files = append(approved.Files, ManifestFile{Path: entry["rfilename"].(string), Object: object, Size: &size})
+	}
+	approved.Digest = p.selectionDigest(approved.Files, approved.Licenses)
+	p.Approved = approved
+	f.config, err = json.Marshal(p)
+	require.NoError(t, err)
 	switch problem {
 	case "unapproved secondary license":
 		card["license"] = []string{"mit", "other"}
@@ -108,6 +125,9 @@ func (f *modelFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	const base = "/org/demo/resolve/" + fixtureCommit + "/"
 	switch r.Host {
 	case "huggingface.co":
+		if strings.HasPrefix(r.URL.Path, base) {
+			f.fileRequests.Add(1)
+		}
 		if r.Header.Get("Authorization") != "Bearer hub-test" || r.Method != http.MethodGet {
 			f.t.Error("missing Hub credential or unexpected Hub method")
 			break
@@ -228,12 +248,14 @@ func TestModelSyncToRegistry(t *testing.T) {
 	// replace the immutable commit tag or transfer the large LFS layer.
 	writes := f.writes.Load()
 	require.NoError(t, run(t.Context(), f.config, f))
-	var other map[string]any
+	var other profile
 	require.NoError(t, json.Unmarshal(f.config, &other))
-	other["include"] = []string{"*.safetensors"}
+	other.Include = []string{"*.safetensors"}
+	other.Approved.Files = other.Approved.Files[2:]
+	other.Approved.Digest = other.selectionDigest(other.Approved.Files, other.Approved.Licenses)
 	variant, err := json.Marshal(other)
 	require.NoError(t, err)
-	require.Error(t, run(t.Context(), variant, f))
+	require.ErrorContains(t, run(t.Context(), variant, f), "already has different content")
 	require.Equal(t, body, f.get(fixtureManifest))
 	require.Equal(t, writes, f.writes.Load())
 	require.Equal(t, int32(1), f.downloads.Load())

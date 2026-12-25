@@ -5,6 +5,8 @@ import {testIdentity} from './identity-browser.mjs';
 import {testPackages} from './packages-browser.mjs';
 import {testSettings} from './settings-browser.mjs';
 import {testSaml} from './saml-browser.mjs';
+import {modelPreview} from './transfer-fixture.mjs';
+import {testManifest, testRepairs} from './transfer-browser.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -40,8 +42,11 @@ const features = {
     profiles:[
         {name:'archive', kind:'sftp', profileFingerprint:'a'.repeat(64),
             preview:{source:'registry.test/team/api:v1', destination:'SFTP archive'}},
-        {name:'models', kind:'model-sync', profileFingerprint:'b'.repeat(64),
-            preview:{source:'research/decoder', revision:'c'.repeat(40), destination:'registry.test/models/decoder:'+'c'.repeat(40)}},
+        {name:'models', kind:'model-sync', profileFingerprint:'b'.repeat(64), preview:modelPreview},
+        {name:'unapproved', kind:'model-sync', profileFingerprint:'c'.repeat(64),
+            preview:{...modelPreview, manifest:undefined}},
+        {name:'changed', kind:'model-sync', profileFingerprint:'e'.repeat(64),
+            preview:{...modelPreview, source:'other/repository'}},
         {name:'obsolete', kind:'retired', status:'Stopped', job_id:'done'},
         {name:'legacy', kind:'sftp'},
     ],
@@ -75,11 +80,17 @@ function change(body, send) {
             profile.status = 'Stopped';
             break;
         case 'schedule':
+            if (profile.schedule_id) return send({error:'Existing schedule'}, 409);
             profile.schedule = body.schedule;
             profile.schedule_status = 'Scheduled';
-            profile.schedule_id = 'periodic-1';
+            profile.schedule_id = '0'.repeat(24);
             break;
+        case 'repair':
         case 'stop':
+            if (body.action === 'repair' && (body.scheduleID !== profile.schedule_id ||
+                !['Missing','Stopped','Untracked'].includes(profile.schedule_status))) {
+                return send({error:'Changed policy'}, 409);
+            }
             profile.schedule = '';
             profile.schedule_id = '';
             profile.schedule_status = '';
@@ -247,8 +258,7 @@ try {
     assert.equal(await transfer('obsolete').getByText('Run now').count(), 0);
     assert.equal(await transfer('legacy').getByText('Run now').count(), 0);
     assert.equal(await transfer('legacy').getByText('Save schedule').count(), 0);
-    await transfer('models').getByText('Source · Hugging Face · research/decoder').waitFor();
-    await transfer('models').getByText('Revision · ' + 'c'.repeat(40)).waitFor();
+    await testManifest(dlg, button, transfer);
     await transfer('archive').getByText('Run now').click();
     await dlg.locator('.cp-confirm').getByText('registry.test/team/api:v1 → SFTP archive', {exact:false}).waitFor();
     features.profiles[0].profileFingerprint = 'd'.repeat(64);
@@ -269,7 +279,8 @@ try {
     const schedule = transfer('models').getByLabel('Recurring schedule in UTC');
     await schedule.fill('0 30 2 * * *');
     await transfer('models').getByText('Save schedule').click();
-    await dlg.locator('.cp-confirm').getByText('research/decoder → registry.test/models/decoder:' + 'c'.repeat(40), {exact:false}).waitFor();
+    await dlg.locator('.cp-confirm').getByText(modelPreview.source + ' → ' + modelPreview.destination, {exact:false}).waitFor();
+    await dlg.locator('.cp-confirm').getByText(modelPreview.manifest.digest, {exact:false}).waitFor();
     await confirm();
     assert.equal(changes.at(-1).profileFingerprint, 'b'.repeat(64));
     assert.equal(features.profiles[1].schedule, '0 30 2 * * *');
@@ -281,6 +292,7 @@ try {
     await confirm();
     assert.equal(changes.at(-1).profileFingerprint, undefined);
     assert.equal(features.profiles[1].schedule, '');
+    await testRepairs(dlg, button, transfer('models'), features, changes, confirm);
     await button('Close').click();
     features.writable = false;
     await visit();
@@ -292,6 +304,8 @@ try {
     assert.equal(await button('Save live bindings').count(), 0);
     await button('Transfers').click();
     assert.equal(await button('Run now').count(), 0);
+    await transfer('models').getByText('Schedule · Missing · ' + 'f'.repeat(24)).waitFor();
+    assert.equal(await button('Repair schedule').count(), 0);
     await button('Close').click();
     features.writable = true;
     preferences.bookmarks = true;

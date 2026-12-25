@@ -42,6 +42,19 @@ prefer Harbor's native report and accept the generic vulnerability report
 when no native report exists. Missing, mismatched, failed, malformed, stale
 or future-dated reports deny the pull.
 
+High and critical counters must agree with the findings for each severity.
+An elevated summary without a corresponding finding also denies the pull.
+Harbor reads missing legacy counters as zero, so rescan legacy images with
+elevated findings before enabling this policy or upgrading Core. Exceptions
+apply only after the scan passes these consistency and freshness checks.
+
+With [security reporting](../reporting/README.md) enabled, a system
+administrator can evaluate this additional rule for a direct image digest
+from **Registry tools → Reports**. The preview and the registry use the same
+evaluator. Compare scanner and report identifiers and both timestamps when
+troubleshooting. An `allow` result covers only this direct manifest rule.
+Check linked projects and Harbor's own authorization separately.
+
 ## Scope and operation
 
 * The [integration](010-scan-policy.patch) runs after the final digest lookup

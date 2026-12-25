@@ -146,7 +146,7 @@ func TestSNSPublish(t *testing.T) {
 func TestSNSMessageLimits(t *testing.T) {
 	for _, limit := range []int{0, 1024, 1 << 20} {
 		d := Destination{Name: "sns", Kind: "sns", Types: []string{"PUSH_ARTIFACT"}, BrokerConfig: BrokerConfig{SNSTopicARN: testSNSARN, SNSMaxMessageBytes: limit}}
-		q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 8<<20, []string{"hook", "sns"})
+		q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 8<<20, []Destination{{Name: "hook", Kind: "webhook"}, d})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +207,7 @@ func TestSNSRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 1<<20, []string{"sns"})
+	q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 1<<20, []Destination{{Name: "sns", Kind: "sns"}})
 	if err != nil {
 		t.Fatal(err)
 	}

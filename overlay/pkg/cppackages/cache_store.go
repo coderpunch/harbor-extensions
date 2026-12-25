@@ -113,7 +113,7 @@ func (c *packageCache) previous(ctx context.Context, key string) ([]byte, time.D
 		return nil, 0, errIntegrity
 	}
 	data := bytes.NewBuffer(make([]byte, 0, int(b.Size)))
-	if err := c.store.read(ctx, b, data); err != nil {
+	if err := c.store.read(ctx, ".meta/"+key, b, data); err != nil {
 		return nil, 0, err
 	}
 	return data.Bytes(), time.Since(time.Unix(s.Checked, 0)), nil
@@ -250,7 +250,7 @@ func (c *packageCache) servePayload(w http.ResponseWriter, r *http.Request, rout
 	if sri {
 		out = io.MultiWriter(f, strong)
 	}
-	if err := c.store.read(r.Context(), b, out); err != nil {
+	if err := c.store.read(r.Context(), c.repo.cachePrefix()+route.path, b, out); err != nil {
 		return err
 	}
 	if sri && want.digest != fmt.Sprintf("sha512:%x", strong.Sum(nil)) {

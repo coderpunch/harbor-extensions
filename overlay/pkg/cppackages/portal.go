@@ -35,8 +35,9 @@ type portalProject struct {
 }
 
 type portalVersion struct {
-	Version string `json:"version"`
-	Yanked  *bool  `json:"yanked,omitempty"`
+	Version string      `json:"version"`
+	Yanked  *bool       `json:"yanked,omitempty"`
+	PyPI    *portalPyPI `json:"pypi,omitempty"`
 }
 
 // A store path identifies a single NAR, with no package version selector.
@@ -197,6 +198,8 @@ func (repo repository) servePortalPackage(ctx context.Context, w http.ResponseWr
 	pkg := portalPackage{Project: repo.Project, Format: repo.Format, Name: q.Get("name")}
 	err = repo.loadPortalPackage(ctx, store, &pkg, q.Get("version"))
 	switch {
+	case errors.Is(err, errPackageReview):
+		fail(http.StatusForbidden)
 	case errors.Is(err, errPortalSelector):
 		fail(400)
 	case errors.Is(err, errMissing):

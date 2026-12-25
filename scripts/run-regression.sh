@@ -6,6 +6,11 @@ scenario=${2:?scenario}
 case $scenario in
   registry|availability|tenancy) test_file="integrations/regression/$scenario/check.py"; extra=() ;;
   audit) test_file=integrations/regression/audit/check.py; extra=() ;;
+  durable) test_file=integrations/regression/audit/durable.py; extra=() ;;
+  receipts) test_file=integrations/regression/audit/receipts.py; extra=(--events "$dest/events") ;;
+  scanner) test_file=integrations/regression/scanner/check.py; extra=(--jobservice "$dest/jobservice" --scanner "$dest/scanner") ;;
+  admin-roles) test_file=integrations/regression/browser/admin_roles.py; extra=(--keycloak "$dest/keycloak" --portal "$dest/portal") ;;
+  model) test_file=integrations/regression/jobs/model.py; extra=(--jobservice "$dest/jobservice") ;;
   saml) test_file=integrations/regression/saml/check.py; extra=(--keycloak "$dest/keycloak" --portal "$dest/portal") ;;
   capture) test_file=integrations/availability/test_capture_live.py; extra=() ;;
   catalog|catalog-extended)
@@ -40,6 +45,7 @@ if [[ $scenario == portal ]]; then
   exercise=(/bin/bash -ec '
     node --test --test-concurrency=1 portal/test/*.test.mjs
     node portal/test/browser.mjs "$1"
+    node portal/test/swagger-browser.mjs "$1"
   ' -- "$dest/portal")
 elif [[ $scenario == schema ]]; then
   exercise=(/usr/bin/python3 -I -B -u integrations/upgrades/drill_schema.py --target "$dest/migrations")

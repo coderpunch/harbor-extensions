@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import {adminEnabled, artifactLink, artifactURL, portalFlags, readBookmarks, record, repository, viewPath} from './model.js';
+import {adminEnabled, artifactLink, artifactURL, isHarborAdmin, portalFlags, readBookmarks, record, repository, viewPath} from './model.js';
 import {applyBranding, robotPicker, watchSaml} from './settings.js';
 import {action, el, input, review} from './ui.js';
 import {identityDraft, projectIdentity, trustEditor} from './identity.js';
@@ -267,7 +267,7 @@ function panel(flags, closePanel) {
         }
         const mount = (display, box) => {
             if (controller.signal.aborted) return;
-            const dispose = display(box, {request:fetchPanel, isAdmin:user.sysadmin_flag === true});
+            const dispose = display(box, {request:fetchPanel, isAdmin:isHarborAdmin(user)});
             if (typeof dispose === 'function') controller.signal.addEventListener('abort', dispose, {once:true});
         };
         if (flags.organizations === true) {

@@ -190,7 +190,11 @@ func TestPortalIndexFormats(t *testing.T) {
 			require.Equal(t, 200, w.Code, w.Body.String())
 			var pkg portalPackage
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &pkg))
-			require.Equal(t, []portalVersion{{Version: tc.version}}, pkg.Versions)
+			want := portalVersion{Version: tc.version}
+			if tc.format == "pypi" {
+				want.PyPI = &portalPyPI{Source: true, Wheel: true, GenericPy3: true}
+			}
+			require.Equal(t, []portalVersion{want}, pkg.Versions)
 			require.Equal(t, 400, portalRequest(ctx, routes, store, prefix+url.QueryEscape(tc.invalid)).Code)
 			require.NoError(t, store.Save(ctx, tc.key, []byte("invalid"), true))
 			require.Equal(t, 503, portalRequest(ctx, routes, store, prefix+url.QueryEscape(tc.name)).Code)

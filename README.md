@@ -29,7 +29,8 @@ before choosing images. Switching to an earlier image cannot reverse a database 
 | [Package repositories](features/packages/README.md) | Cache npm, PyPI, Maven, Cargo, Nix, Go and Homebrew packages on demand as Harbor OCI artifacts. Proxy signed [Go checksum data](features/packages/sumdb.md). Inspect packages and client commands in the [Portal](portal/packages.md). |
 | [Pull policy](features/policy/README.md) and [admission policy](deploy/policy/README.md) | Check scan freshness, severity and fix availability in Core. Verify signatures, provenance and SBOMs at Kubernetes admission with Kyverno. |
 | [Conditional immutability](features/conditional-immutability/README.md) | Protect tags by recent push, last recorded pull or count per repository. |
-| [Audit export](features/audit/README.md) | Add client IP and user agent, JSON logs and OTLP export. Monitor retries and loss counters. Retain native storage to cover queued records lost during extended outages. |
+| [Audit export](features/audit/README.md) | Add client metadata, JSON logs and OTLP export. Opt into a PostgreSQL journal for durable export of native and extension changes, delivery retries and reconciliation. |
+| [Package approvals](features/packages/review.md) | Require publisher signatures and [reviewer decisions](integrations/package-review/README.md) tied to the project, source and exact bytes for supported Harbor-backed routes. |
 | [PostgreSQL](features/database/README.md) | Export connection pool metrics and use AWS RDS IAM authentication in Core and Jobservice. Check all other database clients before switching credentials. |
 | [Job scheduling](features/scheduling/README.md) | Spread periodic work to reduce synchronized starts. |
 | [Portal](portal/README.md) | Customize the login screen and theme, save bookmarks and filters, and validate, export or save robot bindings. |
@@ -39,7 +40,7 @@ before choosing images. Switching to an earlier image cannot reverse a database 
 | [SFTP replication](features/sftp/README.md) | Export or restore OCI archives using native Jobservice profiles with pinned SSH host keys and digest verification. A [standalone exporter](integrations/sftp/README.md) is also available. |
 | [Model sync](features/model-sync/README.md) | [Preview and approve](features/transfers/README.md) the source and destination before queuing or scheduling commit-pinned Hugging Face imports through Jobservice. A [standalone importer](integrations/model-sync/README.md) is also available. |
 | [Backup](integrations/availability/capture.md) | Coordinate writes, capture configuration, PostgreSQL and local registry files or a [versioned S3 export](integrations/availability/s3_export.md), then verify an isolated restore. |
-| [Regional availability](integrations/availability/README.md) | Rehearse HA failover, encrypted recovery and signed DNS changes. [Recover after losing a writer](integrations/availability/region-loss.md) with prior approval and independent evidence. |
+| [Regional availability](integrations/availability/README.md) | Rehearse failover, encrypted recovery and signed DNS changes. Verify [cold Kubernetes recovery with external backends](integrations/availability/ha_controller.md). Use the [managed cache plan](integrations/availability/proxy-promotion.md) for planned switching with private warmed proxies. |
 | [Guarded upgrades](integrations/upgrades/README.md) | Plan a signed image update for the HA Helm configuration. Require a recovery receipt and explicit approval. Adopt stock 2.16.0 or [migrate from five supported stock 2.15 releases](integrations/upgrades/migration.md) with optional standby reads during the write pause. |
 | [Performance rehearsals](integrations/regression/README.md) | Measure catalog growth, large image transfers and failover through a load balancer on disposable Linux guests. |
 
@@ -48,6 +49,20 @@ services, client tools or deployment policies. No managed service or support
 agreement is included.
 
 ## Choose a rollout order
+
+**Upgrading an existing installation from cp.14 or earlier** requires checking
+the enabled features before changing images.
+
+* Pause event producers and [drain the old bridge](integrations/events/README.md#upgrade-and-rollback)
+  under its original configuration. The new bridge refuses an unidentified backlog.
+* Stop scheduled model imports and [replace the old profiles](features/model-sync/README.md#upgrade-existing-profiles).
+  Review the exact selected files before approving new schedules. SFTP profiles
+  keep their existing fingerprints.
+* [Prove access to a restored private repository](integrations/availability/capture.md#prove-private-access-before-an-upgrade)
+  and review the [feature profile](integrations/availability/feature-profile.md)
+  for all replicas. A successful database restore alone cannot authorize an upgrade.
+  For schema changes, check the [stock migration guide](integrations/upgrades/migration.md)
+  or the [signed 2.15.5-cp.12 source profiles](integrations/upgrades/custom-migration.md).
 
 Upgrade **all** Core replicas before enrolling proxy projects or enabling
 direct SAML. Older Core versions do not enforce the new proxy policy.
@@ -134,7 +149,9 @@ scripts/verify-image.sh image.tar "$(jq -r '."containerimage.digest"' metadata.j
 Core and Jobservice are rebuilt from the same patched source tree. The [minimal runtimes](runtime/README.md) use UID 10000, the original
 Harbor executable paths and a static launcher for certificate mounts and
 health checks. These two images and the event bridge contain no shell.
-The Portal serves the official assets through a slim nginx runtime.
+The [Portal](portal/README.md) rebuilds Angular and Swagger UI from the
+same source commit, applies pinned dependency changes and serves the result
+through a slim nginx runtime.
 Both server binaries use [Distribution v3](features/upstream-distribution/README.md).
 The build checks the linked modules on both architectures.
 
@@ -161,7 +178,7 @@ The build checks the linked modules on both architectures.
 
 [Renovate](renovate.json) groups the [source tag and commit](scripts/prepare.sh)
 with the official [Core and Jobservice](Dockerfile) and [Portal](portal/Dockerfile)
-runtime pins. The builder verifies matching versions, the source commit and
+image pins. The builder verifies matching versions, the source commit and
 Harbor's VERSION file. Review upstream changes, refresh affected patches and
 test against the matching Helm chart before merging. Review the
 [security support list and backport procedure](SECURITY.md) on minor upgrades.

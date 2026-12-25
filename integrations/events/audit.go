@@ -20,7 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Match the pinned Harbor audit model and Core's two tag events. No free
+// Match Harbor, tag events and journaled administration changes. No free
 // text from an event name, log body or arbitrary attribute reaches the queue.
 var auditTypes = []string{
 	"create_artifact", "delete_artifact", "pull_artifact", "create_project",
@@ -28,6 +28,7 @@ var auditTypes = []string{
 	"create_user", "delete_user", "update_user", "create_robot", "delete_robot",
 	"update_configuration", "create_member", "delete_member", "update_member",
 	"update_project", "create_role", "delete_role", "update_role", "create_tag", "delete_tag",
+	"update_feature", "update_organization",
 }
 
 func (d Destination) validateSource() error {
@@ -93,9 +94,52 @@ type auditEvent struct {
 	ProjectID  int64  `json:"project_id"`
 	Successful bool   `json:"successful"`
 	UserHash   string `json:"user_hash,omitempty"`
+	StreamID   string `json:"stream_id,omitempty"`
+	Sequence   int64  `json:"sequence,string,omitempty"`
+	SourceID   int64  `json:"source_id,string,omitempty"`
+	Action     string `json:"action,omitempty"`
+	ScopeHash  string `json:"scope_hash,omitempty"`
 }
 
 var auditHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+var auditStream = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// Only the journal emits extension revisions. Preserve its stable identifiers
+// for consumer reconciliation without forwarding arbitrary OTLP attributes.
+func (a *auditEvent) projectJournal(attrs map[string]*common.AnyValue) bool {
+	stream := attrs["harbor.audit.stream_id"]
+	sequence := attrs["harbor.audit.sequence"]
+	source := attrs["harbor.audit.source_id"]
+	action := attrs["harbor.audit.action"]
+	scope := attrs["harbor.audit.scope_hash"]
+	admin := a.Type == "update_feature" || a.Type == "update_organization"
+	if stream == nil && sequence == nil && source == nil {
+		return !admin && action == nil && scope == nil
+	}
+	a.StreamID = stream.GetStringValue()
+	a.Sequence = sequence.GetIntValue()
+	a.SourceID = source.GetIntValue()
+	if !auditStream.MatchString(a.StreamID) || a.Sequence <= 0 || a.SourceID <= 0 {
+		return false
+	}
+	if !admin {
+		return action == nil && scope == nil
+	}
+	a.Action = action.GetStringValue()
+	a.ScopeHash = scope.GetStringValue()
+	if a.ProjectID != 0 || !a.Successful || !auditHash.MatchString(a.ScopeHash) {
+		return false
+	}
+	if a.Type == "update_organization" {
+		return a.Action == "save" || a.Action == "delete"
+	}
+	switch a.Action {
+	case "toggle", "route", "refresh", "theme", "resetRoutes", "links", "bindings", "run", "schedule", "cancel", "stop", "repair":
+		return true
+	}
+	return false
+}
 
 func auditAttrs(list []*common.KeyValue) map[string]*common.AnyValue {
 	if len(list) > 32 {
@@ -139,6 +183,9 @@ func projectAudit(r *logs.LogRecord) (auditEvent, bool) {
 			return auditEvent{}, false
 		}
 		a.UserHash = hash.GetStringValue()
+	}
+	if !a.projectJournal(attrs) {
+		return auditEvent{}, false
 	}
 	return a, true
 }

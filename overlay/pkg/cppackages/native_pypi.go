@@ -300,7 +300,10 @@ func pypiPublish(w http.ResponseWriter, r *http.Request, store packageStore) {
 	}
 	key := pypiFilePath(u.name, u.filename)
 	err = store.Save(ctx, key, u.data, false)
-	if errors.Is(err, errConflict) {
+	if errors.Is(err, errPackageReview) {
+		http.Error(w, errPackageReview.Error(), http.StatusForbidden)
+		return
+	} else if errors.Is(err, errConflict) {
 		http.Error(w, "file already exists", 409)
 		return
 	} else if err != nil {

@@ -24,6 +24,7 @@ import (
 var active *exporter
 
 type config struct {
+	Durable      bool     `json:"durable_otlp"`
 	Pseudonymize bool     `json:"pseudonymize"`
 	BaseURL      string   `json:"otlp_base_url"`
 	Enrich       bool     `json:"enrich_description"`
@@ -44,7 +45,7 @@ func init() {
 		log.Fatal("invalid Harbor audit export configuration: ", err)
 	}
 	active = e
-	if e.otlp != nil || e.stdout != nil {
+	if e.cfg.Durable || e.otlp != nil || e.stdout != nil {
 		e.registerMetrics()
 		go e.reportLosses()
 		if e.otlp != nil {
@@ -94,12 +95,18 @@ func load(path string) (*exporter, error) {
 		}
 		c.Endpoint = strings.TrimRight(c.BaseURL, "/") + "/v1/logs"
 	}
+	if c.Durable && (c.Endpoint == "" || !c.Pseudonymize) {
+		return nil, errors.New("durable_otlp requires an OTLP endpoint and pseudonymization")
+	}
 	e := &exporter{cfg: c}
 	if c.JSON {
 		e.jsonQueue = make(chan record, 1024)
 		e.stdout = os.Stdout
 	}
 	for _, event := range c.Events {
+		if c.Durable && (event == "update_feature" || event == "update_organization") {
+			continue
+		}
 		if !slices.Contains(model.EventTypes, event) && event != "create_tag" && event != "delete_tag" {
 			return nil, errors.New("unsupported audit event")
 		}
@@ -116,7 +123,9 @@ func load(path string) (*exporter, error) {
 		if err != nil || strings.Contains(c.Endpoint, "#") || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 			return nil, errors.New("OTLP requires an HTTPS endpoint without credentials, query or fragment")
 		}
-		e.otlp = make(chan record, 1024)
+		if !c.Durable {
+			e.otlp = make(chan record, 1024)
+		}
 		e.client = &http.Client{Timeout: 5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}

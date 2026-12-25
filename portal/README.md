@@ -1,8 +1,18 @@
 # Harbor Portal extensions
 
 Use `ghcr.io/coderpunch/harbor-portal` with the same Coderpunch release as Core.
-The image serves the upstream Angular bundles with a slim nginx runtime. It uses UID and GID 10000 and a local wget health check.
+The slim nginx runtime serves rebuilt Harbor Angular and Swagger UI bundles. It uses UID and GID 10000 and a local wget health check.
 Its entry page loads same-origin CSS and JavaScript. The tools are off by default.
+
+The [builder](build/compile.sh) checks the upstream tag and commit used by
+Core. It applies [Angular](build/angular.patch) and [Swagger](build/swagger.patch)
+dependency patches, checks the [lock digests](build/locks.sha256) before and after
+compilation, and uses the official Portal image for the API schema.
+Swagger UI resolves modules from the lock instead of importing a precompiled
+standalone bundle. On a Harbor update review both patches, regenerate the
+lock digests and run the browser suites against the new output.
+The evidence at `/usr/share/harbor-build` is outside the web root.
+See [the signed inventory](../signing/README.md#index-provenance-v1) for coverage.
 
 ## Enable features
 
@@ -10,6 +20,12 @@ Mount a copy of [features.json](examples/features.json) read-only at
 `/usr/share/nginx/html/cp/features.json`. Enable only the features you want.
 The file is public. Never include credentials or workload identity bindings.
 Mount this individual file, leaving the scripts in the same directory intact.
+
+Registry tools checks Harbor's current user when the panel opens. A local
+system administrator (`sysadmin_flag`) or a user with a system administrator
+role from Harbor's external authentication provider (`admin_role_in_auth`)
+can see enabled administrator tabs. Project and organization roles alone do
+not grant this access. Core authorizes each administrator request separately.
 
 | Flag | Behavior |
 | --- | --- |
@@ -90,23 +106,46 @@ shows current settings and hides mutation controls.
   Removing all sources and saving disables lookup. Review the full list
   before confirming because a different rank can change the selected digest.
 * **Transfers** lists operator-provisioned SFTP export, SFTP import and
-  model sync profiles. Review the source, revision and destination before
-  **Run now**. Verify the SFTP endpoint separately with the operator. Core
-  rejects new submissions when the [reviewed profile](../features/transfers/README.md#api-approval)
-  has changed. Refresh and check the replacement before confirming again.
-  To schedule a daily transfer at 02:30 UTC enter
-  `0 30 2 * * *` and choose **Save schedule**. The seconds field must be zero.
-  **Stop schedule** removes the recurring schedule before you replace it.
-  **Cancel job** requests cancellation of the latest pending or running
-  manual transfer. Neither action removes data already transferred.
-  **Refresh** shows manual job and schedule status separately. A scheduled
-  job alone does not confirm the latest transfer succeeded.
+  model sync profiles. Check the [transfer preview and schedule](#review-a-transfer-and-its-schedule)
+  before submitting a job.
 
 Each confirmed change includes the revision used to load the settings.
 If another administrator saved first, refresh and review the current state
 before editing again. Refreshing and successful writes replace unsaved edits
 in the Features tab. If a request times out, check the current state and
 Jobservice before retrying, especially for transfers.
+
+### Review a transfer and its schedule
+
+Open **Registry tools → Features → Transfers**. Check the source, revision
+and destination. For SFTP, verify the remote host and directory separately
+with the operator. For model sync, check the listed licenses and expand
+the file count to inspect each path, size and Git or LFS object ID.
+Compare the manifest digest with the approved CLI selection. Portal uses
+Web Crypto over HTTPS to recompute the digest from the source, revision,
+destination, ordered files and licenses. If verification fails, Portal
+hides **Run now** and **Save schedule** for that model. Check the matching
+Core and Portal versions and the mounted manifest.
+
+Review the confirmation before **Run now** or **Save schedule**. Core
+rejects submission if the [reviewed profile](../features/transfers/README.md#api-approval)
+has changed. Refresh and check the replacement before confirming again.
+For a daily transfer at 02:30 UTC enter `0 30 2 * * *`. The first field
+must be zero. **Refresh** shows manual and scheduled status separately.
+Check the actual result in Jobservice before relying on the transfer.
+
+* **Stop schedule** stops future runs. **Cancel job** requests cancellation
+  of the latest pending or running manual job. Both leave transferred data
+  in place.
+* For **Missing** or **Stopped**, check the policy notice. A policy can
+  still run after its job statistics expire. An **Untracked** policy is
+  active even though Core has no saved ID. Compare the policy ID in
+  Jobservice with the ID in the confirmation. **Repair schedule** can
+  remove a matching periodic policy. Core verifies absence before clearing
+  a saved ID. Manual jobs continue. After repair, review the current
+  profile before explicitly creating a replacement.
+* For **Unavailable** or an unconfirmed repair, check Jobservice and
+  refresh. A failed lookup alone cannot establish that a schedule stopped.
 
 ## Delegate project administration
 
@@ -180,6 +219,15 @@ or, when configured, an organization. Check missing, pending, failed and
 stale scans before interpreting the finding count. Expand **Project controls
 and scan coverage** to inspect scanner and pull settings. Select a severity
 to filter findings and follow a digest to the artifact.
+
+**Fresh, no high or critical** always uses the same coverage criteria. To
+check the optional additional scan rule for a direct manifest pull, expand
+a finding and select **Evaluate this manifest**. You can also expand
+**Check a manifest against the additional scan policy**, enter
+`project/repository@sha256:…` using a platform manifest digest from the
+coverage CSV and select **Evaluate scan policy**. Core evaluates the
+current rule and scan data, which may have changed since the page loaded.
+Harbor permissions, native checks and deployment policies still apply.
 
 **Coverage CSV** includes the scan state of each image. **CSV · all matches**
 exports matching findings. Each CSV is limited to 10,000 rows. **JSON · this
@@ -313,3 +361,11 @@ NODE_PATH="$test_dir/node_modules" CHROMIUM_PATH="$CHROMIUM_PATH" \
 The second command with Chromium runs the isolated organization editor
 and report scenarios, including policy changes and read-only access,
 using simulated API responses.
+
+Run `scripts/run-regression.sh "$dest" admin-roles` in a prepared regression
+environment. The [administrator role trial](../integrations/regression/browser/admin_roles.py)
+uses disposable Core and Keycloak instances. It checks the tabs and API
+permissions with a local administrator and an OIDC group administrator.
+After removal from the administrator group, the next sign-in must hide
+the tabs and Core must deny direct reads and writes to those admin APIs.
+The trial does not measure revocation within an existing session.

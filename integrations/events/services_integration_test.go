@@ -74,7 +74,7 @@ func TestLocalSQS(t *testing.T) {
 				t.Fatal("unexpected queue URL")
 			}
 			s := sqsSender{client: c, url: *out.QueueUrl, group: group}
-			queue, err := openQueue(filepath.Join(t.TempDir(), "queue.db"), 1<<20, []string{"local"})
+			queue, err := openQueue(filepath.Join(t.TempDir(), "queue.db"), 1<<20, []Destination{{Name: "local", Kind: "sqs", BrokerConfig: BrokerConfig{SQSQueueURL: *out.QueueUrl, SQSGroupID: group}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -139,7 +139,7 @@ func TestLocalOpenSearch(t *testing.T) {
 	}
 	defer s.Close()
 	s.(*httpSender).client.Transport = server.Client().Transport
-	q, err := openQueue(filepath.Join(t.TempDir(), "queue.db"), 1<<20, []string{"local"})
+	q, err := openQueue(filepath.Join(t.TempDir(), "queue.db"), 1<<20, []Destination{dest})
 	if err != nil {
 		t.Fatal(err)
 	}

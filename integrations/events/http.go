@@ -97,7 +97,12 @@ func (h *httpSender) Send(ctx context.Context, id string, body []byte) error {
 		return err
 	}
 	if h.d.Kind == "splunk" {
-		payload, err := json.Marshal(map[string]any{"event": json.RawMessage(body), "time": e.OccurAt, "sourcetype": "harbor:webhook", "source": "harbor"})
+		// The accepted route determines the class. Ignore sender-controlled JSON fields.
+		sourcetype := "harbor:webhook"
+		if h.d.Source == "audit" {
+			sourcetype = "harbor:audit"
+		}
+		payload, err := json.Marshal(map[string]any{"event": json.RawMessage(body), "time": e.OccurAt, "sourcetype": sourcetype, "source": "harbor"})
 		if err != nil {
 			return err
 		}

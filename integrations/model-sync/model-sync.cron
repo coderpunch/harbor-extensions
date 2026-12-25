@@ -1,6 +1,7 @@
 # Example /etc/cron.d/harbor-model-sync for a host set to UTC.
-# Keep the command commented until the destination, terms and file selection are reviewed.
+# Replace the digest placeholder after reviewing the destination, terms and exact file selection.
+# Tracking a new commit stops the import until its own digest is approved.
 SHELL=/bin/sh
 PATH=/opt/harbor-model-sync/bin:/usr/bin:/bin
 TMPDIR=/var/lib/harbor-model-sync
-# 15 3 * * * model-sync umask 077 && flock -n /var/lib/harbor-model-sync/run.lock timeout 4h python3 -I -B /opt/harbor-model-sync/model_sync.py openai-community/gpt2 harbor.example.org/models/gpt2 --track main --allow-license mit --include '*.safetensors' --include '*.json' --include README.md --include LICENSE --include merges.txt --exclude '*/*' --max-bytes 1073741824 --registry-config /run/harbor-model-sync/config.json --apply
+# 15 3 * * * model-sync umask 077 && flock -n /var/lib/harbor-model-sync/run.lock timeout 4h python3 -I -B /opt/harbor-model-sync/model_sync.py openai-community/gpt2 harbor.example.org/models/gpt2 --track main --allow-license mit --include '*.safetensors' --include '*.json' --include README.md --include LICENSE --include merges.txt --exclude '*/*' --max-bytes 1073741824 --registry-config /run/harbor-model-sync/config.json --approve-manifest 'sha256:REPLACE_WITH_REVIEWED_DIGEST' --apply

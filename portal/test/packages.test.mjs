@@ -78,7 +78,7 @@ test('Nix lookups bind one store hash to a safe path, digest and exact NAR size'
 });
 
 test('installation snippets pin the selected release and hide yanked versions', () => {
-    for (const format of ['npm','cargo','maven','go','pypi']) {
+    for (const format of ['npm','cargo','maven','go']) {
         const {placeholder} = guide(format);
         const commands = usage(format, placeholder, {version:read});
         assert.ok(commands.length);
@@ -87,4 +87,21 @@ test('installation snippets pin the selected release and hide yanked versions', 
     }
     assert.equal(usage('cargo','fixture',{version:read})[0][1], 'cargo add fixture@=1.2.3 --registry harbor');
     assert.equal(usage('homebrew','openssl@3',{version:read})[0][1], 'brew fetch --force-bottle openssl@3');
+});
+
+test('wheel download requires an available generic Python 3 wheel on the selected release', () => {
+    const release = {version:read, pypi:{wheel:true, source:false, generic_py3:true}};
+    const download = [['Download wheel', 'python3 -m pip download --only-binary=:all: --no-deps fixture==1.2.3']];
+    for (const source of [true, false]) {
+        const pypi = {...release.pypi, source};
+        assert.deepEqual(usage('pypi', 'fixture', {...release, pypi}), download);
+        assert.deepEqual(usage('pypi', 'fixture', {...release, pypi:{...pypi, generic_py3:false}}), []);
+    }
+    assert.deepEqual(usage('pypi', 'fixture', {...release, yanked:true}), []);
+    assert.deepEqual(usage('pypi', 'fixture;bad', release), []);
+    assert.deepEqual(usage('pypi', 'fixture', {...release,version:'1.0;bad'}), []);
+    for (const pypi of [undefined, null, {}, {source:true,wheel:false,generic_py3:false},
+        {source:true,wheel:false,generic_py3:true}, {wheel:true,source:true,generic_py3:'true'}]) {
+        assert.deepEqual(usage('pypi', 'fixture', {version:read, pypi}), []);
+    }
 });

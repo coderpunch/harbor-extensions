@@ -112,6 +112,7 @@ jobs:
     needs: [build, version]
     env:
       SOURCE_SHA: ${{ needs.version.outputs.revision }}
+      RELEASE_LINE: ${{ needs.version.outputs.line }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -143,7 +144,7 @@ jobs:
     name: Disposable Harbor regression tests
     needs: [build, version]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -160,9 +161,24 @@ jobs:
         run: scripts/prepare-regression.sh "$RUNNER_TEMP/trial"
       - name: Private push, pull, grants and latency
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" registry
+      - name: Check real scanning, SBOMs, trust and private pulls
+        if: needs.version.outputs.line != '2.15'
+        run: |
+          bash integrations/regression/scanner/prepare.sh "$RUNNER_TEMP/trial"
+          scripts/run-regression.sh "$RUNNER_TEMP/trial" scanner
+      - name: Verify package approvals and quarantine against the local advisory database
+        if: needs.version.outputs.line != '2.15'
+        run: |
+          PACKAGE_REVIEW_TRIVY="$RUNNER_TEMP/trial/bin/trivy" \
+          PACKAGE_REVIEW_CACHE="$RUNNER_TEMP/trial/scanner" bash integrations/package-review/test.sh
       - name: Check audit delivery retries and retained native events
         if: needs.version.outputs.line != '2.15'
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" audit
+      - name: Verify durable audit delivery and sequence reconciliation
+        if: needs.version.outputs.line != '2.15'
+        run: |
+          scripts/run-regression.sh "$RUNNER_TEMP/trial" durable
+          scripts/run-regression.sh "$RUNNER_TEMP/trial" receipts
       - name: Verify linked and flattened replication
         if: needs.version.outputs.line != '2.15'
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" linked
@@ -172,6 +188,9 @@ jobs:
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" schema
       - name: Jobservice scheduling and SFTP round trip
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" jobs
+      - name: Scheduled import of an approved model manifest
+        if: needs.version.outputs.line != '2.15'
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" model
       - name: Portal editor and reporting controls in Chromium
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" portal
       - name: Chromium sign-in, permissions, preferences and logout
@@ -183,6 +202,9 @@ jobs:
       - name: Check native SAML sign-in and authorization
         if: needs.version.outputs.line != '2.15'
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" saml
+      - name: Check local and federated admin access and revocation
+        if: needs.version.outputs.line != '2.15'
+        run: scripts/run-regression.sh "$RUNNER_TEMP/trial" admin-roles
       - name: Two-site write fencing, promotion and rollback
         run: scripts/run-regression.sh "$RUNNER_TEMP/trial" availability
       - name: Capture and verify a backup from a disposable running site

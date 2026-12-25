@@ -6,6 +6,7 @@ package cppackages
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -32,9 +33,12 @@ type repository struct {
 	AllowDelete bool   `json:"allow_delete"`
 	LinkedRead  bool   `json:"linked_read"`
 	AuthFile    string `json:"authorization_file"`
+	// Keep a missing policy distinct from a malformed or null one.
+	Review json.RawMessage `json:"review,omitempty"`
 
 	base          *url.URL
 	authorization string
+	review        *reviewPolicy
 }
 
 type repositories map[string]repository
@@ -137,6 +141,9 @@ func load(path string) (repositories, error) {
 			repo.robotName = user
 		default:
 			return nil, errors.New("unknown repository storage")
+		}
+		if err := repo.configureReview(); err != nil {
+			return nil, err
 		}
 		repos[key] = repo
 	}

@@ -100,7 +100,15 @@ func newBroker(ctx context.Context, d Destination) (Sender, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &sqsSender{sqs.NewFromConfig(cfg), d.SQSQueueURL, d.SQSGroupID}, nil
+		// An endpoint override outside the bound queue configuration must
+		// not change the receiver of messages already on disk.
+		publisher := sqs.NewFromConfig(cfg, func(o *sqs.Options) {
+			o.BaseEndpoint = nil
+			o.HTTPClient = &http.Client{
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			}
+		})
+		return &sqsSender{publisher, d.SQSQueueURL, d.SQSGroupID}, nil
 	case "sns":
 		return newSNSSender(ctx, d, nil)
 	case "pubsub":

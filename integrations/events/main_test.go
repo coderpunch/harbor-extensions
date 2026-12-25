@@ -40,7 +40,7 @@ func TestIngressAuthFilteringAndCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := openQueue(filepath.Join(t.TempDir(), "q.db"), uint64(len(push)+17), []string{"signed"})
+	q, err := openQueue(filepath.Join(t.TempDir(), "q.db"), uint64(len(push)+17), c.Destinations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,9 +100,10 @@ func (s *captureSender) Close() {}
 func TestQueueAtomicFanoutAndRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.db")
 	names := []string{"good", "retry"}
+	dst := []Destination{{Name: "good"}, {Name: "retry"}}
 	now := time.Now()
 	size := uint64(len(push) + 17)
-	q, err := openQueue(path, size, names)
+	q, err := openQueue(path, size, dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,13 @@ func TestQueueAtomicFanoutAndRestart(t *testing.T) {
 	}
 	good, bad := &captureSender{}, &captureSender{fail: true}
 	deliver("good", good, now, false)
-	q.limit = 2 * size
+	if err = q.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	q, err = openQueue(path, 2*size, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err = q.enqueue(names, []byte(push), now); err != nil {
 		t.Fatal(err)
 	}
@@ -131,11 +138,11 @@ func TestQueueAtomicFanoutAndRestart(t *testing.T) {
 	if err = q.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := openQueue(path, 2*size, names[:1]); err == nil {
+	if removed, err := openQueue(path, 2*size, dst[:1]); err == nil {
 		removed.db.Close()
 		t.Fatal("removed active destination")
 	}
-	q, err = openQueue(path, 2*size, names)
+	q, err = openQueue(path, 2*size, dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +161,7 @@ func TestQueueAtomicFanoutAndRestart(t *testing.T) {
 }
 
 func TestRetryDoesNotBlockNewEvents(t *testing.T) {
-	q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 1<<20, []string{"hook"})
+	q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 1<<20, []Destination{{Name: "hook"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,12 +334,13 @@ func TestSearchProjectionAndOrdering(t *testing.T) {
 
 func TestHTTPSFanout(t *testing.T) {
 	names := []string{"one", "two"}
-	q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 1<<20, names)
+	destinations := []Destination{{Name: "one", Kind: "webhook"}, {Name: "two", Kind: "webhook"}}
+	q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 1<<20, destinations)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer q.db.Close()
-	destinations := []Destination{{Name: "one", Kind: "webhook"}, {Name: "two", Kind: "webhook"}}
+
 	accepted := make(chan string, 2)
 	ctx, cancel := context.WithCancel(t.Context())
 	var workers sync.WaitGroup

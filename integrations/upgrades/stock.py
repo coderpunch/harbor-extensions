@@ -10,6 +10,12 @@ class Source:
     sha256: str
 
 
+# Exact public release signed with the trusted key in signing/cosign.pub.
+CP12 = "v2.15.5-cp.12"
+CP12_COMMIT = "af1c388bf0f049909c588e3d271918f5fbe366cb"
+CP12_SHA256 = "37b33daa3c78792d9f8c13bb3974942eb49f4c5d57004e7741a70c50c6136fe8"
+CP12_CORE = "e86dd5f534cb9c2e44d28bf7b73e7d47551fc9ace303a5fe69219ef638a7392a"
+
 TARGET = "2.16.0"
 DEFAULT = "2.15.5"
 SOURCES = {

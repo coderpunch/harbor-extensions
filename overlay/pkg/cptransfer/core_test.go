@@ -121,7 +121,9 @@ func TestSubmitRequiresCurrentPreview(t *testing.T) {
 			require.ErrorIs(t, err, ErrChanged)
 		}
 		for _, replacement := range []string{
-			strings.Replace(bundle, "/models/demo", "/models/other", 1),
+			// A new destination must also have a valid, freshly approved manifest.
+			strings.NewReplacer("/models/demo", "/models/other", "5031249a8a0f3cd2fffeded003f1120696aa18a9b08a9a91e5fa2301d099630c",
+				"4d1bb58bb2e513ef8a34ae74238b19a939eeea1938ff46f0131cbf91112651dc").Replace(bundle),
 			strings.Replace(bundle, "/missing/robot.json", "/other/robot.json", 1),
 			`{"profiles":[]}`,
 		} {

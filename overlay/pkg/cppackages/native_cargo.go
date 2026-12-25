@@ -303,7 +303,9 @@ func cargoUpload(w http.ResponseWriter, r *http.Request, store packageStore) {
 	if err = store.Save(ctx, download, crate, false); err != nil {
 		// The native store treats identical bytes as a successful retry if a
 		// prior publication failed between the payload and index commits.
-		if errors.Is(err, errConflict) {
+		if errors.Is(err, errPackageReview) {
+			cargoError(w, http.StatusForbidden, errPackageReview.Error())
+		} else if errors.Is(err, errConflict) {
 			cargoError(w, 409, "crate already exists")
 		} else {
 			cargoError(w, 502, "cannot store crate")

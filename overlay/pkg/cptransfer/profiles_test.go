@@ -19,9 +19,12 @@ import (
 	"github.com/goharbor/harbor/src/jobservice/period"
 )
 
+const selection = `{"licenses":["mit"],"files":[{"object":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"model.safetensors","size":17}],"digest":"sha256:5031249a8a0f3cd2fffeded003f1120696aa18a9b08a9a91e5fa2301d099630c"}`
+
 const model = `{"name":"demo","kind":"model-sync","config":{
     "model":"org/demo","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "destination":"harbor.example.org/models/demo","include":["*.safetensors"],
+    "approved_manifest":` + selection + `,
     "allow_licenses":["mit"],"robot_file":"/missing/robot.json"}}`
 
 const archive = `{"name":"archive","kind":"sftp","config":{
@@ -32,8 +35,8 @@ const archive = `{"name":"archive","kind":"sftp","config":{
 
 const bundle = `{"profiles":[` + model + `,` + archive + `]}`
 
-// Worker hashes from the previous release. Existing periodic jobs must still resolve.
-const modelHash = "72debfbf3d4fed5dad0d7ccfdb257054f617185145098dc0747fdd515eae1dcc"
+// Migration requires a new model approval. Existing periodic SFTP jobs keep their hash.
+const modelHash = "9307c6d1f3b20f3917d16a782de26d8aa753529c008debf3a40bbb07feff1779"
 const archiveHash = "dac3a58d94e2420775d57e42f77f6bb1918f1326f6983530266c26efb972a31a"
 
 func configure(t *testing.T, data string) {
@@ -55,7 +58,7 @@ func TestListProfiles(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `[
 		{"name":"demo","kind":"model-sync","profileFingerprint":"`+modelHash+`",
-		 "preview":{"source":"org/demo","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		 "preview":{"manifest":`+selection+`,"source":"org/demo","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		 "destination":"harbor.example.org/models/demo:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
 		{"name":"archive","kind":"sftp","profileFingerprint":"`+archiveHash+`",
 		 "preview":{"source":"harbor.example.org/platform/api:release","destination":"SFTP archive"}}

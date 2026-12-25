@@ -74,7 +74,7 @@ func (repo repository) packageStore(ctx context.Context, transport http.RoundTri
 		return nativeStore{}, errRegistry
 	}
 	client := &registryClient{base: repo.base, transport: transport, authorization: repo.authorization}
-	return nativeStore{registry: client, repo: repo.Project + "/cp-packages/" + repo.Format}, nil
+	return nativeStore{registry: client, repo: repo.Project + "/cp-packages/" + repo.Format, review: repo.review}, nil
 }
 
 type lockFunc func(context.Context, string) (func(), error)
@@ -200,6 +200,8 @@ func nativeFailure(w http.ResponseWriter, err error) {
 	w.Header().Del("ETag")
 	w.Header().Del("Accept-Ranges")
 	switch {
+	case errors.Is(err, errPackageReview):
+		http.Error(w, errPackageReview.Error(), http.StatusForbidden)
 	case errors.Is(err, errMissing):
 		http.Error(w, "package not found", 404)
 	case errors.Is(err, errConflict):
@@ -277,7 +279,7 @@ func (s nativeStore) serveFile(w http.ResponseWriter, r *http.Request, key strin
 		return
 	}
 	defer f.Close()
-	if err := s.read(r.Context(), b, f); err != nil {
+	if err := s.read(r.Context(), key, b, f); err != nil {
 		nativeFailure(w, err)
 		return
 	}

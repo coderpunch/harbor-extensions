@@ -63,7 +63,7 @@ func TestGuard(t *testing.T) {
 		principal{kind: "local", authenticated: true, admin: true, solution: true},
 		principal{kind: "secret", authenticated: true, admin: true},
 	} {
-		for _, path := range []string{Path, exportPath} {
+		for _, path := range []string{Path, exportPath, assessmentPath} {
 			w := request("GET", path, u)
 			if w.Code != 403 || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
 				t.Fatalf("unexpected access for %+v to %s: %d", u, path, w.Code)
@@ -74,7 +74,7 @@ func TestGuard(t *testing.T) {
 		method, path string
 		status       int
 	}{
-		{"GET", Path + "/unknown", 404}, {"POST", Path, 405}, {"HEAD", exportPath, 405},
+		{"GET", assessmentPath, 400}, {"POST", assessmentPath, 405}, {"GET", Path + "/unknown", 404}, {"POST", Path, 405}, {"HEAD", exportPath, 405},
 		{"GET", Path + "?organization=abc", 400}, {"GET", Path + "?severity=other", 400},
 		{"GET", exportPath + "?limit=1", 400}, {"GET", Path, 429},
 	} {
@@ -128,6 +128,26 @@ func TestCSV(t *testing.T) {
 	for i, v := range safe {
 		if rows[0][i+len(risky)] != v {
 			t.Errorf("corrupt: %q", v)
+		}
+	}
+}
+
+func TestAssessmentScope(t *testing.T) {
+	const digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const path = "project=41&repository=one%2Fapp&digest=" + digest
+	sel, ok := parseSelection(path, false)
+	if !ok || sel.ProjectID != 41 || sel.Repository != "one/app" || sel.Digest != digest {
+		t.Fatal("invalid selection")
+	}
+	sel, ok = parseSelection(path+"&organization=team", true)
+	if !ok || sel.Organization != "team" {
+		t.Fatal("organization missing")
+	}
+	for _, raw := range []string{path + "&organization=team", path + "&project=41", path + "&severity=high",
+		"repository=one/app&digest=" + digest, "project=41&digest=" + digest, "project=41&repository=one/app&digest=latest",
+		"project=41&repository=one/app&digest=", path + "%zz"} {
+		if _, ok := parseSelection(raw, false); ok {
+			t.Fatalf("accepted invalid scope %q", raw)
 		}
 	}
 }

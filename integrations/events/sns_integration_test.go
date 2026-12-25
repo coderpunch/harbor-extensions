@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"fmt"
 	"net/http"
 	"os"
@@ -19,10 +20,32 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 )
 
+//go:embed independent.example.json
+var independentExample []byte
+
 func TestLocalSNS(t *testing.T) {
 	if os.Getenv("HARBOR_TEST_SNS_PORT") == "" {
 		t.Skip("launch through live_local/sns.py")
 	}
+	t.Run("independent-audit-subscribers", func(t *testing.T) {
+		c, err := loadConfig(independentExample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), c.QueueMiB<<20, c.Destinations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.db.Close()
+		h := handler(token, auditSecret, c.Destinations, q)
+		body := auditPayload(t, auditMessage(journalRecord("update_feature", 92, "toggle")))
+		if res := incoming(h, "POST", "/v1/logs", "Bearer "+auditSecret, otlpMediaType, body); res.Code != 200 {
+			t.Fatal("unexpected audit response", res.Code)
+		}
+		if got := receiveSNS(t, c.Destinations[0], q); !strings.Contains(got, `"sequence":"92"`) {
+			t.Fatal("missing administrative sequence")
+		}
+	})
 	for _, name := range []string{"events", "events.fifo"} {
 		t.Run(name, func(t *testing.T) {
 			group := ""
@@ -32,7 +55,7 @@ func TestLocalSNS(t *testing.T) {
 			dest := Destination{Name: "local", Kind: "sns", BrokerConfig: BrokerConfig{
 				SNSTopicARN: "arn:aws:sns:us-east-1:123456789012:" + name, SNSGroupID: group,
 			}}
-			q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 1<<20, []string{dest.queueName()})
+			q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), 1<<20, []Destination{dest})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,6 +151,22 @@ func receiveSNS(t *testing.T, dest Destination, q *queue) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var delayed *sqs.CreateQueueOutput
+	if name == "harbor-audit" {
+		// Leave one subscriber idle while a separate queue handles the audit.
+		delayed, err = queues.CreateQueue(ctx, &sqs.CreateQueueInput{QueueName: aws.String("delayed")})
+		if err != nil || !strings.HasPrefix(aws.ToString(delayed.QueueUrl), base+"/") {
+			t.Fatal("unexpected second queue", err)
+		}
+		_, err = topics.Subscribe(ctx, &sns.SubscribeInput{
+			TopicArn: topicOut.TopicArn, Protocol: aws.String("sqs"),
+			Endpoint:   aws.String("arn:aws:sqs:us-east-1:123456789012:delayed"),
+			Attributes: map[string]string{"RawMessageDelivery": "true"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	deliver(time.Now().Add(time.Minute), http.StatusOK)
 	msgs, err := queues.ReceiveMessage(ctx, &sqs.ReceiveMessageInput{
 		QueueUrl: queueOut.QueueUrl, WaitTimeSeconds: 1, MaxNumberOfMessages: 10,
@@ -145,6 +184,15 @@ func receiveSNS(t *testing.T, dest Destination, q *queue) string {
 	}
 	if group != "" && (msg.Attributes["MessageGroupId"] != group || msg.Attributes["MessageDeduplicationId"] != id) {
 		t.Fatal("unexpected FIFO group or deduplication ID")
+	}
+	if delayed != nil {
+		late, err := queues.ReceiveMessage(ctx, &sqs.ReceiveMessageInput{
+			QueueUrl: delayed.QueueUrl, WaitTimeSeconds: 1, MessageAttributeNames: []string{"All"},
+		})
+		if err != nil || len(late.Messages) != 1 || aws.ToString(late.Messages[0].Body) != body ||
+			aws.ToString(late.Messages[0].MessageAttributes["event_id"].StringValue) != id {
+			t.Fatal("delayed subscriber did not recover the original audit record", err)
+		}
 	}
 	return body
 }

@@ -7,6 +7,7 @@ export async function testPackages(page, base) {
     const routes = [
         {format:'cargo', mode:'hosted', details:true, publish:true},
         {format:'npm', mode:'cache', details:true, publish:false},
+        {format:'pypi', mode:'hosted', details:true, publish:false},
         {format:'nix', mode:'cache', details:true, publish:false},
         {format:'go', mode:'external', details:false, publish:false},
     ];
@@ -41,6 +42,16 @@ export async function testPackages(page, base) {
         }
         if (params.format === 'nix') {
             return route.fulfill({json:{project, format:'nix', name:params.name, versions:[], nix}});
+        }
+        if (params.format === 'pypi') {
+            return route.fulfill({json:{project, format:'pypi', name:'demo-pkg', versions:[
+                {version:'5.0', pypi:{source:true, wheel:false, generic_py3:false}},
+                {version:'4.0', pypi:{source:false, wheel:true, generic_py3:true}},
+                {version:'3.0', pypi:{source:false, wheel:true, generic_py3:false}},
+                {version:'2.0', pypi:{source:true, wheel:true, generic_py3:true}},
+                {version:'1.0', yanked:true, pypi:{source:false, wheel:false, generic_py3:false}},
+                {version:'0.1'},
+            ]}});
         }
         if (params.name === '@group/fixture') {
             return route.fulfill({json:{project,format:'npm',name:params.name,versions:[{version}]}});
@@ -130,6 +141,28 @@ export async function testPackages(page, base) {
         await button('Look up').click();
         await panel.getByText('Invalid Nix metadata.', {exact:true}).waitFor();
         assert.equal(await panel.getByText(nix.nar_hash, {exact:true}).count(), 0);
+        await button('PyPI').click();
+        await field('Package name').fill('Demo_Pkg');
+        await button('Look up').click();
+        await panel.getByText('Source distribution only.', {exact:false}).waitFor();
+        assert.equal(await button('Copy Download wheel').count(), 0);
+        await field('Version').selectOption('4.0');
+        await panel.getByText('Wheel only.', {exact:false}).waitFor();
+        await button('Copy Download wheel').click();
+        assert.equal(await page.evaluate(() => window.copiedURL), 'python3 -m pip download --only-binary=:all: --no-deps demo-pkg==4.0');
+        await field('Version').selectOption('3.0');
+        await panel.getByText('Check the required Python version', {exact:false}).waitFor();
+        assert.equal(await button('Copy Download wheel').count(), 0);
+        await field('Version').selectOption('2.0');
+        await panel.getByText('Wheel and source distribution.', {exact:false}).waitFor();
+        await panel.getByText('demo-pkg==2.0', {exact:false}).waitFor();
+        await noOverflow();
+        await field('Version').selectOption('1.0');
+        await panel.getByText('Yanked. Choose another version', {exact:false}).waitFor();
+        assert.equal(await button('Copy Download wheel').count(), 0);
+        await field('Version').selectOption('0.1');
+        await panel.getByText('File types unavailable.', {exact:false}).waitFor();
+        assert.equal(await button('Copy Download wheel').count(), 0);
         await button('Go').click();
         await panel.getByText('Client access', {exact:true}).waitFor();
         assert.equal(await button('Look up').count(), 0);

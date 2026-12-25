@@ -44,7 +44,7 @@ fi
 
 # Copy the actual packaged assets without running image entrypoints on the host.
 components=(core)
-if [[ $mode == all ]]; then components+=(jobservice portal); fi
+if [[ $mode == all ]]; then components+=(jobservice portal events); fi
 for component in "${components[@]}"; do
   dir="release-out/$component"
   archive="oci-archive:$dir/image.tar"
@@ -60,10 +60,11 @@ for component in "${components[@]}"; do
       docker cp "$id:/harbor/migrations/postgresql" "$dest/migrations"
       ;;
     jobservice) docker cp "$id:/harbor/harbor_jobservice" "$dest/jobservice" ;;
+    events) docker cp "$id:/events" "$dest/events" ;;
     portal) docker cp "$id:/usr/share/nginx/html/." "$dest/portal/" ;;
   esac
   docker rm -fv "$id" >/dev/null
   trap - EXIT
 done
 sha256sum "$dest/core"
-if [[ $mode == all ]]; then sha256sum "$dest/jobservice" "$dest/portal/index.html"; fi
+if [[ $mode == all ]]; then sha256sum "$dest/jobservice" "$dest/portal/index.html" "$dest/events"; fi

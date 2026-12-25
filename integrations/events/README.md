@@ -5,6 +5,9 @@ and, optionally, [Core audit records](#forward-core-audit-events) to one
 or more destinations. Each destination has its own filters, worker and
 persistent retry queue. Only the bridge needs downstream credentials.
 
+**Upgrading from cp.14 or earlier?** [Drain the old queue first](#upgrade-and-rollback).
+Those releases cannot establish which receiver owns pending records.
+
 ## Build and test
 
 Run these commands from `integrations/events` with Go 1.26 or newer. The
@@ -102,7 +105,9 @@ authenticated queue status. No test message is generated on startup.
 | Endpoint | Behavior |
 | --- | --- |
 | `POST /events` | Requires bearer authorization and `application/json`. Returns 202 after the disk commit or 204 when all destinations filter out the event. |
-| `GET /status` | Requires the same authorization. Returns `queued_bytes` and `limit_bytes` without payloads. |
+| `GET /status` | Requires webhook authorization. Returns aggregate `queued_bytes` and `limit_bytes` across both sources. |
+| `GET /status/webhook` | Requires webhook authorization. Returns [counters](#capacity-and-monitoring) keyed by webhook destination name. |
+| `GET /status/audit` | Requires audit authorization. Returns counters keyed by audit destination name. Available only with audit enabled. |
 | `GET /healthz` | Returns 204 when the HTTP listener is up. It does not contact remote destinations. |
 
 The webhook path accepts [Harbor Default events](https://github.com/goharbor/harbor/blob/v2.16.0/src/pkg/notifier/formats/default.go)
@@ -179,13 +184,33 @@ sensitive since predictable usernames can be matched. The bridge excludes
 raw usernames, resource names, client addresses, user agents, message bodies
 and unrecognized fields before queueing or forwarding.
 
-A 200 protobuf response confirms that all selected records and destinations
-were committed together. Fully filtered batches also receive 200. A malformed batch returns 400 without committing any records.
+A 200 protobuf response confirms the bridge committed all selected copies
+together. This includes batches where filters skipped every record.
+Verify final delivery independently. A malformed batch returns 400 without
+committing any records.
 The bridge returns 429 when busy or 503 when the queue cannot accept the
-batch. Core can retry these responses within its bounded retry window.
-Monitor Core's `audit_log_otlp_dropped_total` and check downstream delivery
-separately. If an acknowledgment is lost, a replay can duplicate accepted
-records. Consumers should use the stable event ID for deduplication.
+batch. Core's default exporter has a bounded retry window. Monitor
+`audit_log_otlp_dropped_total` in that mode.
+
+### Durable Core audit stream
+
+Upgrade every bridge before enabling `durable_otlp` and pseudonymization in
+[Core](../../features/audit/README.md). Older bridges can omit sequence
+information or reject administrative records. For reconciliation, reserve an
+audit destination without `types` or `project_ids` filters. Review Core's
+event selection too. The example above intentionally selects only two events
+in one project and would exclude administrative changes.
+
+Journaled records add `stream_id` (32 lowercase hex characters), `sequence`
+and `source_id` (positive decimal strings). The source ID identifies a native
+audit row or administrative revision. Committed `update_feature` and
+`update_organization` records have `project_id` zero, `action` and a
+`scope_hash`. Protect these hashes like `user_hash`.
+
+At the unfiltered receiver, deduplicate by `(stream_id, sequence)`. Compare
+numeric sequences against Core's journal after delivery retries have drained.
+Retries can produce duplicates and out-of-order messages. Investigate missing
+sequences against the journal, filters and bridge counters before replay.
 
 To disable the route, stop sending from Core, let the queue drain, remove
 all audit destinations and restart the bridge. Pending work blocks a switch
@@ -225,7 +250,11 @@ authorization value, including its scheme, from that variable.
   [Splunk HTTP Event Collector](https://help.splunk.com/en/splunk-enterprise/get-data-in/get-started-with-getting-data-in/10.0/get-data-with-http-event-collector/format-events-for-http-event-collector)
   at `/services/collector/event`. Set `HEC_AUTHORIZATION` to `Splunk ` plus the
   HEC token. The envelope uses Harbor's event time and the sourcetype
-  `harbor:webhook`. Success requires HTTP 2xx and HEC code 0. Use a token
+  `harbor:webhook` or `harbor:audit` from the authenticated route, ignoring
+  any source claim in the event body. Update saved searches that relied on
+  the old single sourcetype. In a test index, verify a known webhook and
+  audit event under their respective sourcetypes before switching searches.
+  Success requires HTTP 2xx and HEC code 0. Use a token
   with indexer acknowledgment disabled. The bridge checks collector
   acceptance only. Other SIEM receivers accepting raw JSON can use
   `webhook`.
@@ -261,7 +290,8 @@ reconstruct historic inventory, missed events or complete tag lists.
   `host:port` entries. Set both SCRAM-SHA-512 credential variable names
   from the example for an authenticated broker. The Kafka key is the event ID.
 * **sqs** uses the AWS SDK's default credentials and the region from a
-  regional `sqs_queue_url`. Grant `sqs:SendMessage` on that queue. For a
+  regional `sqs_queue_url`. The sender ignores configured SDK endpoint overrides
+  and refuses redirects. Grant `sqs:SendMessage` on that queue. For a
   FIFO queue use a `.fifo` URL and supply `sqs_group_id`. The ID is sent as
   the `event_id` message attribute and as the FIFO deduplication ID.
 * **sns** publishes the original Harbor JSON to an existing Amazon SNS topic.
@@ -320,7 +350,8 @@ before writing any copies. Use filters or separate bridges for large reports.
 
 ## Delivery and recovery
 
-* Delivery is **at least once**. An event ID is the SHA-256 hex digest of
+* Delivery of accepted copies uses **at-least-once** semantics.
+  An event ID is the SHA-256 hex digest of
   the outgoing event JSON bytes before destination-specific wrapping. For
   webhooks this is the original body. Retries or a crash between a remote
   acknowledgment and the local commit can cause duplicates. Consumers
@@ -331,18 +362,88 @@ before writing any copies. Use filters or separate bridges for large reports.
   minutes. Each send gets a 20-second deadline. Permanent failures stay
   queued. Check logs for the destination and event ID, repair credentials
   or receiver settings and allow the queue to drain.
-* Monitor queued bytes, failed deliveries and actual free disk space.
-  `queue_mib` defaults to 256 MiB across all copies. The cap includes keys
-  and retry counters. Database pages, fragmentation and filesystem usage
-  require additional space. The file reuses pages as deliveries finish.
-  An exhausted or unwritable queue returns HTTP 503, so review failed
-  webhook executions in Harbor if its retry window elapses.
-* Use one replica and preserve its volume. Restart after rotating certificates,
-  credentials or config. Before removing, renaming or repointing a destination,
-  pause the corresponding Harbor webhook and wait for `queued_bytes` to reach
-  zero. Pending items retain their destination **name**. Startup refuses to
-  remove a destination with pending work.
-* To roll back, stop new webhook deliveries, drain the queue and restore
-  the previous image and configuration. Keep the PVC until you have verified
-  all accepted events. Protect the volume and backups as potentially sensitive
-  registry data.
+
+### Capacity and monitoring
+
+The top-level `queue_mib` defaults to 256 MiB and supports up to 65,536 MiB.
+Use `queue_mib` inside a destination to reserve a positive whole number of
+MiB. Destinations with zero or omitted limits split the remainder equally,
+rounded down to bytes. For example, an 8 MiB reservation in a 12 MiB queue
+leaves 2 MiB each for two other destinations. Oversubscription and empty
+shares fail startup. Minimum reservations are 900 KiB plus 17 bytes per
+webhook destination and 64 KiB per audit destination. Unallocated bytes
+remain unused. A destination cannot borrow another's share.
+
+Allow for the largest expected request per destination, including a full
+OTLP batch and 17 bytes per copy for its key and retry counter. If any
+matching destination lacks space, the entire request returns 503 with no
+copies enqueued. Even records with disjoint filters in the same OTLP batch
+wait together. Core's durable cursor retries that batch before advancing.
+For an audit stream that must stay available when secondary subscribers
+fail, use one reliable broker destination with independent subscribers.
+Requests targeting only other destinations can still proceed.
+Disk errors and process outages affect all queues. Allow additional space
+for database pages and fragmentation. Monitor free space on the volume.
+
+The [independent delivery example](independent.example.json) reserves
+192 MiB for a single unfiltered audit topic and 64 MiB for a signed webhook.
+Give each audit consumer a dedicated SQS queue subscribed to that topic with
+raw delivery. Grant publication only from the bridge and restrict each queue
+to its topic and intended consumer. Configure queue retention, dead-letter
+handling and alerts for undelivered messages. A paused consumer can catch up
+within its queue's retention period while the others keep receiving events.
+The topic remains a shared dependency for audit delivery.
+
+Check `/status/webhook` and `/status/audit` with their own tokens. Each
+destination reports these persisted counts and its current reservation.
+
+| Field | Meaning |
+| --- | --- |
+| `limit_bytes`, `queued_bytes`, `queued_records` | Destination capacity and current usage |
+| `accepted_total` | All committed copies, equal to delivered plus queued records |
+| `delivered_total` | Receiver acknowledgments committed locally |
+| `failed_attempts_total` | Failed sends rescheduled for retry |
+| `capacity_rejections_total` | Requests this destination lacked room for, including repeated attempts |
+
+Alert on rising failures, rejections or sustained backlog. A rejection can
+be retried. Inspect sender-side drops and failed Harbor webhook executions
+to identify lost input. Compare deliveries with subscriber receipts.
+
+### Changing a destination
+
+Each queue stores a versioned SHA-256 fingerprint of its configuration,
+including destination name, input source, receiver, filters and credential
+variable names. The fingerprint excludes queue sizes and secret values.
+Selector order and duplicates do not matter. Protect DNS, routing, identity
+and secret configuration separately. Changing those can affect who receives
+data even when a URL stays the same.
+
+Pause the affected senders and drain the route before renaming, removing,
+repointing or changing filters. Pending data blocks such changes at startup.
+To recover, restore the original configuration and restart. Rebinding a
+drained destination resets its counters. Restart after rotating credentials
+under the same variable names or changing reservations. Both preserve
+counters. Check all resulting shares, since adding a destination can
+shrink existing ones. The bridge refuses any share below current usage.
+
+### Upgrade and rollback
+
+1. Use a single replica. Pause webhook and audit submissions and wait for
+   `/status` to report zero queued bytes. Verify delivery at the receivers.
+   Stop the process and back up the volume and matching configuration.
+   Keep a verified copy of the original image. Protect these backups as
+   sensitive registry data.
+2. Start the new image against the drained database. It upgrades empty
+   pre-binding queues in one transaction. If any legacy messages remain,
+   startup fails without migrating them. Restart the **original** image
+   with its **original** configuration, repair delivery and drain first.
+   Never send an unbound backlog to a replacement receiver or delete it to
+   bypass the check.
+3. Check reservations, send one selected event from each source and verify
+   receiver contents and counts before resuming normal submissions.
+4. For rollback to a pre-binding image, first follow the [Core audit guide](../../features/audit/README.md)
+   for any enabled audit journal. Older bridges cannot handle that stream.
+   Pause, drain, verify and back up again. Preserve the upgraded database
+   separately. Start the previous image with a **fresh database path** and
+   its original configuration without per-destination `queue_mib`.
+   Older images cannot open the upgraded queue.

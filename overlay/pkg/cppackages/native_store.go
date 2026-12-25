@@ -38,6 +38,7 @@ type objectRegistry interface {
 type nativeStore struct {
 	registry objectRegistry
 	repo     string
+	review   *reviewPolicy
 }
 
 // Keep the object path in the manifest. Tags never contain user-controlled
@@ -58,6 +59,9 @@ func (s nativeStore) info(ctx context.Context, path string) (blobInfo, error) {
 	if b.Size < 0 || b.Size > maxUpload {
 		return blobInfo{}, errIntegrity
 	}
+	if err := s.review.check(path, b.Digest); err != nil {
+		return blobInfo{}, err
+	}
 	return b, nil
 }
 
@@ -75,7 +79,9 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (s nativeStore) read(ctx context.Context, b blobInfo, out io.Writer) error {
+// Stage only into private storage. Callers release bytes after the digest
+// matches and a decision is still valid at the end of a slow download.
+func (s nativeStore) read(ctx context.Context, path string, b blobInfo, out io.Writer) error {
 	sum := sha256.New()
 	w := &cappedWriter{dst: io.MultiWriter(out, sum), left: b.Size}
 	if err := s.registry.download(ctx, s.repo, b, w); err != nil {
@@ -84,7 +90,7 @@ func (s nativeStore) read(ctx context.Context, b blobInfo, out io.Writer) error 
 	if w.left != 0 || b.Digest != fmt.Sprintf("sha256:%x", sum.Sum(nil)) {
 		return errIntegrity
 	}
-	return nil
+	return s.review.check(path, b.Digest)
 }
 
 func (s nativeStore) Load(ctx context.Context, path string, limit int64) ([]byte, error) {
@@ -96,7 +102,7 @@ func (s nativeStore) Load(ctx context.Context, path string, limit int64) ([]byte
 		return nil, errIntegrity
 	}
 	var buf bytes.Buffer
-	if err := s.read(ctx, b, &buf); err != nil {
+	if err := s.read(ctx, path, b, &buf); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -110,6 +116,10 @@ func (s nativeStore) Save(ctx context.Context, path string, data []byte, replace
 func (s nativeStore) put(ctx context.Context, path string, b blobInfo, payload io.Reader, replace bool) error {
 	if b.Size < 0 || b.Size > maxUpload || replace != strings.HasPrefix(path, ".meta/") {
 		return errIntegrity
+	}
+	// Deny before the first upload, even for cache misses and identical retries.
+	if err := s.review.check(path, b.Digest); err != nil {
+		return err
 	}
 	prev, err := s.info(ctx, path)
 	if err == nil {

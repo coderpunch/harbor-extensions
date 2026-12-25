@@ -27,6 +27,10 @@ func TestRequestShapes(t *testing.T) {
 		`{"revision":"1","action":"schedule","profile":"a","schedule":"*/1 * * * * *"}`,
 		`{"revision":"1","action":"schedule","profile":"a","schedule":"0 0 4 31 2 *"}`,
 		`{"revision":"1","action":"stop","profile":"a","key":"packages"}`,
+		`{"revision":"1","action":"stop","profile":"a","scheduleID":"aaaaaaaaaaaaaaaaaaaaaaaa"}`,
+		`{"revision":"1","action":"repair","profile":"a"}`,
+		`{"revision":"1","action":"repair","profile":"a","scheduleID":"aaaaaaaaaaaaaaaaaaaaaaaa@10"}`,
+		`{"revision":"1","action":"repair","profile":"a","scheduleID":"aaaaaaaaaaaaaaaaaaaaaaaa","schedule":"0 0 1 * * *"}`,
 		`{"revision":"1","action":"bindings","profile":"a","bindings":{}}`,
 	} {
 		var c change
@@ -59,6 +63,29 @@ func TestRequestShapes(t *testing.T) {
 		if c.validShape() {
 			t.Error("accepted unused profile fingerprint for", action)
 		}
+	}
+}
+
+func TestRepairRetainsStoredHandleOnOutage(t *testing.T) {
+	s := defaults()
+	before := runs{Periodic: strings.Repeat("c", 24), Cron: "0 0 1 * * *", Manual: "manual"}
+	s.Jobs["backup"] = before
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	t.Setenv("HARBOR_TRANSFER_CONFIG", "profile.json")
+	t.Setenv("JOBSERVICE_URL", srv.URL)
+	t.Setenv("CORE_SECRET", "fixture")
+	c := change{Revision: "3", Profile: "backup", Action: "repair", ScheduleID: strings.Repeat("d", 24)}
+	r := &repository{}
+	if _, err := r.apply(t.Context(), &s, c); err != conflict {
+		t.Fatal("expected conflict on stale ID", err)
+	}
+	c.ScheduleID = before.Periodic
+	if _, err := r.apply(t.Context(), &s, c); err != unavailable {
+		t.Fatal("expected unavailable on inventory 404", err)
+	}
+	if s.Jobs["backup"] != before {
+		t.Fatal("lost transfer records")
 	}
 }
 

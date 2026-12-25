@@ -6,6 +6,7 @@ preview and keep the site read-only after an approved change.
 | Installed version | Destination | Procedure | Recovery policy |
 | --- | --- | --- | --- |
 | Coderpunch 2.16.0, chart 1.20.0 | Later Coderpunch build on the same base | [Image rollout](#same-base-image-rollout) | One guarded Helm rollback for compatible persistent state |
+| Coderpunch 2.15.5 cp.12, chart 1.19.5 | Signed Coderpunch 2.16.0, chart 1.20.0 | [Signed 2.15.5 cp.12 migration](custom-migration.md) | Writes paused. Offline recovery only |
 | Official Harbor 2.16.0, chart 1.20.0 | Signed Coderpunch 2.16.0, chart 1.20.0 | [Rolling adoption of the three custom images](migration.md) | Fenced transition with offline recovery |
 | Official Harbor 2.15.0, 2.15.1, 2.15.2, 2.15.4 or 2.15.5, matching pinned HA chart | Signed Coderpunch 2.16.0, chart 1.20.0 | [Schema migration](migration.md) | Writes paused. Plan a full outage or [serve pulls from a standby](read-routing.md). Offline recovery only |
 
@@ -23,8 +24,10 @@ the same persistent state. Each site needs its own review and checkpoint.
 
 ## Scope and prerequisites
 
-* Use the [HA overlay](../availability/README.md) unchanged, installed with
-  Helm, chart 1.20.0, upstream Harbor 2.16.0 and six immutable index pins.
+* Use the [HA overlay](../availability/README.md) installed with Helm,
+  chart 1.20.0, upstream Harbor 2.16.0 and six immutable index pins.
+  Sites using a [reviewed feature profile](../availability/feature-profile.md)
+  must supply the same profile for both releases. Other overrides are rejected.
   This path changes only Core, Portal and Jobservice within the same upstream
   version. Registry, Registryctl and Exporter keep their upstream pins.
   Deploy the separate Events bridge independently.
@@ -44,6 +47,11 @@ the same persistent state. Each site needs its own review and checkpoint.
   inflight work, garbage collection, retention and background mutations.
   Preserve these controls through verification or recovery.
 * Follow the [backup and isolated restore procedure](../availability/backup.md).
+  [Prove private access before an upgrade](../availability/capture.md#prove-private-access-before-an-upgrade)
+  and supply the resulting readiness receipt. A basic restore receipt alone
+  no longer authorizes an upgrade. The isolated pull uses a restored signing
+  key and synthetic site settings. Verify feature Secret contents and each
+  enabled authentication method separately in a disposable environment.
   Set its revision to the current Helm revision as a decimal string. Transfer
   the encrypted archive and successful restore receipt through a trusted
   channel. Both files must be operator-owned regular files with mode 0600.
@@ -76,6 +84,8 @@ plan=(--context "$CONTEXT" --namespace harbor --namespace-uid "$NAMESPACE_UID"
       --chart "$work/harbor.tgz" --site "$SITE" --official "$OFFICIAL"
       --current "$CURRENT_DIR" --target "$TARGET_DIR" --target-tag "$TARGET_TAG"
       --archive "$ARCHIVE" --receipt "$RECEIPT")
+# Set FEATURES to the reviewed JSON path for a feature-enabled installation.
+if [[ -n ${FEATURES:-} ]]; then plan+=(--features "$FEATURES"); fi
 python3 -B rollout.py "${plan[@]}"
 ```
 
@@ -87,6 +97,13 @@ deployment, digest, source revision, backup and site in the output to the
 approved maintenance record. The approval hash detects changes to the
 plan. Protect access to the runner and credentials separately.
 
+Always pass the original upstream archive as `--chart`. With `--features`,
+compare `preparedChartSHA256` with the chart prepared during installation.
+Review each Secret name, selected key and switch in `features`. Keep the
+profile, generated templates and referenced Secrets fixed throughout the
+operation. Change settings in a separate rollout. A changed profile requires
+a new plan even if the image tags are unchanged.
+
 ## Apply the reviewed plan
 
 Supply `HARBOR_USER` and `HARBOR_PASSWORD_FILE` in the environment for the
@@ -94,7 +111,9 @@ same site administrator used by the availability checks. Use a trusted
 single kubeconfig with stable context mapping and TLS verification.
 The runner needs namespace read access, Helm release and managed resource
 permissions, Deployment read/watch access and get/create/patch on the
-namespace lock ConfigMap. Set `APPROVAL` to the reviewed hash. Never pipe
+namespace lock ConfigMap. The feature profile also requires Pod list access
+and read access to the generated Portal flags ConfigMap when enabled.
+Set `APPROVAL` to the reviewed hash. Never pipe
 the preview automatically into apply.
 
 ```bash
@@ -116,7 +135,13 @@ python3 -B rollout.py "${plan[@]}" --kubeconfig "$KUBECONFIG_FILE" \
    workloads, correct site URL, healthy Harbor API, read-only mode and
    drained replication. Three invalid project creation probes must receive
    Harbor's specific read-only denial. Verify isolation at every replica
-   independently. Apply the pinned chart with full reviewed values,
+   independently. For profiled sites the runner checks Core, Jobservice and
+   Portal Deployment templates and each ready Pod's image, command, arguments,
+   environment, volume sources and mounts against the render. It also checks
+   the live Portal flags, UID, file group and service account token setting.
+   This inspects references only. Test authentication, jobs and private
+   access independently to verify the referenced data. Apply the pinned
+   chart with full reviewed values,
    hooks disabled, retained history and a 20-minute Helm timeout. Kubernetes
    rolls Deployments concurrently. There is no zero-downtime guarantee.
 4. Wait for rollout and repeat release, readiness and API checks. Success

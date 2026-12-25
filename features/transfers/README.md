@@ -11,7 +11,8 @@ jobs through the Transfers tab. Every run uses Harbor Jobservice's
    `HARBOR_FEATURE_MANAGEMENT=true` on Core for the administrative API.
 2. Copy [the example profile file](../../overlay/pkg/cptransfer/testdata/profiles.json).
    Replace the example registry names, repositories, host key, archive
-   digest and model commit with reviewed values. Remove unused profiles.
+   digest and [approved model manifest](../model-sync/README.md#configure-a-profile)
+   with reviewed values. Remove unused profiles.
    Profile names must be unique. Use 1–64 ASCII letters, digits, dots,
    underscores or hyphens, starting with a letter or digit.
 3. Mount the same JSON file read-only on Core and **every** Jobservice
@@ -34,10 +35,10 @@ existing jobs. Stop the schedule, update every mount and schedule it again.
 
 Open **Registry tools → Features → Transfers** as a system administrator.
 Review the source, revision and destination on the card and in the confirmation.
-Model previews include the Hugging Face owner and model, the full commit
-and the tagged Harbor repository. Core reads the mounted profile locally.
-It does not fetch a remote file list, estimate download size or check the
-upstream license during preview. Jobservice checks the model on execution.
+Model previews show the source, commit, target, selected files, object IDs,
+sizes, licenses and manifest digest from the locally mounted profile. The
+profile fingerprint binds this whole selection. Jobservice resolves Hub
+metadata on every run and rejects drift before downloading any files.
 
 SFTP previews identify the registry tag, direction and optional digest.
 The remote endpoint appears as **SFTP archive**. Verify the SFTP host and
@@ -81,31 +82,67 @@ binds the profile name, kind and mounted configuration, including fields
 that stay out of the preview. A missing or malformed fingerprint on a
 new submission returns HTTP 400. A changed or removed profile or stale
 settings revision returns HTTP 409. Refresh and review again before retrying.
-Finish upgrading all Core replicas and the Portal before submitting new
-jobs. Update API clients to include the fingerprint. Existing scheduled
+Finish upgrading all Jobservice and Core replicas and the Portal before
+submitting new jobs. Update API clients to include the fingerprint. Existing scheduled
 policies keep their original worker fingerprint.
 
 When Jobservice still has the job record, the Portal warns if an older
 manual job or schedule uses a different profile than the current preview.
 The API reports these differences as `manual_profile_changed` and
 `schedule_profile_changed`. Stop a stale schedule before scheduling the
-replacement. A missing or unavailable job record prevents comparison.
+replacement. Core can compare a live policy even after its job record expires.
 
 A schedule's `Scheduled` status describes the policy. Check execution
 results separately. Stopping cancels cooperative work and cannot undo
 completed writes. The scheduler removes the exact policy by ID even when
 two schedules have the same Redis score.
 
-Before disabling transfers, stop recurring schedules and cancel or finish
-active jobs. Keep Jobservice Redis durable. Its native periodic policies
-are stored there. The administrative settings retain job IDs but cannot
-rebuild lost Redis policies. If a request times out, inspect the queue and
-refresh the current state before trying again.
+## Schedule recovery
+
+Keep Jobservice Redis durable. Stop schedules and finish or cancel active
+jobs before disabling transfers. After a timeout, refresh **Transfers** and
+check recent executions before retrying. Core compares the saved ID in
+PostgreSQL with both Jobservice statistics and the Redis policy list.
+
+| Schedule status | What to do |
+| --- | --- |
+| `Scheduled` | Use Stop before replacing a healthy policy. |
+| `Missing` with `schedule_active: true` | Statistics have expired. The policy **can still run**. Repair removes it by its exact ID. |
+| `Missing` with `schedule_active: false` | The policy is absent. Repair clears the saved handle. |
+| `Stopped` | Repair a stale record after checking for unfinished executions. |
+| `Untracked` | A policy exists without a saved handle. Repair retires that policy. Retrying an identical API schedule request with the reviewed fingerprint and cron can also reattach it. |
+| `Unavailable` | Leave the schedule alone. Check connectivity, matching Jobservice versions, Redis integrity and conflicting policy IDs. An incomplete inventory or a failed lookup cannot authorize removal. |
+
+To retire a broken schedule, review the ID and use Repair. API clients
+send the current `revision`, profile name and exact `schedule_id` from
+the latest view to `POST /api/cp/v1/features`, for example
+
+```json
+{"revision":"17","action":"repair","profile":"archive-release","scheduleID":"0123456789abcdef01234567"}
+```
+
+Core verifies that the policy is absent before committing the change.
+The settings history records the administrator, the `repair` action and
+the profile. Repair never starts a transfer. Review the current preview
+and create the replacement separately. On HTTP 409, refresh and check
+for another administrator's changes. On HTTP 503, restore service and
+refresh before retrying. Keep the policy inventory endpoint internal.
+Jobservice requires Core authentication and rejects ambiguous data and
+inventories exceeding 4,096 periodic jobs across all types.
+
+Jobservice reserves one recurring policy per transfer profile. Before a
+timed execution it checks that the policy is still live and claims its
+scheduled instant once in Redis. Workers reject executions over 23 hours
+late or more than five minutes early. A worker crash after the claim can
+leave a transfer unfinished. Check the destination before manually retrying.
+Neither stopping nor repairing a schedule rolls back remote writes.
 
 ## Local checks
 
 Run `features/transfers/test.sh` from the prepared Harbor `src` tree via
 its path in the extension checkout. This checks the example profiles,
-rejection of changed settings, stop handling, the authenticated native HTTP
-router and safe removal of colliding Redis entries using local test doubles.
-The adapter suites exercise the actual file and network protocols.
+rejection of changed settings, lost acknowledgements, scheduler outages,
+concurrent reservations and removal of colliding Redis entries using test doubles.
+The [packaged worker regression](../../integrations/regression/jobs/check.py)
+expires statistics, resets a disposable scheduler, verifies audited repairs
+and counts the SFTP sessions for a real timed replacement.

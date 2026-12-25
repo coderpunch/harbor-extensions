@@ -104,9 +104,14 @@ func TestScans(t *testing.T) {
 	art.Digest = testDigest
 	scanRow := func(mime string, age time.Duration, findings ...*vuln.VulnerabilityItem) *dao.Report {
 		stamp := now.Add(-age)
-		data, err := json.Marshal(&vuln.Report{GeneratedAt: stamp.Format(time.RFC3339), Vulnerabilities: findings})
+		severity := vuln.None
+		if len(findings) != 0 {
+			severity = findings[0].Severity
+		}
+		data, err := json.Marshal(&vuln.Report{GeneratedAt: stamp.Format(time.RFC3339), Severity: severity, Vulnerabilities: findings})
 		require.NoError(t, err)
-		return &dao.Report{Digest: testDigest, MimeType: mime, Status: job.SuccessStatus.String(), EndTime: stamp, Report: string(data)}
+		return &dao.Report{Digest: testDigest, RegistrationUUID: "scanner-1", UUID: "report-1", MimeType: mime,
+			Status: job.SuccessStatus.String(), EndTime: stamp, Report: string(data)}
 	}
 	clean := scanRow(v1.MimeTypeNativeReport, time.Minute)
 	generic := scanRow(v1.MimeTypeGenericVulnerabilityReport, time.Minute)
@@ -116,6 +121,14 @@ func TestScans(t *testing.T) {
 	}
 	require.NoError(t, evaluate(result{native: []*dao.Report{clean}}, "prod", ""))
 	require.NoError(t, evaluate(result{generic: []*dao.Report{generic}}, "prod", ""))
+	trivy := *generic
+	trivy.Report = `{"scanner":{"name":"Trivy"},"severity":"","generated_at":"` + now.Format(time.RFC3339) + `","vulnerabilities":[]}`
+	require.NoError(t, evaluate(result{generic: []*dao.Report{&trivy}}, "prod", ""))
+	trivy.UnknownCnt = 1
+	require.Error(t, evaluate(result{generic: []*dao.Report{&trivy}}, "prod", ""))
+	trivy.UnknownCnt = 0
+	trivy.Report = strings.Replace(trivy.Report, `[]`, `[{"id":"a","severity":"Low"}]`, 1)
+	require.Error(t, evaluate(result{generic: []*dao.Report{&trivy}}, "prod", ""))
 	require.NoError(t, evaluate(result{native: []*dao.Report{findings}}, "staging", ""))
 	require.Error(t, evaluate(result{native: []*dao.Report{findings}}, "staging", "prod"))
 	require.Error(t, evaluate(result{native: []*dao.Report{findings}}, "prod", "staging"))
@@ -124,19 +137,26 @@ func TestScans(t *testing.T) {
 	old := scanRow(v1.MimeTypeNativeReport, time.Hour)
 	old.EndTime = clean.EndTime
 	require.Error(t, evaluate(result{native: []*dao.Report{old}}, "prod", ""))
+	require.Error(t, evaluate(result{native: []*dao.Report{clean, clean}}, "prod", ""))
 	for name, edit := range map[string]func(*dao.Report){
-		"status":           func(r *dao.Report) { r.Status = "Running" },
-		"malformed":        func(r *dao.Report) { r.Report = "{" },
-		"no findings list": func(r *dao.Report) { r.Report = `{"generated_at":"` + now.Format(time.RFC3339) + `"}` },
-		"stale":            func(r *dao.Report) { r.EndTime = now.Add(-time.Hour) },
-		"future":           func(r *dao.Report) { r.EndTime = now.Add(time.Minute) },
-		"other digest":     func(r *dao.Report) { r.Digest = "wrong" },
-		"other mime":       func(r *dao.Report) { r.MimeType = "invalid" },
+		"status":    func(r *dao.Report) { r.Status = "Running" },
+		"malformed": func(r *dao.Report) { r.Report = "{" },
+		"no findings list": func(r *dao.Report) {
+			r.Report = `{"severity":"None","generated_at":"` + now.Format(time.RFC3339) + `"}`
+		},
+		"no scanner":   func(r *dao.Report) { r.RegistrationUUID = "" },
+		"no report ID": func(r *dao.Report) { r.UUID = "" },
+		"no severity":  func(r *dao.Report) { r.Report = strings.Replace(r.Report, `"None"`, `""`, 1) },
+		"missing high": func(r *dao.Report) { r.Report = strings.Replace(r.Report, `"None"`, `"High"`, 1) },
+		"stale":        func(r *dao.Report) { r.EndTime = now.Add(-time.Hour) },
+		"future":       func(r *dao.Report) { r.EndTime = now.Add(time.Minute) },
+		"other digest": func(r *dao.Report) { r.Digest = "wrong" },
+		"other mime":   func(r *dao.Report) { r.MimeType = "invalid" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			row := *clean
 			edit(&row)
-			err := evaluate(result{native: []*dao.Report{clean, &row}, generic: []*dao.Report{generic}}, "prod", "")
+			err := evaluate(result{native: []*dao.Report{&row}, generic: []*dao.Report{generic}}, "prod", "")
 			require.True(t, herrors.IsErr(err, herrors.PROJECTPOLICYVIOLATION))
 		})
 	}
@@ -170,4 +190,64 @@ func TestRegistryPolicy(t *testing.T) {
 	require.NoError(t, Check(req.WithContext(security.NewContext(req.Context(), sec)), "demo/app", "prod", art))
 	art.ManifestMediaType = "application/vnd.oci.image.index.v1+json"
 	require.NoError(t, Check(req, "demo/app", "prod", art))
+}
+
+func TestAssessmentMatchesManifestDecision(t *testing.T) {
+	// The two MIME types deliberately conflict on the same digest. An older
+	// or failing native report must not be displaced by the clean generic one.
+	old := active
+	active = load(t)
+	t.Cleanup(func() { active = old })
+	now := time.Date(2025, 1, 1, 23, 0, 0, 0, time.UTC)
+	art := &artifact.Artifact{}
+	art.RepositoryName, art.Digest = "staging/app", testDigest
+	makeRow := func(mime string, items ...*vuln.VulnerabilityItem) *dao.Report {
+		severity := vuln.None
+		if len(items) != 0 {
+			severity = items[0].Severity
+		}
+		data, err := json.Marshal(&vuln.Report{GeneratedAt: now.Add(-time.Minute).Format(time.RFC3339), Severity: severity, Vulnerabilities: items})
+		require.NoError(t, err)
+		return &dao.Report{Digest: testDigest, RegistrationUUID: "scanner-1", UUID: "report-1", MimeType: mime,
+			Status: job.SuccessStatus.String(), EndTime: now, Report: string(data)}
+	}
+	clean := makeRow(v1.MimeTypeGenericVulnerabilityReport)
+	blocked := makeRow(v1.MimeTypeNativeReport, &vuln.VulnerabilityItem{ID: "CVE-BLOCKED", Severity: vuln.Low})
+	scoped := makeRow(v1.MimeTypeNativeReport, &vuln.VulnerabilityItem{ID: "CVE-OK", Severity: vuln.High, Package: "foo", Version: "1", FixVersion: "2"})
+	scoped.HighCnt = 1
+	eval := func(source result, at time.Time, expect string) Assessment {
+		rules := active.matching("staging", "")
+		d := assessReports(t.Context(), source, art, rules, at)
+		require.Equal(t, expect, d.Policy, d.Reason)
+		require.Equal(t, at, d.EvaluatedAt)
+		require.Equal(t, d.Policy == "allow", checkReports(t.Context(), source, art, rules, at) == nil)
+		return d
+	}
+	rows := result{native: []*dao.Report{blocked}, generic: []*dao.Report{clean}}
+	d := eval(rows, now, "deny")
+	require.Equal(t, v1.MimeTypeNativeReport, d.MimeType)
+	require.Equal(t, "scanner-1", d.ScannerUUID)
+	require.Equal(t, "report-1", d.ReportUUID)
+	require.Equal(t, now, *d.ScannedAt)
+	require.Equal(t, now.Add(-time.Minute), *d.GeneratedAt)
+	require.Equal(t, "High", d.DenyAt)
+	require.Equal(t, "24h", d.MaxScanAge)
+	require.True(t, d.FixableOnly)
+	rows.native = nil
+	require.Equal(t, v1.MimeTypeGenericVulnerabilityReport, eval(rows, now, "allow").MimeType)
+	rows.native = []*dao.Report{scoped}
+	grant := eval(rows, now, "allow")
+	require.Equal(t, now.Add(time.Hour), *grant.ExceptionUntil)
+	eval(rows, now.Add(time.Hour), "deny")
+	scoped.CriticalCnt = 1
+	scoped.HighCnt = 0
+	require.Contains(t, eval(rows, now, "deny").Reason, "Inconsistent")
+	rows.native = nil
+	require.Contains(t, eval(rows, now.Add(24*time.Hour-time.Second), "deny").Reason, "expired")
+	clean.EndTime = now.Add(-24 * time.Hour)
+	require.Contains(t, eval(rows, now, "deny").Reason, "expired")
+	rows.err = errors.New("scanner failure")
+	require.Contains(t, eval(rows, now, "deny").Reason, "unavailable")
+	art.RepositoryName = "free/app"
+	require.Equal(t, "unconfigured", Assess(t.Context(), art).Policy)
 }

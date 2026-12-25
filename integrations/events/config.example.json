@@ -4,6 +4,7 @@
     {
       "name": "signed-hook",
       "kind": "webhook",
+      "queue_mib": 32,
       "types": ["PUSH_ARTIFACT", "DELETE_ARTIFACT"],
       "projects": ["library"],
       "repositories": ["library/worker"],

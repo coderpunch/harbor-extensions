@@ -178,43 +178,141 @@ type reports interface {
 	GetReport(context.Context, *artifact.Artifact, []string) ([]*dao.Report, error)
 }
 
+// Assessment describes only the optional Core vulnerability gate for a
+// direct manifest read. Registry authorization, native controls and linked
+// project checks are separate. Never return exception reasons or credentials.
+type Assessment struct {
+	Policy         string     `json:"policy"`
+	Reason         string     `json:"reason"`
+	EvaluatedAt    time.Time  `json:"evaluated_at"`
+	ScannerUUID    string     `json:"scanner_uuid"`
+	ReportUUID     string     `json:"report_uuid"`
+	MimeType       string     `json:"mime_type"`
+	Status         string     `json:"status"`
+	GeneratedAt    *time.Time `json:"scan_generated_at"`
+	ScannedAt      *time.Time `json:"scanned_at"`
+	DenyAt         string     `json:"deny_at"`
+	MaxScanAge     string     `json:"max_scan_age"`
+	FixableOnly    bool       `json:"fixable_only"`
+	ExceptionUntil *time.Time `json:"exception_until"`
+}
+
+// Assess runs the same evaluation as the direct manifest gate, without
+// changing the registry request, serving an artifact or issuing a grant.
+func Assess(ctx context.Context, art *artifact.Artifact) Assessment {
+	target, _, _ := strings.Cut(art.RepositoryName, "/")
+	return assessReports(ctx, scan.DefaultController, art, active.matching(target, ""), time.Now().UTC())
+}
+
 func checkReports(ctx context.Context, source reports, art *artifact.Artifact, policies []*rule, now time.Time) error {
-	// Match upstream's preference for native reports. An unsuccessful or
-	// incomplete native scan must never fall back to an older generic report.
+	result := assessReports(ctx, source, art, policies, now)
+	if result.Policy == "deny" {
+		return denied(result.Reason)
+	}
+	return nil
+}
+
+func assessReports(ctx context.Context, source reports, art *artifact.Artifact, policies []*rule, now time.Time) Assessment {
+	result := Assessment{EvaluatedAt: now, Policy: "deny"}
+	reject := func(reason string) Assessment {
+		result.Reason = reason
+		return result
+	}
+	if len(policies) == 0 {
+		result.Policy = "unconfigured"
+		result.Reason = "No additional scan policy applies to this project."
+		return result
+	}
+	result.DenyAt = string(policies[0].DenyAt)
+	result.MaxScanAge = policies[0].MaxScanAge
+	result.FixableOnly = policies[0].FixableOnly
+
+	// The report query uses this same order. An unsuccessful native
+	// scan must never fall back to an older generic report.
 	for _, mime := range []string{v1.MimeTypeNativeReport, v1.MimeTypeGenericVulnerabilityReport} {
 		rows, err := source.GetReport(ctx, art, []string{mime})
 		if err != nil {
-			return denied("Scan results are unavailable.")
+			return reject("Scan results are unavailable.")
 		}
 		if len(rows) == 0 {
 			continue
 		}
-		for _, row := range rows {
-			if row == nil || row.Digest != art.Digest || row.MimeType != mime || row.Status != job.SuccessStatus.String() || row.EndTime.IsZero() || row.EndTime.After(now) {
-				return denied("A successful scan for this digest is required.")
+		// Harbor has a unique constraint on digest, registration and MIME.
+		// A direct image manifest must have exactly one matching result.
+		if len(rows) != 1 || rows[0] == nil {
+			return reject("Ambiguous scan results.")
+		}
+		row := rows[0]
+		if row.Digest != art.Digest || row.MimeType != mime || row.UUID == "" || row.RegistrationUUID == "" {
+			return reject("Scan result does not match this manifest.")
+		}
+		result.ReportUUID, result.ScannerUUID, result.MimeType = row.UUID, row.RegistrationUUID, mime
+		result.Status = row.Status
+		if !row.EndTime.IsZero() {
+			end := row.EndTime.UTC()
+			result.ScannedAt = &end
+		}
+		if row.Status != job.SuccessStatus.String() || row.EndTime.IsZero() || row.EndTime.After(now) {
+			return reject("A successful scan for this digest is required.")
+		}
+		var report vuln.Report
+		if err := json.Unmarshal([]byte(row.Report), &report); err != nil || report.Vulnerabilities == nil {
+			return reject("Incomplete vulnerability report.")
+		}
+		// Trivy reports an empty severity for a successful scan with no
+		// vulnerabilities. Require the same corroboration as coverage.
+		cleanEmpty := report.Severity == "" && report.Scanner != nil && report.Scanner.Name == "Trivy" &&
+			len(report.Vulnerabilities) == 0 && row.MediumCnt == 0 && row.LowCnt == 0 &&
+			row.UnknownCnt == 0 && row.NoneCnt == 0 && row.FixableCnt == 0
+		if report.Severity.Code() > vuln.Critical.Code() && !cleanEmpty {
+			return reject("Incomplete vulnerability report.")
+		}
+		created, err := time.Parse(time.RFC3339, report.GeneratedAt)
+		if err != nil || created.After(now) {
+			return reject("Invalid scan timestamp.")
+		}
+		created = created.UTC()
+		result.GeneratedAt = &created
+		var critical, high int64
+		for _, item := range report.Vulnerabilities {
+			if item == nil {
+				return reject("Incomplete vulnerability report.")
 			}
-			var report vuln.Report
-			if err := json.Unmarshal([]byte(row.Report), &report); err != nil || report.Vulnerabilities == nil {
-				return denied("Incomplete vulnerability report.")
+			switch item.Severity {
+			case vuln.High:
+				high++
+			case vuln.Critical:
+				critical++
 			}
-			created, err := time.Parse(time.RFC3339, report.GeneratedAt)
-			if err != nil || created.After(now) {
-				return denied("Invalid scan timestamp.")
+		}
+		// The ORM maps legacy NULL counters to zero. Require a fresh scan
+		// when such a report contains elevated findings that cannot reconcile.
+		if row.CriticalCnt != critical || row.HighCnt != high ||
+			(report.Severity == vuln.Critical && critical == 0) ||
+			(report.Severity == vuln.High && high == 0) {
+			return reject("Inconsistent scan counts. Rescan this manifest.")
+		}
+		for _, p := range policies {
+			if now.Sub(created) >= p.age || now.Sub(row.EndTime) >= p.age {
+				return reject("The vulnerability scan has expired.")
 			}
-			for _, p := range policies {
-				if now.Sub(created) >= p.age || now.Sub(row.EndTime) >= p.age {
-					return denied("The vulnerability scan has expired.")
+			for _, finding := range report.Vulnerabilities {
+				if !p.accepts(finding, art.Digest, now) {
+					return reject("A finding violates the vulnerability policy.")
 				}
-				for _, finding := range report.Vulnerabilities {
-					if !p.accepts(finding, art.Digest, now) {
-						return denied("A finding violates the vulnerability policy.")
+				if finding.Severity.Code() >= p.DenyAt.Code() && (!p.FixableOnly || strings.TrimSpace(finding.FixVersion) != "") {
+					until := p.expiry[findingKey{art.Digest, finding.ID, finding.Package, finding.Version}].UTC()
+					if result.ExceptionUntil == nil || until.Before(*result.ExceptionUntil) {
+						result.ExceptionUntil = &until
 					}
 				}
 			}
 		}
-		return nil
+		result.Policy = "allow"
+		result.Reason = "The selected scan satisfies this additional policy."
+		return result
 	}
-	return denied("No vulnerability report for this digest.")
+	return reject("No vulnerability report for this digest.")
 }
 
 func (p *rule) accepts(item *vuln.VulnerabilityItem, digest string, now time.Time) bool {

@@ -17,6 +17,11 @@ portal/*
 !portal/Dockerfile
 !portal/assets/
 !portal/assets/**
+!portal/build/
+!portal/build/*.patch
+!portal/build/locks.sha256
+!portal/build/compile.sh
+!portal/build/angular-lock.json
 !scripts/version.sh
 !runtime/
 !runtime/*.go

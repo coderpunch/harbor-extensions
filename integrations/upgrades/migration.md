@@ -1,5 +1,7 @@
 # Move from stock Harbor to Coderpunch 2.16.0
 
+For a Coderpunch 2.15.5-cp.12 installation, use the [signed source procedure](custom-migration.md).
+
 Use [migrate.py](migrate.py) to transition one independently fenced
 [HA site](../availability/README.md). The command verifies an exact source
 layout, the signed target, image references, PostgreSQL state, Helm
@@ -98,7 +100,10 @@ Future Harbor versions need their own chart review and rehearsal.
    Preserve the archive, SHA-256 and restore receipt through trusted channels.
    Both input files must be regular files owned by the operator with mode
    0600. The restored backup must be less than 24 hours old. Keep an
-   independent off-site copy.
+   independent off-site copy. [Prove private access before an
+   upgrade](../availability/capture.md#prove-private-access-before-an-upgrade)
+   with the original Core and migrations. Supply the resulting
+   `readiness-*.json` as `RECEIPT`. The basic restore receipt is insufficient.
 
 ## Preview and review
 

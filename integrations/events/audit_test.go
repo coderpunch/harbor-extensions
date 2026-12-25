@@ -130,7 +130,7 @@ func TestAuditIngressRejectsCrossSourceCredentials(t *testing.T) {
 }
 
 func TestAuditRejectsMalformedBatch(t *testing.T) {
-	q, err := openQueue(filepath.Join(t.TempDir(), "db"), 1<<20, []string{"_audit_s"})
+	q, err := openQueue(filepath.Join(t.TempDir(), "db"), 1<<20, []Destination{{Name: "s", Source: "audit"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestAuditAtomicFanoutAndRecovery(t *testing.T) {
 	dst := []Destination{{Name: "s", Source: "audit", ProjectIDs: []int64{7}}, {Name: "all", Source: "audit"}, {Name: "logins", Source: "audit", Types: []string{"login_user"}}, {Name: "hook"}}
 	names := []string{dst[0].queueName(), dst[1].queueName(), dst[2].queueName(), dst[3].queueName()}
 	path := filepath.Join(t.TempDir(), "db")
-	q, err := openQueue(path, 1<<20, names)
+	q, err := openQueue(path, 1<<20, dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,15 +197,19 @@ func TestAuditAtomicFanoutAndRecovery(t *testing.T) {
 	post := func() *httptest.ResponseRecorder {
 		return incoming(h, "POST", "/v1/logs", "Bearer "+auditSecret, otlpMediaType, body)
 	}
-	// Enough space for only the first projected event across two destinations.
-	q.limit = uint64(2 * (len(items[0].body) + 17))
+	// Enough space in the all-events bucket for the first record only.
+	all := dst[1].queueName()
+	original := q.routes[all]
+	reduced := original
+	reduced.limit = uint64(len(items[0].body) + 17)
+	q.routes[all] = reduced
 	if res := post(); res.Code != 503 || res.Header().Get("Retry-After") != "2" {
 		t.Fatal("expected retryable rejection")
 	}
 	if size, err := q.pendingBytes(); err != nil || size != 0 {
 		t.Fatal("partial queue transaction")
 	}
-	q.limit = 1 << 20
+	q.routes[all] = original
 	if res := post(); res.Code != 200 || res.Body.Len() != 0 || res.Header().Get("Content-Type") != otlpMediaType {
 		t.Fatal("bad OTLP acknowledgment")
 	}
@@ -215,11 +219,11 @@ func TestAuditAtomicFanoutAndRecovery(t *testing.T) {
 	if err := q.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := openQueue(path, 1<<20, []string{"s", "all", "logins", "hook"}); err == nil {
+	if moved, err := openQueue(path, 1<<20, []Destination{{Name: "s"}, {Name: "all"}, {Name: "logins"}, {Name: "hook"}}); err == nil {
 		moved.db.Close()
 		t.Fatal("allowed queue to cross trust boundary")
 	}
-	q, err = openQueue(path, 1<<20, names)
+	q, err = openQueue(path, 1<<20, dst)
 	if err != nil {
 		t.Fatal(err)
 	}

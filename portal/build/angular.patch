@@ -1,0 +1,175 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -2,42 +2,23 @@
+   "name": "harbor",
+   "version": "2.15.0",
+   "description": "Harbor UI with Clarity",
+-  "angular-cli": {},
+   "scripts": {
+     "postinstall": "node scripts/convert-yaml-to-json.js && ng-swagger-gen -i ng-swagger-gen/swagger.json -o ng-swagger-gen && node scripts/delete-swagger-json.js",
+-    "start": "node --max_old_space_size=2048 ./node_modules/@angular/cli/bin/ng serve --ssl true --host 0.0.0.0",
+-    "start:prod": "node --max_old_space_size=2048 ./node_modules/@angular/cli/bin/ng serve --ssl true --host 0.0.0.0 --configuration production",
+-    "start_default_port": "node --max_old_space_size=2048 ./node_modules/@angular/cli/bin/ng serve --ssl true --host 0.0.0.0 --port 443 --disable-host-check",
+-    "lint": "ng lint",
+-    "lint_fix": "ng lint --fix",
+-    "lint:style": "npx stylelint \"**/*.scss\"",
+-    "lint_fix:style": "npx stylelint \"**/*.scss\" --fix",
+-    "test": "node --max_old_space_size=2048 ./node_modules/@angular/cli/bin/ng test --code-coverage",
+-    "test:watch": "ng test --code-coverage --watch",
+-    "test:debug": "ng test --code-coverage --source-map false",
+-    "test:chrome": "ng test --code-coverage --browsers Chrome",
+-    "test:headless": "ng test --watch=false --no-progress --code-coverage --browsers=ChromeHeadlessNoSandbox",
+-    "test:chrome-debug": "ng test --code-coverage --browsers Chrome --watch",
+-    "e2e": "ng e2e",
+-    "build": "ng build --aot",
+-    "release": "ng build --configuration production",
+-    "build-mock-api-server": "tsc -p server",
+-    "mock-api-server": "npm run build-mock-api-server && node server/dist/server/src/mock-api.js",
+     "generate-build-timestamp": "node scripts/generate-build-timestamp.js",
+-    "i18n:check": "node scripts/find-missing-i18n.js"
++    "release": "node --max_old_space_size=4096 build-harbor.cjs"
+   },
+   "private": true,
+   "dependencies": {
+-    "@angular/animations": "21.2.20",
++    "@angular/animations": "21.2.28",
+     "@angular/cdk": "21.2.11",
+-    "@angular/common": "21.2.20",
+-    "@angular/compiler": "21.2.20",
+-    "@angular/core": "21.2.20",
+-    "@angular/forms": "21.2.20",
+-    "@angular/localize": "21.2.20",
+-    "@angular/platform-browser": "21.2.20",
+-    "@angular/platform-browser-dynamic": "21.2.20",
+-    "@angular/router": "21.2.20",
++    "@angular/common": "21.2.28",
++    "@angular/compiler": "21.2.28",
++    "@angular/core": "21.2.28",
++    "@angular/forms": "21.2.28",
++    "@angular/localize": "21.2.28",
++    "@angular/platform-browser": "21.2.28",
++    "@angular/platform-browser-dynamic": "21.2.28",
++    "@angular/router": "21.2.28",
+     "@clr/addons": "18.0.0",
+     "@clr/angular": "18.0.0",
+     "@clr/icons": "13.0.2",
+@@ -46,7 +27,7 @@
+     "@ngx-translate/http-loader": "17.0.0",
+     "cron-validator": "1.4.0",
+     "echarts": "6.1.0",
+-    "js-yaml": "4.3.1",
++    "js-yaml": "4.3.3",
+     "marked": "18.0.13",
+     "ngx-clipboard": "16.0.0",
+     "ngx-cookie": "6.0.1",
+@@ -57,42 +38,17 @@
+     "zone.js": "0.16.2"
+   },
+   "devDependencies": {
+-    "@angular-devkit/build-angular": "21.2.21",
+-    "@angular-eslint/builder": "21.4.0",
+-    "@angular-eslint/eslint-plugin": "21.4.0",
+-    "@angular-eslint/eslint-plugin-template": "21.4.0",
+-    "@angular-eslint/schematics": "21.4.0",
+-    "@angular-eslint/template-parser": "21.4.0",
+-    "@angular/cli": "21.2.11",
+-    "@angular/compiler-cli": "21.2.20",
+-    "@cypress/schematic": "2.5.2",
+-    "@types/express": "4.17.25",
+-    "@types/jasmine": "5.1.15",
++    "@angular-devkit/architect": "0.2102.34",
++    "@angular-devkit/core": "21.2.34",
++    "@angular/build": "21.2.34",
++    "@angular/compiler-cli": "21.2.28",
+     "@types/node": "22.19.19",
+-    "@typescript-eslint/eslint-plugin": "8.59.3",
+-    "@typescript-eslint/parser": "8.59.3",
+-    "cypress": "16.0.0",
+-    "eslint": "9.39.4",
+-    "eslint-config-prettier": "10.1.8",
+-    "eslint-plugin-header": "3.1.1",
+-    "eslint-plugin-prettier": "4.2.5",
+-    "express": "4.22.2",
+-    "https-proxy-agent": "9.1.0",
+-    "jasmine-core": "5.13.0",
+-    "jasmine-spec-reporter": "7.0.0",
+-    "karma": "6.4.4",
+-    "karma-chrome-launcher": "3.1.1",
+-    "karma-coverage": "2.2.1",
+-    "karma-jasmine": "5.1.0",
+-    "karma-jasmine-html-reporter": "2.2.0",
+     "ng-swagger-gen": "1.8.1",
+-    "prettier": "2.8.8",
+-    "stylelint": "17.15.0",
+-    "stylelint-config-standard": "40.0.0",
+-    "stylelint-config-standard-scss": "17.0.0",
+     "typescript": "5.9.3"
+   },
+   "overrides": {
+-    "yargs": "17.7.2"
++    "yargs": "17.7.2",
++    "semver@7.7.4": "7.8.6",
++    "beasties@0.4.1": "0.5.7"
+   }
+ }
+diff --git a/build-harbor.cjs b/build-harbor.cjs
+new file mode 100644
+--- /dev/null
++++ b/build-harbor.cjs
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: Apache-2.0
++// Run the production target using Angular's standalone application builder.
++// The Angular CLI, webpack development server and test tooling stay out of the builder.
++const assert = require('node:assert/strict');
++const {Architect} = require('@angular-devkit/architect');
++const {WorkspaceNodeModulesArchitectHost} = require('@angular-devkit/architect/node');
++const {workspaces, schema, logging} = require('@angular-devkit/core');
++const {NodeJsSyncHost} = require('@angular-devkit/core/node');
++
++async function compile() {
++    const root = process.cwd();
++    const host = workspaces.createWorkspaceHost(new NodeJsSyncHost());
++    const {workspace} = await workspaces.readWorkspace(root, host);
++    const project = 'harbor-portal';
++    const build = workspace.projects.get(project).targets.get('build');
++    const production = build.configurations.production;
++    const options = build.options;
++
++    // Recheck the upstream contract before converting webpack-only options.
++    // The updated Beasties dependency is unused with critical CSS inlining off.
++    assert.equal(build.builder, '@angular-devkit/build-angular:browser');
++    assert.equal(options.main, 'src/main.ts');
++    assert.equal(options.polyfills, 'zone.js');
++    assert.equal(options.outputPath, 'dist');
++    assert.equal(production.optimization.styles.inlineCritical, false);
++    assert.equal(production.extractLicenses, true);
++    assert.equal(production.aot, true);
++    assert.equal(production.sourceMap, false);
++    build.builder = '@angular/build:application';
++    options.browser = options.main;
++    options.outputPath = {base: options.outputPath, browser: ''};
++    options.polyfills = [options.polyfills];
++    delete options.main;
++    for (const config of [options, production]) {
++        delete config.vendorChunk;
++        delete config.buildOptimizer;
++    }
++
++    const registry = new schema.CoreSchemaRegistry();
++    registry.addPostTransform(schema.transforms.addUndefinedDefaults);
++    const architect = new Architect(new WorkspaceNodeModulesArchitectHost(workspace, root), registry);
++    const logger = new logging.Logger('production');
++    logger.subscribe(entry => console.log(entry.message));
++    const run = await architect.scheduleTarget({project, target: 'build', configuration: 'production'}, {}, {logger});
++    try {
++        if (!(await run.result).success) throw Error('Portal compilation failed');
++    } finally {
++        await run.stop();
++    }
++}
++
++compile().catch(error => {
++    console.error(error);
++    process.exitCode = 1;
++});

@@ -1,0 +1,9 @@
+{
+  "schema": "coderpunch.harbor/features-v1",
+  "core": {"management": true, "organizations": true},
+  "secrets": {
+    "packages": {"name": "cp-packages-v1", "files": ["storage-token"]},
+    "transfers": {"name": "cp-transfers-v1"},
+    "worker": {"name": "cp-worker-v1", "files": ["archive-key", "robot.json"]}
+  }
+}

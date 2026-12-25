@@ -32,7 +32,7 @@ def require(ok, message):
 
 class Site(Harbor):
     @contextmanager
-    def request(self, path, token=None, probe=False):
+    def request(self, path, token=None, probe=False, expected=None):
         connection = self.connect()
         auth = "Bearer " + token if token else "Basic " + self.auth
         headers = {"Authorization": auth, "Accept": MANIFEST_TYPES if "/manifests/" in path else "*/*"}
@@ -44,7 +44,7 @@ class Site(Harbor):
             else:
                 connection.request("GET", path, headers=headers)
             response = connection.getresponse()
-            require(response.status == (403 if probe else 200),
+            require(response.status == (expected or (403 if probe else 200)),
                     f"{self.host} returned unexpected HTTP {response.status}")
             yield response
         finally:
@@ -60,6 +60,27 @@ class Site(Harbor):
                         "The system is in read-only mode. Any modification is prohibited.",
                         "The system is in read only mode. Any modification is prohibited.",
                     ), "Write probe did not confirm the Harbor read-only guard")
+
+    def probe_open(self):
+        # Reach the native name validator. A generic 400 from ingress does
+        # not demonstrate that the newly opened replica accepted the write.
+        with self.request(API + "/projects", probe=True, expected=400) as response:
+            require(json.load(response)["errors"] == [{
+                "code": "BAD_REQUEST", "message": "project name is not in lower case or contains illegal characters",
+            }], "Writer probe did not reach the Harbor project validator")
+
+    def denied(self, repository, manifests):
+        query = urlencode({"service": "harbor-registry", "scope": f"repository:{repository}:pull"})
+        with self.request("/service/token?" + query) as response:
+            token = json.load(response)["token"]
+        require(isinstance(token, str) and token, "No denial-test token")
+        for digest, tags in manifests.items():
+            for reference in [digest, *tags]:
+                path = f"/v2/{repository}/manifests/{reference}"
+                with self.request(path, token, expected=401) as response:
+                    errors = json.load(response)["errors"]
+                require(len(errors) == 1 and errors[0].get("code") == "UNAUTHORIZED",
+                        "Harbor did not explicitly deny the unprivileged pull")
 
     def rows(self, path):
         count = 0
@@ -149,12 +170,14 @@ def preflight(site, drained=True):
     return status(site)
 
 
-def inventory(site):
+def inventory(site, proxy_plan=None):
     projects = {}
     for project in site.rows("/projects"):
         name = project["name"]
-        require(NAME.fullmatch(name) and name not in projects and not project.get("registry_id"),
-                "Duplicate, invalid or proxy-cache project")
+        require(NAME.fullmatch(name) and name not in projects, "Duplicate or invalid project")
+        if project.get("registry_id") or (proxy_plan is not None and name in proxy_plan.data["proxies"]):
+            require(proxy_plan is not None and proxy_plan.bound(project),
+                    "Unapproved proxy-cache project")
         repos = projects[name] = {}
         for row in site.rows(f"/projects/{name}/repositories"):
             path = row["name"]
@@ -173,18 +196,20 @@ def inventory(site):
                 manifests[digest] = tags
                 seen.update(tags)
     require(any(ms for repos in projects.values() for ms in repos.values()), "No artifacts to verify")
+    if proxy_plan is not None:
+        proxy_plan.complete(projects)
     return projects
 
 
-def parity(sites):
-    expected = inventory(sites[0])
-    require(inventory(sites[1]) == expected, "Different projects, repositories, manifests or tags")
+def parity(sites, proxy_plan=None):
+    expected = inventory(sites[0], proxy_plan)
+    require(inventory(sites[1], proxy_plan) == expected, "Different projects, repositories, manifests or tags")
     for site in sites:
         for repos in expected.values():
             for repo, manifests in repos.items():
                 if manifests:
                     site.verify_content(repo, manifests)
-    require(all(inventory(site) == expected for site in sites), "Inventory changed during verification")
+    require(all(inventory(site, proxy_plan) == expected for site in sites), "Inventory changed during verification")
     return expected
 
 
@@ -236,7 +261,7 @@ def open_writer(writer, standby, check_route=None):
         raise Refused("Transition failed. Re-fenced the candidate. Check both sites before resuming") from None
 
 
-def switch(source, target, action, apply=None):
+def switch(source, target, action, apply=None, *, proxy_plan=None):
     sites = [source, target]
     require(source.host != target.host and action in ("verify", "fence", "promote", "rollback"),
             "Invalid sites or action")
@@ -245,9 +270,16 @@ def switch(source, target, action, apply=None):
     contents = {}
     if action != "fence":
         require(action == "verify" or all(flags), "Fence both sites first")
-        contents = parity(sites)
+        if proxy_plan is None:
+            contents = parity(sites)
+        else:
+            contents, policy = proxy_plan.review(sites, flags)
     summary = {"source": source.host, "target": target.host, "operation": action,
                "read_only": flags, "manifests": sum(len(ms) for repos in contents.values() for ms in repos.values())}
+    if proxy_plan is not None:
+        summary["topology"] = proxy_plan.identity
+        if action != "fence":
+            summary["authorization"] = policy
     fingerprint = hashlib.sha256(json.dumps([summary, contents], sort_keys=True).encode()).hexdigest()
     if action == "verify":
         return {**summary, "dry_run": True, "parity": True}
@@ -256,11 +288,31 @@ def switch(source, target, action, apply=None):
     require(apply == fingerprint, "Plan changed or incorrect approval. Run the read-only plan again")
     if action == "fence":
         fence(source, target)
+        if proxy_plan is not None:
+            proxy_plan.probe(sites, [True, True])
         return {**summary, "dry_run": False, "read_only": [True, True]}
     writer, standby = (target, source) if action == "promote" else (source, target)
     assert_fenced(sites)
-    open_writer(writer, standby)
-    return {**summary, "dry_run": False, "read_only": [site is standby for site in sites], "writer": writer.host}
+    after = [site is standby for site in sites]
+    if proxy_plan is None:
+        open_writer(writer, standby)
+    else:
+        proxy_plan.probe(sites, flags)
+        require(proxy_plan.policies(sites, flags) == policy, "Proxy settings changed before opening")
+
+        def confirm_writer():
+            proxy_plan.probe(sites, after)
+            require(proxy_plan.review(sites, after) == (contents, policy),
+                    "Proxy state changed during promotion")
+            proxy_plan.probe(sites, after)
+
+        try:
+            open_writer(writer, standby, confirm_writer)
+        except BaseException:
+            # The load balancer can mask a stale replica even after set_mode().
+            proxy_plan.probe(sites, [True, True])
+            raise
+    return {**summary, "dry_run": False, "read_only": after, "writer": writer.host}
 
 
 def connection(role, host):
@@ -285,12 +337,17 @@ def main():
     parser.add_argument("--source", required=True)
     parser.add_argument("--target", required=True)
     parser.add_argument("--apply", metavar="PLAN_APPROVAL", help="explicitly authorize this exact reviewed plan")
+    parser.add_argument("--proxy-plan", type=Path, help="explicit two-site private cache topology and probes")
     args = parser.parse_args()
 
     try:
         with transition_lock(args.apply):
-            result = switch(connection("SOURCE", args.source), connection("TARGET", args.target),
-                            args.action, args.apply)
+            sites = (connection("SOURCE", args.source), connection("TARGET", args.target))
+            plan = None
+            if args.proxy_plan is not None:
+                from proxy_plan import ProxyPlan
+                plan = ProxyPlan.load(args.proxy_plan, sites)
+            result = switch(*sites, args.action, args.apply, proxy_plan=plan)
     except Refused as exc:
         sys.exit(str(exc))
     except (ValueError, KeyError, TypeError, OSError, AttributeError, http.client.HTTPException):

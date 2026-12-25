@@ -23,6 +23,7 @@ import (
 const emptyLinks = `{"projects":{}}`
 
 var transferFingerprint = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var scheduleHandle = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
 type feature struct {
 	Key         string `json:"key"`
@@ -45,6 +46,7 @@ type change struct {
 	Profile        string          `json:"profile,omitempty"`
 	Fingerprint    string          `json:"profileFingerprint,omitempty"`
 	Schedule       string          `json:"schedule,omitempty"`
+	ScheduleID     string          `json:"scheduleID,omitempty"`
 }
 
 type transfer struct {
@@ -54,6 +56,7 @@ type transfer struct {
 	ScheduleID      string `json:"schedule_id"`
 	Schedule        string `json:"schedule"`
 	ScheduleStatus  string `json:"schedule_status"`
+	ScheduleActive  bool   `json:"schedule_active"`
 	ManualChanged   bool   `json:"manual_profile_changed,omitempty"`
 	ScheduleChanged bool   `json:"schedule_profile_changed,omitempty"`
 }
@@ -147,13 +150,20 @@ func (r *repository) overview(ctx context.Context, s snapshot, writable bool) (v
 	}
 	for name, j := range s.Jobs {
 		if !seen[name] && (j.Periodic != "" || j.Manual != "") {
+			seen[name] = true
+			profiles = append(profiles, cptransfer.Profile{Name: name, Kind: "retired"})
+		}
+	}
+	// Jobservice outages do not block management of unrelated controls.
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	policies, policyErr := cptransfer.Policies(probe)
+	for name := range policies {
+		if !seen[name] {
 			profiles = append(profiles, cptransfer.Profile{Name: name, Kind: "retired"})
 		}
 	}
 	sort.Slice(profiles, func(i, j int) bool { return profiles[i].Name < profiles[j].Name })
-	// Jobservice outages do not block management of unrelated controls.
-	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	for _, p := range profiles {
 		rec := s.Jobs[p.Name]
 		status := func(id string) (string, bool) {
@@ -172,13 +182,28 @@ func (r *repository) overview(ctx context.Context, s snapshot, writable bool) (v
 		item := transfer{Profile: p, JobID: rec.Manual, ScheduleID: rec.Periodic, Schedule: rec.Cron}
 		item.Status, item.ManualChanged = status(rec.Manual)
 		item.ScheduleStatus, item.ScheduleChanged = status(rec.Periodic)
+		policy, live := policies[p.Name]
+		item.ScheduleActive = live
+		switch {
+		case policyErr != nil:
+			item.ScheduleStatus = "Unavailable"
+		case live && rec.Periodic == "":
+			item.ScheduleID, item.Schedule = policy.ID, policy.Cron
+			item.ScheduleStatus, item.ScheduleChanged = "Untracked", policy.Fingerprint != p.Fingerprint
+		case rec.Periodic != "" && !live && item.ScheduleStatus != "Unavailable":
+			item.ScheduleStatus = "Missing"
+		case live && (policy.ID != rec.Periodic || policy.Cron != rec.Cron):
+			item.ScheduleStatus = "Unavailable"
+		case live:
+			item.ScheduleChanged = policy.Fingerprint != p.Fingerprint
+		}
 		result.Profiles = append(result.Profiles, item)
 	}
 	return result, nil
 }
 
 func (c change) validShape() bool {
-	if c.Revision == "" {
+	if c.Revision == "" || (c.Action != "repair" && c.ScheduleID != "") {
 		return false
 	}
 	toggle := c.Key != "" || c.Enabled != nil
@@ -200,9 +225,12 @@ func (c change) validShape() bool {
 		return !toggle && !task && c.Links != nil && c.Bindings == nil
 	case "bindings":
 		return !toggle && !task && c.Bindings != nil && c.Links == nil
-	case "run", "schedule", "stop", "cancel":
+	case "run", "schedule", "stop", "cancel", "repair":
 		if toggle || c.Profile == "" || c.Links != nil || c.Bindings != nil {
 			return false
+		}
+		if c.Action == "repair" {
+			return scheduleHandle.MatchString(c.ScheduleID) && c.Fingerprint == "" && c.Schedule == ""
 		}
 		if c.Action == "stop" || c.Action == "cancel" {
 			return c.Fingerprint == "" && c.Schedule == ""
@@ -269,11 +297,30 @@ func (r *repository) apply(ctx context.Context, s *snapshot, c change) (string, 
 
 func modifyJob(ctx context.Context, s *snapshot, c change) (string, error) {
 	rec := s.Jobs[c.Profile]
-	if c.Action == "stop" || c.Action == "cancel" {
-		id := rec.Manual
-		if c.Action == "stop" {
-			id = rec.Periodic
+	if c.Action == "repair" || c.Action == "stop" {
+		id := rec.Periodic
+		if c.Action == "repair" {
+			if id != "" && c.ScheduleID != id {
+				return "", conflict
+			}
+			id = c.ScheduleID
 		}
+		if id == "" {
+			return "", invalid
+		}
+		err := cptransfer.RetireSchedule(ctx, c.Profile, id, rec.Cron, c.Action == "repair", rec.Periodic == "")
+		if errors.Is(err, cptransfer.ErrChanged) {
+			return "", conflict
+		}
+		if err != nil {
+			return "", unavailable
+		}
+		rec.Periodic, rec.Cron = "", ""
+		s.Jobs[c.Profile] = rec
+		return "", nil
+	}
+	if c.Action == "cancel" {
+		id := rec.Manual
 		if id == "" {
 			return "", invalid
 		}
@@ -284,11 +331,6 @@ func modifyJob(ctx context.Context, s *snapshot, c change) (string, error) {
 		if err = cptransfer.Stop(ctx, id); err != nil {
 			return "", unavailable
 		}
-		if c.Action == "stop" {
-			rec.Periodic = ""
-			rec.Cron = ""
-		}
-		s.Jobs[c.Profile] = rec
 		return "", nil
 	}
 	if c.Action == "schedule" && rec.Periodic != "" {
@@ -303,7 +345,14 @@ func modifyJob(ctx context.Context, s *snapshot, c change) (string, error) {
 			return "", invalid
 		}
 	}
-	id, err := cptransfer.Submit(ctx, c.Profile, c.Schedule, c.Fingerprint)
+	var id string
+	var err error
+	created := true
+	if c.Action == "schedule" {
+		id, created, err = cptransfer.Schedule(ctx, c.Profile, c.Schedule, c.Fingerprint)
+	} else {
+		id, err = cptransfer.Submit(ctx, c.Profile, c.Schedule, c.Fingerprint)
+	}
 	if errors.Is(err, cptransfer.ErrChanged) {
 		return "", conflict
 	}
@@ -317,6 +366,9 @@ func modifyJob(ctx context.Context, s *snapshot, c change) (string, error) {
 		rec.Manual = id
 	}
 	s.Jobs[c.Profile] = rec
+	if !created {
+		return "", nil
+	}
 	return id, nil
 }
 

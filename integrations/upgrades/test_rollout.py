@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import rollout as r
+import backup
 
 
 REAL_RUN = r.run
@@ -23,6 +24,11 @@ def save(file, value):
 
 def digest(n):
     return "sha256:" + f"{n:064x}"
+
+
+def ready(receipt):
+    return backup.readiness(receipt, graph_sha256="1" * 64,
+                            image="sha256:" + "2" * 64, core_sha256="3" * 64, blobs=2)
 
 
 class Fake:
@@ -160,9 +166,10 @@ class Harness(unittest.TestCase):
         save(d / "official", {name: digest(i+1) for i, name in enumerate(r.OFFICIAL)})
         save(d / "archive", "test encrypted archive fixture")
         now = int(time.time())
-        self.receipt = {"schema": "coderpunch.harbor/restore-v1", "created": now-120, "restored": now-90,
-                        "source": "harbor-east.example.org", "revision": "7",
-                        "sha256": hashlib.sha256((d / "archive").read_bytes()).hexdigest()}
+        self.base_receipt = {"schema": backup.RESTORE, "created": now-120, "restored": now-90,
+                             "source": "harbor-east.example.org", "revision": "7",
+                             "sha256": hashlib.sha256((d / "archive").read_bytes()).hexdigest()}
+        self.receipt = ready(self.base_receipt)
         save(d / "receipt", self.receipt)
         save(d / "password", "test")
         self.enterContext(patch.dict(os.environ, {"HARBOR_USER": "test", "HARBOR_PASSWORD_FILE": str(d/"password")}))
@@ -271,9 +278,13 @@ class TestRollout(Harness):
             self.assertFalse(self.fake.owner)
 
     def test_backup_gate(self):
+        save(self.args.receipt, self.base_receipt)
+        with self.assertRaisesRegex(r.Refused, "private pull"):
+            self.invoke()
+        # Vary each field while retaining a valid evidence binding.
         for change in ({"created": 1}, {"revision": "8"}, {"source": "elsewhere.example.org"},
                        {"restored": int(time.time()) + 1000}, {"sha256": "0" * 64}):
-            save(self.args.receipt, {**self.receipt, **change})
+            save(self.args.receipt, ready({**self.base_receipt, **change}))
             with self.subTest(change=change), self.assertRaises(r.Refused):
                 self.invoke()
         save(self.args.receipt, self.receipt)

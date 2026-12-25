@@ -8,20 +8,26 @@ Installing the Harbor extensions enables no schedules or imports.
 
 ## Preview a revision
 
-Use Python 3.12 or newer. The script uses the standard library only. This
-example reads the [Hub API](https://huggingface.co/docs/hub/api) metadata
-and prints the exact tag, declared licenses, file paths and total bytes.
+Use Python 3.12 or newer. The script uses the standard library only. The
+example uses jq to display the [Hub API](https://huggingface.co/docs/hub/api) metadata
+and records the exact tag, declared licenses, file paths, sizes and object IDs.
 A preview requires no registry access and downloads no model files.
 
 ```sh
 cd integrations/model-sync
+umask 077
+review_dir=$(mktemp -d) || exit 1
 python3 -I -B model_sync.py openai-community/gpt2 harbor.example.org/models/gpt2 \
   --revision 607a30d783dfa663caf39e06633721c8d4cfcd7e \
   --allow-license mit --include '*.safetensors' --include '*.json' \
-  --include README.md --include LICENSE --include merges.txt --exclude '*/*'
+  --include README.md --include LICENSE --include merges.txt --exclude '*/*' \
+  --max-bytes 1073741824 > "$review_dir/preview.json"
+jq '{model,revision,target,bytes,approved_manifest}' "$review_dir/preview.json"
 ```
 
-- Supply the canonical owner and model name. Choose a full commit with
+- Supply the canonical owner and model name. Use a lowercase registry
+  hostname with a dot or an explicit port, then the project and repository.
+  Omit the scheme, tag and digest. Choose a full commit with
   `--revision`, or explicitly follow a branch or tag with `--track main`.
   Every download uses the resolved 40-character commit. A pin mismatch
   stops the run.
@@ -30,8 +36,13 @@ python3 -I -B model_sync.py openai-community/gpt2 harbor.example.org/models/gpt2
   declared identifier must match exactly. Missing metadata blocks the run.
   The card alone cannot prove that you may redistribute the files. Include
   all required notices and verify that they appear in the preview.
-- Quote glob patterns. They match the full case-sensitive path and `*`
-  spans directories. Repeated includes form a union. Exclusions win.
+- Quote glob patterns. Both importers use case-sensitive full paths. `*`
+  matches zero or more characters and `?` matches one, including `/`.
+  Literal characters are ASCII letters, digits, spaces and `_./+@-`.
+  Both importers reject bracket expressions and escapes. For example,
+  replace `[!a]*.json` with `--include '*.json' --exclude 'a*.json'`.
+  Use up to 64 patterns, each up to 512 characters. Repeated includes
+  form a union. Exclusions win.
   At least one `.safetensors`, `.gguf` or `.onnx` file is required.
   The other supported types are README, LICENSE, NOTICE, Markdown, JSON,
   plain text, YAML, Jinja templates, `.model` and `.tiktoken`. Unsupported
@@ -45,6 +56,21 @@ python3 -I -B model_sync.py openai-community/gpt2 harbor.example.org/models/gpt2
   read-only, narrowly scoped credential. Hub credentials stay on
   `huggingface.co`. The client follows HTTPS redirects to Hugging Face CDN
   hosts without forwarding the token.
+
+### Review the selection
+
+Compare the destination, source revision, file list, declared licenses and
+object IDs in `preview.json` against your intended import. Save the reviewed
+`approved_manifest.digest` separately. Treat private model paths as private
+metadata. Do not automatically approve fresh output from a tracking job.
+
+The digest covers the model, exact commit, destination repository, licenses
+and selected files sorted by path. Each entry includes the path, byte count
+and upstream object identity (`git:` for Git blobs and `sha256:` for LFS).
+The digest identifies this input selection. Consumers use the separate OCI
+digest reported after publication. For the native Jobservice path, follow
+the [profile setup](../../features/model-sync/README.md#configure-a-profile)
+with this same preview. The standalone publication steps below are optional.
 
 ## Publish
 
@@ -67,10 +93,13 @@ python3 -I -B model_sync.py openai-community/gpt2 harbor.example.org/models/gpt2
    ORAS_TEST_BIN="$HOME/.local/bin/oras" ./test.sh
    ```
 
-4. Replace the sample destination with the reviewed registry and repository.
-   Add `--registry-config /run/harbor-model-sync/config.json --apply` to the
-   preview command. Use a registry hostname with an optional port and no
-   scheme, tag or digest. The registry must support HTTPS.
+4. Use the same destination, source and filters as the reviewed preview.
+   Remove the output redirection. Add `--registry-config /run/harbor-model-sync/config.json`
+   and `--approve-manifest "$REVIEWED_DIGEST" --apply`. Set `REVIEWED_DIGEST`
+   to the full reviewed `sha256:` value. A missing approval or a changed
+   selection stops publication before downloading model files or contacting
+   the registry. Use a registry hostname with an optional port and no scheme,
+   tag or digest. The registry must support HTTPS.
 
 The CLI checks each Git blob ID or Git LFS SHA-256 and byte count before
 [ORAS copies the OCI layout](https://oras.land/docs/commands/oras_cp/).
@@ -97,8 +126,10 @@ job is killed.
 Edit the sample, run the preview as the service account and verify one
 manual import in an isolated project. For a daily check at 03:15 UTC,
 install the edited file as `/etc/cron.d/harbor-model-sync` with root
-ownership and mode 0644 and uncomment the schedule. The example follows
-`main`. Use `--revision` for a reviewed pin. Disable the cron entry and
+ownership and mode 0644 and uncomment the schedule. Replace the digest
+placeholder first. The example follows `main` and stops whenever the commit
+changes. Review a fresh preview before updating the digest. Use `--revision`
+for a reviewed pin. Disable the cron entry and
 revoke access to stop. Point consumers back to the preceding digest to
 roll back. No automatic deletion or promotion runs.
 

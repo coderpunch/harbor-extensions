@@ -62,7 +62,11 @@ outside Git and use absolute paths.
    chart values, version locks, secret and key exports, certificates and
    provider recovery instructions. Use ordinary files in two separate,
    nonempty trees. Symlinks and special files fail the capture. Store
-   any required filesystem metadata separately.
+   any required filesystem metadata separately. For an upgrade drill
+   also include Core's encryption key and token signing key at
+   `configuration/key` and `configuration/private_key.pem`. Prepare
+   [the private image and reader](capture.md#prove-private-access-before-an-upgrade)
+   before taking the snapshot.
 
 Run the command from `integrations/availability` with a trusted CA bundle
 and the same admin credentials as the [availability checks](README.md).
@@ -142,9 +146,12 @@ args=(--config /etc/harbor/restore.json --archive "$ARCHIVE" --sha256 "$TRUSTED_
 - Only a successful restore writes the mode 0600
   `coderpunch.harbor/restore-v1` receipt. It records host, Helm revision,
   capture and restore times in Unix seconds and the ciphertext digest.
-  Protect the receipt and archive when supplying them to the
-  [upgrade tool](../upgrades/rollout.py). A receipt is local operational
-  evidence and carries no independent signature.
+  This records database and file recovery only. For an upgrade, transfer
+  the complete JSON output of `backup.py create` as the trusted
+  `<sha256>.json` capture record, keeping the encrypted archive under its
+  original name. Run [the private access rehearsal](capture.md#prove-private-access-before-an-upgrade)
+  on that archive to produce the required readiness receipt. A receipt
+  is local operational evidence and carries no independent signature.
 
 **Restoring an older archive.** Earlier releases could accept damaged,
 misplaced or unrelated files under `blobs/sha256/` if no database entry

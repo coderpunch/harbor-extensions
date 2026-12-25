@@ -46,7 +46,7 @@ func checkAuditSNS(t *testing.T, core, topic string, masked bool) {
 		}}
 	newTarget := func(limit uint64) (*queue, http.Handler) {
 		t.Helper()
-		q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), limit, []string{dst.queueName()})
+		q, err := openQueue(filepath.Join(t.TempDir(), "events.db"), limit, []Destination{dst})
 		if err != nil {
 			t.Fatal(err)
 		}

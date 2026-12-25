@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -28,7 +29,8 @@ class Cluster(fixture.Fake):
             self.commands.append((tool, sub, *args))
             raw = fixture.REAL_RUN(tool, sub, *args)
             values = r.read_json(args[-1])
-            n = {"current": 7, "stopped": 8, "v2.16.0-cp.8": self.target_revision}[args[-1].stem]
+            n = {"current": 7, "stopped": 8, "v2.16.0-cp.8": self.target_revision,
+                 "v2.16.0-cp.14": self.target_revision}[args[-1].stem]
             self.releases[n] = (values, raw)
             return raw
         return super().run(tool, sub, *args, **kwargs)
@@ -66,6 +68,16 @@ class Cluster(fixture.Fake):
         if args[0] == "horizontalpodautoscalers":
             item = {"spec": {"scaleTargetRef": {"kind": "Deployment", "name": "harbor-core"}}}
             return json.dumps({"items": [item] if self.failure == "autoscale" else []})
+        if args[0] == "pods" and self.rev != 8:
+            selector = args[args.index("-l") + 1]
+            raw = self.releases[self.rev][1]
+            [template] = [dep["spec"]["template"] for (kind, _), dep in r.resources(raw).items()
+                          if kind == "Deployment" and selector == ",".join(
+                              f"{k}={v}" for k, v in sorted(dep["spec"]["selector"]["matchLabels"].items()))]
+            if self.failure == "profile-drift":
+                template["spec"]["containers"][0]["env"] = [{"name": "HARBOR_ORGANIZATIONS", "value": "false"}]
+            template["status"] = {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+            return json.dumps({"items": [template] * 3})
         if args[0] == "pods":
             assert args[args.index("-l")+1] == "release=harbor" and self.rev == 8
             return json.dumps({"items": [{"metadata": {"deletionTimestamp": "now"}}]
@@ -129,6 +141,111 @@ class Tests(fixture.Harness):
         schema = m.SOURCES[version].schema
         self.args.migration_sql = d/"190.sql" if schema < 190 else None
         self.args.migration_181_sql = d/"181.sql" if schema == 180 else None
+
+    def custom(self, management=True, core=m.CP12_CORE):
+        self.args.source_release = shutil.copytree(Path(__file__).parent / "fixtures/cp12", self.root / "cp12")
+        self.args.management_profile = management
+        target = self.args.target / "release.json"
+        self.args.target_tag = "v2.16.0-cp.14"
+        fixture.save(target, dict(r.read_json(target), tag=self.args.target_tag))
+        receipt = {k: v for k, v in self.receipt.items() if k not in ("checks", "binding", "schema")}
+        fixture.save(self.args.receipt, fixture.backup.readiness(
+            dict(receipt, schema=fixture.backup.RESTORE), graph_sha256="1" * 64,
+            image="sha256:" + "2" * 64, core_sha256=core, blobs=2))
+
+    def test_custom_upgrade(self):
+        self.custom()
+        plan = self.invoke()["plan"]
+        self.assertEqual(plan["source"]["release"]["inventorySHA256"], m.CP12_SHA256)
+        self.assertEqual(plan["source"]["release"]["tag"], m.CP12)
+        env = plan["source"]["values"]["core"]["extraEnvVars"]
+        self.assertEqual([(x["name"], x["value"]) for x in env if x["name"].startswith("HARBOR_")],
+                         [("HARBOR_FEATURE_MANAGEMENT", "true"), ("HARBOR_ORGANIZATIONS", "true")])
+        for component in r.CUSTOM:
+            image = plan["source"]["values"][component]["image"]
+            self.assertEqual(image["repository"], "ghcr.io/coderpunch/harbor-" + component)
+            self.assertTrue(image["tag"].startswith(m.CP12 + "@sha256:"))
+        self.approve()
+        with patch.object(m, "sql_read", return_value=b"0" * 64) as probe:
+            self.assertEqual(self.invoke()["revision"], 9)
+            self.assertEqual(3, probe.call_count)
+        self.assertEqual([181, 8, 181, 9, 190], self.fake.phases)
+        self.assertEqual(12, sum(cmd[1] == "verify-attestation" for cmd in self.fake.commands))
+
+    def test_custom_services(self):
+        self.custom(management=False)
+        self.args.service_profile = Path(__file__).parent / "cp12-services.example.json"
+        preview = self.invoke()["plan"]
+        for side in ("source", "target"):
+            self.assertNotEqual(preview[side]["chartSHA256"], preview[side]["renderedChartSHA256"])
+        self.approve()
+        with patch.object(m, "sql_read", return_value=b"a" * 64):
+            self.assertEqual(self.invoke()["revision"], 9)
+        for n in (7, 8, 9):
+            objects = r.resources(self.fake.releases[n][1])
+            for component, wanted in (("core", {"cp-packages-v1", "cp-transfers-v1"}),
+                                      ("jobservice", {"cp-worker-v1", "cp-transfers-v1"})):
+                spec = objects["Deployment", "harbor-" + component]["spec"]["template"]["spec"]
+                self.assertEqual(wanted, {v["secret"]["secretName"] for v in spec["volumes"]
+                                          if v["name"].startswith("cp-")})
+
+    def test_custom_services_reject_unreviewed_features(self):
+        self.custom(management=False)
+        profile = r.read_json(Path(__file__).parent / "cp12-services.example.json")
+        self.args.service_profile = self.root / "features"
+        fixture.save(self.args.service_profile, dict(profile, portal={"organizations": True}))
+        with self.assertRaisesRegex(r.Refused, "Unreviewed cp.12"):
+            self.invoke()
+
+    def test_custom_release_cannot_substitute_another_signed_source(self):
+        self.custom()
+        path = self.args.source_release / "release.json"
+        release = r.read_json(path)
+        release["images"]["core"]["digest"] = fixture.digest(2)
+        fixture.save(path, release)
+        with self.assertRaisesRegex(r.Refused, "Unreviewed custom"):
+            self.invoke()
+        self.assertFalse(self.fake.actions())
+
+    def test_custom_checkpoint_requires_original_core(self):
+        self.custom(core="3" * 64)
+        with self.assertRaisesRegex(r.Refused, "restore trial"):
+            self.invoke()
+
+    def test_custom_profile_is_explicit(self):
+        self.args.management_profile = True
+        with self.assertRaisesRegex(r.Refused, "Management requires"):
+            self.invoke()
+        self.custom()
+        self.select("2.15.4")
+        with self.assertRaisesRegex(r.Refused, "Only the 2.15.5"):
+            self.invoke()
+        self.select("2.15.5")
+        self.approve()
+        self.args.management_profile = False
+        with self.assertRaisesRegex(r.Refused, "exact plan"):
+            self.invoke()
+
+    def test_custom_source_checks_before_shutdown(self):
+        self.custom()
+        self.approve()
+        for failure in ("verify-blob", "verify-attestation", "profile-drift", "bad-state"):
+            with self.subTest(failure=failure), patch.object(m, "sql_read", return_value=b""):
+                self.fake = Cluster(failure=failure)
+                with self.assertRaises(r.Refused):
+                    self.invoke()
+                self.assertFalse(self.fake.actions())
+
+    def test_custom_state_drift_preserves_lock(self):
+        self.custom(management=False)
+        self.approve()
+        for stop in (1, 2):
+            with self.subTest(stop=stop), patch.object(m, "sql_read", side_effect=[b"a" * 64] * stop + [b"b" * 64]):
+                self.fake = Cluster()
+                with self.assertRaisesRegex(r.Refused, "Keep lock and fence"):
+                    self.invoke()
+                self.assertEqual(["upgrade"] * stop, self.fake.actions())
+                self.assertTrue(self.fake.owner)
 
     def test_all_reviewed_stock_sources(self):
         paths = {"2.15.0": 180, "2.15.1": 180, "2.15.2": 180,

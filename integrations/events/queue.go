@@ -23,44 +23,31 @@ var errFull = errors.New("queue capacity reached")
 // Each destination has an ordered bucket keyed by due time and local sequence.
 // Queue byte accounting includes one copy per subscriber, excluding bbolt pages.
 type queue struct {
-	db    *bolt.DB
-	limit uint64
+	db     *bolt.DB
+	limit  uint64
+	routes map[string]route
 }
 
-func openQueue(path string, limit uint64, names []string) (*queue, error) {
+func openQueue(path string, limit uint64, destinations []Destination) (*queue, error) {
+	routes, err := planRoutes(limit, destinations)
+	if err != nil {
+		return nil, err
+	}
 	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second})
 	if err != nil {
 		return nil, err
 	}
-	err = db.Update(func(tx *bolt.Tx) error {
-		if _, err := tx.CreateBucketIfNotExists([]byte("_bytes")); err != nil {
-			return err
-		}
-		active := map[string]bool{"_bytes": true}
-		for _, name := range names {
-			active[name] = true
-			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
-				return err
-			}
-		}
-		return tx.ForEach(func(name []byte, b *bolt.Bucket) error {
-			if k, _ := b.Cursor().First(); k != nil && !active[string(name)] {
-				return errors.New("drain pending deliveries before removing a destination")
-			}
-			return nil
-		})
-	})
-	if err != nil {
+	if err := db.Update(func(tx *bolt.Tx) error { return initializeQueue(tx, routes) }); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &queue{db, limit}, nil
+	return &queue{db: db, limit: limit, routes: routes}, nil
 }
 
 func (q *queue) pendingBytes() (uint64, error) {
 	var pending uint64
 	err := q.db.View(func(tx *bolt.Tx) error {
-		pending = tx.Bucket([]byte("_bytes")).Sequence()
+		pending = tx.Bucket(byteCount).Sequence()
 		return nil
 	})
 	return pending, err
@@ -94,14 +81,57 @@ func (q *queue) enqueueBatch(batch []delivery, at time.Time) error {
 	if len(batch) == 0 {
 		return nil
 	}
-	return q.db.Update(func(tx *bolt.Tx) error {
-		total := tx.Bucket([]byte("_bytes"))
-		size := total.Sequence()
-		for _, item := range batch {
-			size += uint64(len(item.names) * (len(item.body) + 17))
-			if size > q.limit {
-				return errFull
+	// Preflight the entire request. If any matching route is at capacity
+	// commit only its rejection counter, never a prefix of the batch.
+	type charge struct{ bytes, records uint64 }
+	charges := make(map[string]charge)
+	for _, item := range batch {
+		for _, name := range item.names {
+			if _, ok := q.routes[name]; !ok {
+				return errors.New("unknown queue")
 			}
+			c := charges[name]
+			c.bytes += uint64(len(item.body) + 17)
+			c.records++
+			charges[name] = c
+		}
+	}
+	full := false
+	err := q.db.Update(func(tx *bolt.Tx) error {
+		additions := make(map[string]binding, len(charges))
+		for name, c := range charges {
+			b, err := loadBinding(tx, name)
+			if err != nil {
+				return err
+			}
+			if b.Bytes+c.bytes > q.routes[name].limit {
+				full = true
+				b.Full++
+				if err := b.save(tx, name); err != nil {
+					return err
+				}
+				continue
+			}
+			b.Bytes += c.bytes
+			b.Pending += c.records
+			b.Accepted += c.records
+			additions[name] = b
+		}
+		if full {
+			return nil
+		}
+		total := tx.Bucket(byteCount)
+		size := total.Sequence()
+		for name, b := range additions {
+			size += charges[name].bytes
+			if err := b.save(tx, name); err != nil {
+				return err
+			}
+		}
+		if size > q.limit {
+			return errAccounting
+		}
+		for _, item := range batch {
 			value := append([]byte{0}, item.body...)
 			for _, name := range item.names {
 				if err := put(tx.Bucket([]byte(name)), at, value); err != nil {
@@ -111,6 +141,10 @@ func (q *queue) enqueueBatch(batch []delivery, at time.Time) error {
 		}
 		return total.SetSequence(size)
 	})
+	if err == nil && full {
+		return errFull
+	}
+	return err
 }
 
 // Exactly one consumer per bucket. Release the read transaction before any I/O.
@@ -141,18 +175,36 @@ func (q *queue) deliver(ctx context.Context, name string, s Sender, now time.Tim
 		log.Printf("destination=%s event=%s delivery failed, retry in %s", name, id, delay)
 	}
 	err = q.db.Update(func(tx *bolt.Tx) error {
+		state, err := loadBinding(tx, name)
+		if err != nil {
+			return err
+		}
 		b := tx.Bucket([]byte(name))
 		if err := b.Delete(key); err != nil {
 			return err
 		}
 		if failed {
+			state.Failures++
+			if err := state.save(tx, name); err != nil {
+				return err
+			}
 			if value[0] < 9 {
 				value[0]++
 			}
 			return put(b, time.Now().Add(delay), value)
 		}
-		total := tx.Bucket([]byte("_bytes"))
-		return total.SetSequence(total.Sequence() - uint64(len(key)+len(value)))
+		total := tx.Bucket(byteCount)
+		size := uint64(len(key) + len(value))
+		if state.Pending == 0 || size > state.Bytes || size > total.Sequence() {
+			return errAccounting
+		}
+		state.Bytes -= size
+		state.Pending--
+		state.Delivered++
+		if err := state.save(tx, name); err != nil {
+			return err
+		}
+		return total.SetSequence(total.Sequence() - size)
 	})
 	return true, err
 }

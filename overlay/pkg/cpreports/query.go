@@ -28,24 +28,34 @@ func query(f filter) string {
         ORDER BY p.project_id LIMIT 2001
     ), images AS (
         SELECT a.id, p.project_id, p.name AS project, a.repository_name AS repository,
-               a.digest, p.scanner, result.uuid, result.scanned_at,
+               a.digest, p.scanner, result.uuid, result.scanned_at, result.mime_type, result.scan_generated_at,
                CASE
                  WHEN result.uuid IS NULL THEN 'missing'
                  WHEN result.status IN ('Running','Scheduled','Pending') THEN 'pending'
                  WHEN result.status='Success' AND result.scanned_at <= $3::timestamptz
-                      AND result.severity IS NOT NULL
+                      AND (result.severity IS NOT NULL OR result.clean_empty_summary)
                       AND (result.critical_cnt IS NULL OR result.critical_cnt=risk.critical)
                       AND (result.high_cnt IS NULL OR result.high_cnt=risk.high)
-                      AND (result.severity<>'critical' OR risk.critical>0)
-                      AND (result.severity<>'high' OR risk.high>0) THEN
+                      AND (result.severity IS DISTINCT FROM 'critical' OR risk.critical>0)
+                      AND (result.severity IS DISTINCT FROM 'high' OR risk.high>0) THEN
                    CASE WHEN result.scanned_at < $3::timestamptz - $4::int * interval '1 hour'
                         THEN 'stale' ELSE 'fresh' END
                  ELSE 'failed'
                END AS status
         FROM projects p JOIN artifact a ON a.project_id=p.project_id
         LEFT JOIN LATERAL (
-            SELECT s.uuid, t.status, t.end_time AT TIME ZONE 'UTC' AS scanned_at,
-                   nullif(lower(trim(s.report->>'severity')),'') AS severity, s.critical_cnt, s.high_cnt
+            SELECT s.uuid, s.mime_type, s.report->>'generated_at' AS scan_generated_at, t.status, t.end_time AT TIME ZONE 'UTC' AS scanned_at,
+                   nullif(lower(trim(s.report->>'severity')),'') AS severity, s.critical_cnt, s.high_cnt,
+                   -- Trivy can explicitly report an empty severity for a clean image.
+                   -- Harbor stores an empty array even for vulnerable images, so
+                   -- also require every persisted counter and no linked findings.
+                   (s.report->>'severity'='' AND s.report->'scanner'->>'name'='Trivy'
+                    AND nullif(s.report->>'generated_at','') IS NOT NULL
+                    AND (s.report->'vulnerabilities')::jsonb='[]'::jsonb
+                    AND s.critical_cnt=0 AND s.high_cnt=0 AND s.medium_cnt=0 AND s.low_cnt=0
+                    AND s.none_cnt=0 AND s.unknown_cnt=0 AND s.fixable_cnt=0
+                    AND NOT EXISTS (SELECT 1 FROM report_vulnerability_record r WHERE r.report_uuid=s.uuid)
+                   ) AS clean_empty_summary
             FROM scan_report s
             LEFT JOIN LATERAL (
                 SELECT id,status,end_time FROM task
@@ -55,7 +65,8 @@ func query(f filter) string {
             WHERE s.digest=a.digest AND s.registration_uuid=p.scanner AND s.mime_type IN (
                 'application/vnd.security.vulnerability.report; version=1.1',
                 'application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0')
-            ORDER BY t.id DESC NULLS LAST, s.mime_type LIKE '%version=1.1' DESC, s.id DESC
+            -- Match cppolicy's native-first selection even if the generic task is newer.
+            ORDER BY (s.mime_type LIKE '%version=1.0') DESC, t.id DESC NULLS LAST, s.id DESC
             LIMIT 1
         ) result ON true
         -- Validate only the selected report, before the user's severity filter.
@@ -135,7 +146,9 @@ const coverageSQL = scopeCheck + `
 SELECT 'coverage',row_to_json(c) FROM (
     SELECT a.project_id,a.project,a.repository,a.digest,c.status,
         CASE WHEN c.status IN ('fresh','stale') THEN a.scanned_at END AS scanned_at,
-        c.passing,c.critical,c.high,c.medium,c.low,c.unknown,c.none,c.fixable
+        c.passing,c.critical,c.high,c.medium,c.low,c.unknown,c.none,c.fixable,
+        a.scanner AS scanner_uuid,a.uuid AS report_uuid,a.mime_type,a.scan_generated_at,
+        $3::timestamptz AS observed_at,$2::text AS organization
     FROM images a JOIN counts c ON c.id=a.id
     ORDER BY a.id LIMIT 10001
 ) c`
@@ -145,7 +158,9 @@ SELECT 'finding', CASE WHEN octet_length(f.cve)+octet_length(f.package)+octet_le
     +octet_length(f.fixed_version) <= 65536 THEN row_to_json(f) END FROM (
     SELECT a.project_id,a.project,a.repository,a.digest,v.cve_id AS cve,
         v.package,v.package_version AS version,coalesce(v.fixed_version,'') AS fixed_version,
-        f.severity,a.scanned_at
+        f.severity,a.scanned_at,
+        a.scanner AS scanner_uuid,a.uuid AS report_uuid,a.mime_type,a.scan_generated_at,
+        $3::timestamptz AS observed_at,$2::text AS organization
     FROM findings f JOIN images a ON a.id=f.image_id JOIN vulnerability_record v ON v.id=f.record_id
     WHERE $5::text='' OR f.severity=$5
     ORDER BY CASE f.severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3
