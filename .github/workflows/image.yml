@@ -113,7 +113,7 @@ jobs:
     env:
       SOURCE_SHA: ${{ needs.version.outputs.revision }}
       RELEASE_LINE: ${{ needs.version.outputs.line }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
       contents: read
@@ -143,7 +143,7 @@ jobs:
   acceptance:
     name: Disposable Harbor regression tests
     needs: [build, version]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
