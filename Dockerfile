@@ -2,7 +2,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    go install github.com/go-swagger/go-swagger/cmd/swagger@v0.33.1
+    go install github.com/go-swagger/go-swagger/cmd/swagger@v0.38.0
 COPY Dockerfile ./
 COPY portal/Dockerfile portal/Dockerfile
 COPY scripts/prepare.sh scripts/version.sh scripts/
