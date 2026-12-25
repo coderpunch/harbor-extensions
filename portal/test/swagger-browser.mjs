@@ -20,6 +20,8 @@ const files = new Map([
     ['/devcenter-api-2.0', 'swagger-ui-index.html'],
     ['/swagger-ui.bundle.js', 'swagger-ui.bundle.js'],
     ['/swagger.json', 'swagger.json'],
+    // Full Chrome also loads the icon declared in the packaged HTML.
+    ['/favicon.ico?v=2', 'favicon.ico'],
 ]);
 const errors = [];
 let pings = 0;
@@ -29,14 +31,16 @@ try {
     await context.route('**/*', route => {
         const request = route.request();
         const url = new URL(request.url());
-        if (request.method() === 'GET' && url.origin === origin && !url.search) {
-            if (files.has(url.pathname)) return route.fulfill({path:join(root, files.get(url.pathname))});
-            if (url.pathname === '/api/v2.0/ping') {
+        if (request.method() === 'GET' && url.origin === origin) {
+            const target = url.pathname + url.search;
+            if (files.has(target)) return route.fulfill({path:join(root, files.get(target))});
+            if (target === '/api/v2.0/ping') {
                 pings++;
                 return route.fulfill({contentType:'text/plain', body:'fixture-pong'});
             }
         }
-        errors.push('Unexpected request from API explorer');
+        errors.push('Unexpected API explorer request ' + request.method() + ' ' +
+            (url.origin === origin ? url.pathname : 'off site') + ' (' + request.resourceType() + ')');
         return route.abort();
     });
     const page = await context.newPage();
