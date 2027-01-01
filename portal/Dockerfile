@@ -2,7 +2,7 @@ FROM --platform=$BUILDPLATFORM goharbor/harbor-portal:v2.16.0@sha256:58f6b3f0e2a
 
 # Rebuild both apps from the same immutable source as Core. The official
 # image supplies only the published API schema, never executable JS.
-FROM --platform=$BUILDPLATFORM node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f AS assets
+FROM --platform=$BUILDPLATFORM node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be AS assets
 WORKDIR /build
 COPY scripts/prepare.sh portal/build/ ./
 COPY --from=portal /usr/share/nginx/html/swagger.json /build/swagger.json
